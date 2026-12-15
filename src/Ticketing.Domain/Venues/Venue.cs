@@ -1,0 +1,129 @@
+using Ticketing.Domain.Common;
+
+namespace Ticketing.Domain.Venues;
+
+/// <summary>
+/// Where slots happen. The time zone is an IANA identifier and is applied only for display,
+/// sales windows and report ranges; everything stored stays UTC (CLAUDE.md).
+/// </summary>
+public sealed class Venue : AggregateRoot
+{
+    private Venue(Guid id, Guid organizationId, string name, string timeZoneId, int maxCapacity)
+        : base(id)
+    {
+        OrganizationId = organizationId;
+        Name = name;
+        TimeZoneId = timeZoneId;
+        MaxCapacity = maxCapacity;
+    }
+
+    private Venue()
+    {
+    }
+
+    /// <summary>Owning tenant. Enforced by an EF Core global query filter.</summary>
+    public Guid OrganizationId { get; private set; }
+
+    /// <summary>Display name.</summary>
+    public string Name { get; private set; } = string.Empty;
+
+    /// <summary>IANA time zone identifier, e.g. <c>America/New_York</c>.</summary>
+    public string TimeZoneId { get; private set; } = string.Empty;
+
+    /// <summary>Building limit, used when validating slot capacity.</summary>
+    public int MaxCapacity { get; private set; }
+
+    /// <summary>Creates a venue.</summary>
+    /// <param name="organizationId">Owning tenant. Must not be empty.</param>
+    /// <param name="name">Display name. Required, at most 200 characters.</param>
+    /// <param name="timeZoneId">IANA time zone identifier. Must resolve on this machine.</param>
+    /// <param name="maxCapacity">Building limit. Must be greater than zero.</param>
+    /// <returns>The venue, or a validation error.</returns>
+    public static Result<Venue> Create(
+        Guid organizationId,
+        string? name,
+        string? timeZoneId,
+        int maxCapacity)
+    {
+        if (organizationId == Guid.Empty)
+        {
+            return Result<Venue>.Failure(VenueErrors.OrganizationRequired);
+        }
+
+        var trimmedName = name?.Trim();
+        if (string.IsNullOrEmpty(trimmedName) || trimmedName.Length > 200)
+        {
+            return Result<Venue>.Failure(VenueErrors.NameRequired);
+        }
+
+        var trimmedZone = timeZoneId?.Trim();
+        if (string.IsNullOrEmpty(trimmedZone) || !IsKnownTimeZone(trimmedZone))
+        {
+            return Result<Venue>.Failure(VenueErrors.TimeZoneInvalid);
+        }
+
+        if (maxCapacity <= 0)
+        {
+            return Result<Venue>.Failure(VenueErrors.CapacityInvalid);
+        }
+
+        return Result<Venue>.Success(
+            new Venue(NewId(), organizationId, trimmedName, trimmedZone, maxCapacity));
+    }
+
+    /// <summary>Renames the venue.</summary>
+    /// <param name="name">New display name.</param>
+    /// <returns>Success, or a validation error.</returns>
+    public Result Rename(string? name)
+    {
+        var trimmed = name?.Trim();
+        if (string.IsNullOrEmpty(trimmed) || trimmed.Length > 200)
+        {
+            return Result.Failure(VenueErrors.NameRequired);
+        }
+
+        Name = trimmed;
+        return Result.Success();
+    }
+
+    /// <summary>Changes the building limit.</summary>
+    /// <param name="maxCapacity">New limit. Must be greater than zero.</param>
+    /// <returns>Success, or a validation error.</returns>
+    public Result ChangeMaxCapacity(int maxCapacity)
+    {
+        if (maxCapacity <= 0)
+        {
+            return Result.Failure(VenueErrors.CapacityInvalid);
+        }
+
+        MaxCapacity = maxCapacity;
+        return Result.Success();
+    }
+
+    private static bool IsKnownTimeZone(string timeZoneId) =>
+        TimeZoneInfo.TryFindSystemTimeZoneById(timeZoneId, out _);
+}
+
+/// <summary>Error codes raised by <see cref="Venue"/>.</summary>
+public static class VenueErrors
+{
+    /// <summary>No owning organization was supplied.</summary>
+    public static readonly Error OrganizationRequired = new(
+        "VENUE_ORGANIZATION_REQUIRED",
+        "A venue must belong to an organization.");
+
+    /// <summary>The name was missing, blank, or too long.</summary>
+    public static readonly Error NameRequired = new(
+        "VENUE_NAME_REQUIRED",
+        "Venue name is required and must be at most 200 characters.");
+
+    /// <summary>The time zone identifier was missing or not recognised.</summary>
+    public static readonly Error TimeZoneInvalid = new(
+        "VENUE_TIMEZONE_INVALID",
+        "Venue time zone must be a valid IANA time zone identifier.");
+
+    /// <summary>Capacity was zero or negative.</summary>
+    public static readonly Error CapacityInvalid = new(
+        "VENUE_CAPACITY_INVALID",
+        "Venue maximum capacity must be greater than zero.");
+}

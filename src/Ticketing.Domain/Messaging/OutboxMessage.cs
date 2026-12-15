@@ -1,0 +1,125 @@
+using Ticketing.Domain.Common;
+
+namespace Ticketing.Domain.Messaging;
+
+/// <summary>
+/// An event waiting to be published. Written in the same transaction as the business change
+/// it describes, so an event exists if and only if that change committed
+/// (CLAUDE.md invariant 5). The worker dispatches it to RabbitMQ; nothing publishes from
+/// inside a request.
+/// </summary>
+public sealed class OutboxMessage : Entity
+{
+    private OutboxMessage(
+        Guid id,
+        Guid organizationId,
+        string type,
+        string payload,
+        DateTimeOffset occurredAt) : base(id)
+    {
+        OrganizationId = organizationId;
+        Type = type;
+        Payload = payload;
+        OccurredAt = occurredAt;
+    }
+
+    private OutboxMessage()
+    {
+    }
+
+    /// <summary>Owning tenant.</summary>
+    public Guid OrganizationId { get; private set; }
+
+    /// <summary>Event type, e.g. <c>order.confirmed</c>.</summary>
+    public string Type { get; private set; } = string.Empty;
+
+    /// <summary>Serialised event body.</summary>
+    public string Payload { get; private set; } = string.Empty;
+
+    /// <summary>When the business change happened, in UTC.</summary>
+    public DateTimeOffset OccurredAt { get; private set; }
+
+    /// <summary>When the worker successfully published it, or null while pending.</summary>
+    public DateTimeOffset? DispatchedAt { get; private set; }
+
+    /// <summary>How many dispatch attempts have been made.</summary>
+    public int AttemptCount { get; private set; }
+
+    /// <summary>Why the last attempt failed, if it did.</summary>
+    public string? LastError { get; private set; }
+
+    /// <summary>Queues an event for publication.</summary>
+    /// <param name="organizationId">Owning tenant.</param>
+    /// <param name="type">Event type.</param>
+    /// <param name="payload">Serialised body.</param>
+    /// <param name="occurredAt">When the change happened. Supplied by TimeProvider.</param>
+    /// <returns>The message, or a validation error.</returns>
+    public static Result<OutboxMessage> Queue(
+        Guid organizationId,
+        string? type,
+        string? payload,
+        DateTimeOffset occurredAt)
+    {
+        if (organizationId == Guid.Empty
+            || string.IsNullOrWhiteSpace(type)
+            || string.IsNullOrWhiteSpace(payload))
+        {
+            return Result<OutboxMessage>.Failure(OutboxErrors.Incomplete);
+        }
+
+        return Result<OutboxMessage>.Success(new OutboxMessage(
+            NewId(),
+            organizationId,
+            type.Trim(),
+            payload,
+            occurredAt.ToUniversalTime()));
+    }
+
+    /// <summary>
+    /// Marks the message published. Dispatching an already-dispatched message is a bug in the
+    /// worker's leasing, so it is rejected rather than silently ignored.
+    /// </summary>
+    /// <param name="at">When it was published.</param>
+    /// <returns>Success, or <see cref="OutboxErrors.AlreadyDispatched"/>.</returns>
+    public Result MarkDispatched(DateTimeOffset at)
+    {
+        if (DispatchedAt is not null)
+        {
+            return Result.Failure(OutboxErrors.AlreadyDispatched);
+        }
+
+        DispatchedAt = at.ToUniversalTime();
+        AttemptCount++;
+        LastError = null;
+        return Result.Success();
+    }
+
+    /// <summary>Records a failed dispatch attempt so the worker can back off and retry.</summary>
+    /// <param name="error">Why it failed.</param>
+    /// <returns>Success, or <see cref="OutboxErrors.AlreadyDispatched"/>.</returns>
+    public Result MarkFailed(string? error)
+    {
+        if (DispatchedAt is not null)
+        {
+            return Result.Failure(OutboxErrors.AlreadyDispatched);
+        }
+
+        AttemptCount++;
+        LastError = error;
+        return Result.Success();
+    }
+}
+
+/// <summary>Error codes raised by <see cref="OutboxMessage"/>.</summary>
+public static class OutboxErrors
+{
+    /// <summary>A required field was missing.</summary>
+    public static readonly Error Incomplete = new(
+        "OUTBOX_MESSAGE_INCOMPLETE",
+        "An outbox message requires an organization, type and payload.");
+
+    /// <summary>The message had already been published.</summary>
+    public static readonly Error AlreadyDispatched = new(
+        "OUTBOX_MESSAGE_ALREADY_DISPATCHED",
+        "This outbox message has already been dispatched.");
+}

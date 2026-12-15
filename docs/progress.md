@@ -30,6 +30,10 @@ Spec: `docs/design/phase1.md`.
       client-credentials grant return tokens carrying `aud=ticketing-api`, `org_id`,
       `roles` and `channel_id`. See `docker/README.md`.
 
+- [x] **Step 3 — domain primitives and base entities.** `Entity`/`AggregateRoot`, `Result`,
+      `Result<T>`, `Error`, `Currency`, `Money`, and the five M1 entities (Organization,
+      Venue, AuditEntry, OutboxMessage, IdempotencyRecord). 84 unit tests green.
+
 ### Next
 
 - [ ] Middleware pipeline in the spec §2 order
@@ -71,6 +75,30 @@ Recorded here when small; as an ADR in `docs/design/adr/` when they shape the ar
 | 2026-12-15 | Keycloak on host port 8180 | 8080 and 8088 are both taken by another local stack on this machine. Override with `KEYCLOAK_PORT`. |
 | 2026-12-15 | Keycloak realm JSON carries no `_comment` keys | Keycloak's importer rejects unknown fields outright and the container exits. Explanation lives in `docker/README.md` instead. |
 | 2026-12-15 | Logging goes through `[LoggerMessage]` source generators | CA1848 is left enabled rather than suppressed; the spec's p95 latency targets make the allocation and eager formatting of the `ILogger` extension methods worth avoiding. Disabled in tests only. |
+
+## Blocking question: GUIDv7 does not cluster sequentially on SQL Server
+
+**Status: open, blocks step 4 (first migration).**
+
+CLAUDE.md and spec §3 both justify `Guid.CreateVersion7()` with "they are time-ordered, so
+inserts don't fragment the clustered index". That rationale does not hold on SQL Server.
+
+GUIDv7 puts its 48-bit timestamp in the **first** six bytes. SQL Server's `uniqueidentifier`
+comparison sorts by the **last** six bytes first. Verified against the running container:
+
+```sql
+SELECT CASE WHEN CAST('00000000-0000-0000-0000-000000000001' AS uniqueidentifier)
+               > CAST('ffffffff-ffff-ffff-ffff-000000000000' AS uniqueidentifier)
+            THEN 'LAST 6 BYTES DOMINATE' ELSE 'FIRST BYTES DOMINATE' END;
+-- LAST 6 BYTES DOMINATE
+```
+
+So a clustered index on a v7 GUID primary key fragments exactly as a v4 GUID would. This
+matters because spec §1 targets 10 million `Ticket` rows and 200 order commits/s.
+
+The IDs themselves are still the right choice (externally safe, client-generated, which the
+outbox and saga patterns need). Only the *clustering* rationale is wrong. Options are in the
+question put to the maintainer; resolution to be recorded as an ADR.
 
 ## Open questions
 

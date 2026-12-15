@@ -51,6 +51,16 @@ dotnet_diagnostic.CA1305.severity = warning
 # Parameterised SQL only.
 dotnet_diagnostic.CA2100.severity = warning
 
+# CA1716 flags type names that are keywords in other .NET languages (Error is a VB keyword).
+# This is a C#-only application, not a published library, and Error is the clearest name for
+# the type. Renaming it to satisfy a cross-language concern we do not have would be worse.
+dotnet_diagnostic.CA1716.severity = none
+
+# CA1000 forbids static members on generic types. Result<T>.Success / Result<T>.Failure is
+# the whole ergonomics of the Result pattern that CLAUDE.md mandates; the alternative is a
+# separate non-generic factory that infers worse and reads worse at every call site.
+dotnet_diagnostic.CA1000.severity = none
+
 #### Language and style preferences ####
 
 dotnet_sort_system_directives_first = true
@@ -111,6 +121,15 @@ dotnet_naming_rule.types_are_pascal_case.style = pascal
 dotnet_naming_symbols.type_symbols.applicable_kinds = class,struct,enum,property,method,event,delegate
 dotnet_naming_symbols.type_symbols.applicable_accessibilities = public,internal,protected
 dotnet_naming_style.pascal.capitalization = pascal_case
+
+# More specific rules must come first: a private static readonly field is constant-like and
+# keeps PascalCase, while a private instance field takes the _ prefix.
+dotnet_naming_rule.private_static_readonly_pascal.severity = warning
+dotnet_naming_rule.private_static_readonly_pascal.symbols = private_static_readonly_symbols
+dotnet_naming_rule.private_static_readonly_pascal.style = pascal
+dotnet_naming_symbols.private_static_readonly_symbols.applicable_kinds = field
+dotnet_naming_symbols.private_static_readonly_symbols.applicable_accessibilities = private
+dotnet_naming_symbols.private_static_readonly_symbols.required_modifiers = static,readonly
 
 dotnet_naming_rule.private_fields_underscore.severity = warning
 dotnet_naming_rule.private_fields_underscore.symbols = private_field_symbols

@@ -25,7 +25,13 @@
     <!-- Reproducible builds; source paths normalised on CI. -->
     <Deterministic>true</Deterministic>
     <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
-    <InvariantGlobalization>true</InvariantGlobalization>
+    <!--
+      InvariantGlobalization must stay OFF. It disables ICU, and without ICU
+      TimeZoneInfo cannot resolve IANA ids such as America/New_York on Windows.
+      Venue time zones are IANA strings (CLAUDE.md), so turning this on silently breaks
+      every sales window and report range.
+    -->
+    <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>
 
   <PropertyGroup>
