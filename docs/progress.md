@@ -19,9 +19,12 @@ Spec: `docs/design/phase1.md`.
       warnings-as-errors, central package management) and that the `.editorconfig` rules
       actually fail a build on violation rather than sitting inert.
 
+- [x] **Step 1 — solution skeleton.** `Ticketing.slnx` with 5 src + 2 test projects,
+      project references enforcing the inward dependency rule, template cruft removed,
+      xUnit v3 on Microsoft.Testing.Platform. Build clean with `-warnaserror`, 3 tests green.
+
 ### Next
 
-- [ ] Solution skeleton: 5 src projects + 3 test projects, dependency rule wired
 - [ ] `docker-compose.yml`: SQL Server, Redis, RabbitMQ, Keycloak
 - [ ] Middleware pipeline in the spec §2 order
 - [ ] RFC 9457 problem details + central `Result` → HTTP status mapper
@@ -52,6 +55,14 @@ Recorded here when small; as an ADR in `docs/design/adr/` when they shape the ar
 | 2026-12-15 | Keycloak (self-hosted) for OIDC | Pinned in CLAUDE.md compose stack. Closes spec §14 open question. |
 | 2026-12-15 | Microsoft.* packages held on the 10.x line | The 11.x line targets `net11.0` and will not restore against this repo's `net10.0`. |
 | 2026-12-15 | Local tool manifest, not a global `dotnet-ef` | CI and every machine resolve the same EF tool version. |
+| 2026-12-15 | LF line endings repo-wide, via `.gitattributes` | CI runs on `ubuntu-latest`; a CRLF checkout would fail `dotnet format --verify-no-changes` on every run. |
+| 2026-12-15 | M1 base entities = Organization, Venue, AuditEntry, OutboxMessage, IdempotencyRecord | Minimum that proves the schema conventions (money, UTC, `rowversion`, org query filter). Later milestones bring their own entities, so no rework. |
+| 2026-12-15 | No architecture-test package (NetArchTest / ArchUnitNET) | Project references plus `Ticketing.Domain` holding zero `PackageReference` entries already make a layering violation a compile error. A reflection test in `SolutionSkeletonTests` asserts it too. Revisit if module-to-module rules need asserting from M3. |
+| 2026-12-15 | `.slnx` solution format | The .NET 10 SDK's default. `dotnet build`, `test` and `format` all accept it. |
+| 2026-12-15 | xUnit v3 on Microsoft.Testing.Platform; no `Microsoft.NET.Test.Sdk`, no `xunit.runner.visualstudio` | The .NET 10 SDK dropped VSTest. Either package reintroduces the VSTest target and makes `dotnet test` fail outright. The runner is selected by the `test.runner` key in `global.json` (not `dotnet.config`, which the SDK ignores for this). |
+| 2026-12-15 | Pinned `Microsoft.Bcl.Cryptography` 10.0.16 transitively | `Microsoft.Data.SqlClient` 8.0.0 resolves 10.0.15, which has a high-severity advisory (GHSA-jhxf-6qff-p2jg). Caught by `TreatWarningsAsErrors` at restore. Remove when SqlClient resolves a patched version itself. |
+| 2026-12-15 | `Program` is public, not internal | `WebApplicationFactory<Program>` is a parameter on public xUnit test classes, so an internal `Program` fails with CS0051. |
+| 2026-12-15 | Logging goes through `[LoggerMessage]` source generators | CA1848 is left enabled rather than suppressed; the spec's p95 latency targets make the allocation and eager formatting of the `ILogger` extension methods worth avoiding. Disabled in tests only. |
 
 ## Open questions
 

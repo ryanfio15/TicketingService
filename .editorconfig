@@ -125,6 +125,10 @@ dotnet_naming_style.underscore_camel.capitalization = camel_case
 [tests/**/*.cs]
 dotnet_diagnostic.CS1591.severity = none
 dotnet_naming_rule.types_are_pascal_case.severity = none
+# CLAUDE.md mandates Method_Scenario_ExpectedResult, which CA1707 forbids. Tests win here.
+dotnet_diagnostic.CA1707.severity = none
+# LoggerMessage delegates are a hot-path optimisation; irrelevant in tests.
+dotnet_diagnostic.CA1848.severity = none
 
 #### Generated EF migrations ####
 
