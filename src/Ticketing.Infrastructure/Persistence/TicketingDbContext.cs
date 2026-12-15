@@ -1,0 +1,90 @@
+using Microsoft.EntityFrameworkCore;
+using Ticketing.Application.Abstractions;
+using Ticketing.Domain.Auditing;
+using Ticketing.Domain.Idempotency;
+using Ticketing.Domain.Messaging;
+using Ticketing.Domain.Organizations;
+using Ticketing.Domain.Venues;
+
+namespace Ticketing.Infrastructure.Persistence;
+
+/// <summary>
+/// Write-side data access. Hot paths (holds, redemption, availability) bypass this and use
+/// Dapper with hand-written SQL instead (CLAUDE.md).
+/// </summary>
+public sealed class TicketingDbContext : DbContext
+{
+    private readonly ITenantContext _tenantContext;
+
+    /// <param name="options">Provider options supplied by dependency injection.</param>
+    /// <param name="tenantContext">The organization the current caller acts for.</param>
+    public TicketingDbContext(DbContextOptions<TicketingDbContext> options, ITenantContext tenantContext)
+        : base(options)
+    {
+        _tenantContext = tenantContext;
+    }
+
+    /// <summary>Tenants.</summary>
+    public DbSet<Organization> Organizations => Set<Organization>();
+
+    /// <summary>Venues.</summary>
+    public DbSet<Venue> Venues => Set<Venue>();
+
+    /// <summary>Append-only audit log.</summary>
+    public DbSet<AuditEntry> AuditEntries => Set<AuditEntry>();
+
+    /// <summary>Events awaiting dispatch by the worker.</summary>
+    public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
+
+    /// <summary>Stored responses for replayed idempotent requests.</summary>
+    public DbSet<IdempotencyRecord> IdempotencyRecords => Set<IdempotencyRecord>();
+
+    /// <summary>
+    /// The organization scoping every query. Read by the global query filters, which EF Core
+    /// evaluates against the live context rather than capturing the value at model build
+    /// time.
+    /// </summary>
+    internal Guid CurrentOrganizationId => _tenantContext.OrganizationId;
+
+    /// <inheritdoc />
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        ArgumentNullException.ThrowIfNull(modelBuilder);
+
+        modelBuilder.ApplyConfigurationsFromAssembly(typeof(TicketingDbContext).Assembly);
+
+        // Tenant scoping is enforced here, in the data layer, rather than in controllers, so
+        // a forgotten Where clause cannot leak another organization's rows
+        // (docs/design/phase1.md section 5).
+        //
+        // The filters close over `this`, so EF re-reads CurrentOrganizationId on every query
+        // instead of baking the value in when the model is built.
+        //
+        // With no authenticated tenant the id is Guid.Empty, which matches no rows. Failing
+        // closed is deliberate: cross-tenant jobs such as the outbox dispatcher must opt out
+        // explicitly with IgnoreQueryFilters(), and if they forget, they process nothing
+        // rather than processing everything.
+        modelBuilder.Entity<Organization>().HasQueryFilter(o => o.Id == CurrentOrganizationId);
+        modelBuilder.Entity<Venue>().HasQueryFilter(v => v.OrganizationId == CurrentOrganizationId);
+        modelBuilder.Entity<AuditEntry>().HasQueryFilter(a => a.OrganizationId == CurrentOrganizationId);
+        modelBuilder.Entity<OutboxMessage>().HasQueryFilter(m => m.OrganizationId == CurrentOrganizationId);
+        modelBuilder.Entity<IdempotencyRecord>().HasQueryFilter(r => r.OrganizationId == CurrentOrganizationId);
+
+        base.OnModelCreating(modelBuilder);
+    }
+
+    /// <inheritdoc />
+    protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+    {
+        ArgumentNullException.ThrowIfNull(configurationBuilder);
+
+        // CLAUDE.md: money is decimal(19,4), never float. Setting it as a convention means a
+        // new decimal property cannot silently land on the provider default.
+        configurationBuilder.Properties<decimal>().HavePrecision(19, 4);
+
+        // Strings default to a bounded length so nothing becomes nvarchar(max) by accident.
+        configurationBuilder.Properties<string>().HaveMaxLength(256);
+
+        base.ConfigureConventions(configurationBuilder);
+    }
+}

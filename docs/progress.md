@@ -34,6 +34,14 @@ Spec: `docs/design/phase1.md`.
       `Result<T>`, `Error`, `Currency`, `Money`, and the five M1 entities (Organization,
       Venue, AuditEntry, OutboxMessage, IdempotencyRecord). 84 unit tests green.
 
+- [x] **Step 4 — persistence and first migration.** `TicketingDbContext`, entity
+      configurations for the two table shapes from ADR 0001, `OrganizationId` global query
+      filters that fail closed, and the `InitialCreate` migration. Verified against a real
+      SQL Server: the migration applies to an empty database, the PKs and clustered indexes
+      have the intended physical shape, the query filter scopes rows and can be bypassed for
+      cross-tenant jobs, `rowversion` produces `DbUpdateConcurrencyException` on a stale
+      write, and the idempotency unique index rejects a duplicate. 94 tests green.
+
 ### Next
 
 - [ ] Middleware pipeline in the spec §2 order
@@ -76,9 +84,21 @@ Recorded here when small; as an ADR in `docs/design/adr/` when they shape the ar
 | 2026-12-15 | Keycloak realm JSON carries no `_comment` keys | Keycloak's importer rejects unknown fields outright and the container exits. Explanation lives in `docker/README.md` instead. |
 | 2026-12-15 | Logging goes through `[LoggerMessage]` source generators | CA1848 is left enabled rather than suppressed; the spec's p95 latency targets make the allocation and eager formatting of the `ILogger` extension methods worth avoiding. Disabled in tests only. |
 
-## Blocking question: GUIDv7 does not cluster sequentially on SQL Server
+## Resolved: GUIDv7 does not cluster sequentially on SQL Server
 
-**Status: open, blocks step 4 (first migration).**
+**Status: resolved 2026-12-15. See [ADR 0001](design/adr/0001-guid-v7-keys-and-clustering-on-sql-server.md).**
+
+Decision: keep GUIDv7 as the identity and primary key everywhere, but on high-volume tables
+declare the PK `NONCLUSTERED` and cluster on a `BIGINT IDENTITY` shadow column named
+`Sequence`. Low-volume configuration tables keep a clustered GUID PK. `Sequence` is a storage
+detail: it is a shadow property, so it never reaches the domain, a DTO or the API.
+
+**Still outstanding:** the clustering rationale in CLAUDE.md ("they are time-ordered, so
+inserts don't fragment the clustered index") and the identical sentence in spec §3 are
+misleading for SQL Server and should be reworded. Flagged to the maintainer; not changed
+unilaterally because CLAUDE.md is the maintainer's document.
+
+The original finding, for the record:
 
 CLAUDE.md and spec §3 both justify `Guid.CreateVersion7()` with "they are time-ordered, so
 inserts don't fragment the clustered index". That rationale does not hold on SQL Server.

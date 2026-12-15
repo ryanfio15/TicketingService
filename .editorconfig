@@ -148,6 +148,9 @@ dotnet_naming_rule.types_are_pascal_case.severity = none
 dotnet_diagnostic.CA1707.severity = none
 # LoggerMessage delegates are a hot-path optimisation; irrelevant in tests.
 dotnet_diagnostic.CA1848.severity = none
+# xUnit's own convention names collection definitions "...Collection", which CA1711 reads as
+# a misleading suffix reserved for ICollection implementations.
+dotnet_diagnostic.CA1711.severity = none
 
 #### Generated EF migrations ####
 
