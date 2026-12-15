@@ -1,0 +1,115 @@
+using System.Security.Claims;
+using System.Text;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Hosting;
+using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.IdentityModel.Tokens;
+
+namespace Ticketing.IntegrationTests.Infrastructure;
+
+/// <summary>
+/// Runs the real API in the Testing environment, where a symmetric signing key stands in for
+/// Keycloak. Tests mint their own tokens with exactly the roles and scopes a case needs;
+/// authorization itself is never disabled (CLAUDE.md).
+/// </summary>
+public sealed class TicketingApiFactory : WebApplicationFactory<Program>
+{
+    /// <summary>Signing key used only by this factory. Must be at least 256 bits for HS256.</summary>
+    public const string SigningKey = "integration-test-signing-key-which-is-long-enough-for-hs256";
+
+    /// <summary>Issuer the API is configured to expect.</summary>
+    public const string Issuer = "https://test-issuer.ticketing.local";
+
+    /// <summary>Audience the API is configured to expect.</summary>
+    public const string Audience = "ticketing-api";
+
+    /// <summary>Connection strings the health checks point at. Overridden per test.</summary>
+    public IDictionary<string, string?> ConfigurationOverrides { get; } =
+        new Dictionary<string, string?>(StringComparer.Ordinal);
+
+    /// <summary>Mints a signed token for the given claims.</summary>
+    /// <param name="organizationId">Value of the org_id claim, if any.</param>
+    /// <param name="roles">Realm roles to include.</param>
+    /// <param name="scopes">Scopes to include in the space-delimited scope claim.</param>
+    /// <param name="channelId">Value of the channel_id claim, if any.</param>
+    /// <param name="audience">Override the audience, to test rejection.</param>
+    /// <param name="issuer">Override the issuer, to test rejection.</param>
+    /// <param name="expires">Override expiry, to test rejection.</param>
+    /// <returns>A signed JWT.</returns>
+    public static string CreateToken(
+        Guid? organizationId = null,
+        IEnumerable<string>? roles = null,
+        IEnumerable<string>? scopes = null,
+        Guid? channelId = null,
+        string? audience = null,
+        string? issuer = null,
+        DateTime? expires = null)
+    {
+        var claims = new List<Claim>
+        {
+            new("sub", Guid.CreateVersion7().ToString()),
+            new("preferred_username", "test-user"),
+        };
+
+        if (organizationId is not null)
+        {
+            claims.Add(new Claim("org_id", organizationId.Value.ToString()));
+        }
+
+        if (channelId is not null)
+        {
+            claims.Add(new Claim("channel_id", channelId.Value.ToString()));
+        }
+
+        foreach (var role in roles ?? [])
+        {
+            claims.Add(new Claim(ClaimTypes.Role, role));
+        }
+
+        if (scopes is not null)
+        {
+            claims.Add(new Claim("scope", string.Join(' ', scopes)));
+        }
+
+        var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(SigningKey));
+
+        var descriptor = new SecurityTokenDescriptor
+        {
+            Issuer = issuer ?? Issuer,
+            Audience = audience ?? Audience,
+            Subject = new ClaimsIdentity(claims),
+            Expires = expires ?? DateTime.UtcNow.AddMinutes(15),
+            SigningCredentials = new SigningCredentials(key, SecurityAlgorithms.HmacSha256),
+        };
+
+        return new JsonWebTokenHandler().CreateToken(descriptor);
+    }
+
+    /// <inheritdoc />
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+
+        builder.UseEnvironment("Testing");
+
+        builder.ConfigureAppConfiguration((_, configuration) =>
+        {
+            var settings = new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                ["Authentication:Authority"] = Issuer,
+                ["Authentication:Audience"] = Audience,
+                ["Authentication:RequireHttpsMetadata"] = "false",
+                ["Authentication:TestSigningKey"] = SigningKey,
+            };
+
+            foreach (var (key, value) in ConfigurationOverrides)
+            {
+                settings[key] = value;
+            }
+
+            configuration.AddInMemoryCollection(settings);
+        });
+    }
+}

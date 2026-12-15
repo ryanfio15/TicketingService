@@ -1,9 +1,12 @@
 using System.Globalization;
+using Scalar.AspNetCore;
 using Serilog;
 using Ticketing.Api.Authentication;
+using Ticketing.Api.Configuration;
 using Ticketing.Api.Errors;
 using Ticketing.Api.Middleware;
 using Ticketing.Application.Abstractions;
+using Ticketing.Infrastructure;
 
 // A bootstrap logger so failures during startup itself are still structured and visible.
 Log.Logger = new LoggerConfiguration()
@@ -34,6 +37,12 @@ try
     builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
     builder.Services.AddProblemDetails();
 
+    builder.Services.AddTicketingApiVersioning();
+    builder.Services.AddTicketingAuthentication(builder.Configuration, builder.Environment);
+    builder.Services.AddTicketingHealthChecks();
+
+    builder.Services.AddInfrastructure(builder.Configuration);
+
     var app = builder.Build();
 
     // Middleware order follows docs/design/phase1.md section 2:
@@ -57,10 +66,27 @@ try
 
     app.UseHttpsRedirection();
 
-    // Authentication, rate limiting and authorization are added in M1 steps 6 and 7.
+    app.UseAuthentication();
+
+    // The rate limiter lands here in M6, between authentication and authorization, so limits
+    // can be partitioned by client_id.
     app.UseAuthorization();
 
     app.MapControllers();
+    app.MapTicketingHealthChecks();
+
+    // WithDocumentPerVersion emits /openapi/v1.json (and v2 when it exists) rather than a
+    // single document that silently omits later versions.
+    app.MapOpenApi().WithDocumentPerVersion();
+
+    // Interactive docs. Open in development; M6 puts an admin login in front of it in
+    // production, per spec section 4.
+    if (app.Environment.IsDevelopment() || app.Environment.IsEnvironment(AuthenticationExtensions.TestingEnvironment))
+    {
+        app.MapScalarApiReference("/docs", options => options
+            .WithTitle("Ticketing Core API")
+            .AddDocument("v1"));
+    }
 
     await app.RunAsync().ConfigureAwait(false);
 }

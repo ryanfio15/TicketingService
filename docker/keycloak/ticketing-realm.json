@@ -7,31 +7,34 @@
   "loginWithEmailAllowed": true,
   "accessTokenLifespan": 900,
   "ssoSessionIdleTimeout": 1800,
-
-
   "roles": {
     "realm": [
-      { "name": "OrgAdmin", "description": "Everything in the organization, including users and partners" },
-      { "name": "ProductManager", "description": "Venues, products, slots, ticket types, prices, capacity" },
-      { "name": "BoxOffice", "description": "Sell, look up orders, reissue tickets" },
-      { "name": "Support", "description": "Look up orders; refunds, voids and exchanges up to a configured amount" },
-      { "name": "Finance", "description": "Reports, reconciliation, refunds of any amount" },
-      { "name": "GateStaff", "description": "Redeem tickets and read manifests at assigned venues" }
+      {
+        "name": "OrgAdmin",
+        "description": "Everything in the organization, including users and partners"
+      },
+      {
+        "name": "ProductManager",
+        "description": "Venues, products, slots, ticket types, prices, capacity"
+      },
+      {
+        "name": "BoxOffice",
+        "description": "Sell, look up orders, reissue tickets"
+      },
+      {
+        "name": "Support",
+        "description": "Look up orders; refunds, voids and exchanges up to a configured amount"
+      },
+      {
+        "name": "Finance",
+        "description": "Reports, reconciliation, refunds of any amount"
+      },
+      {
+        "name": "GateStaff",
+        "description": "Redeem tickets and read manifests at assigned venues"
+      }
     ]
   },
-
-  "clientScopes": [
-    {
-      "name": "ticketing-scopes",
-      "description": "Machine scopes from phase1.md section 5",
-      "protocol": "openid-connect",
-      "attributes": {
-        "include.in.token.scope": "true",
-        "display.on.consent.screen": "false"
-      }
-    }
-  ],
-
   "clients": [
     {
       "clientId": "ticketing-api",
@@ -45,7 +48,6 @@
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": false
     },
-
     {
       "clientId": "ticketing-web",
       "name": "First-party web store and staff login",
@@ -58,7 +60,9 @@
         "https://localhost:5001/*",
         "http://localhost:5000/*"
       ],
-      "webOrigins": ["+"],
+      "webOrigins": [
+        "+"
+      ],
       "attributes": {
         "pkce.code.challenge.method": "S256"
       },
@@ -98,9 +102,16 @@
             "id.token.claim": "false"
           }
         }
+      ],
+      "defaultClientScopes": [
+        "basic",
+        "acr",
+        "profile",
+        "email",
+        "roles",
+        "web-origins"
       ]
     },
-
     {
       "clientId": "ticketing-partner",
       "name": "Example partner (client credentials)",
@@ -147,10 +158,17 @@
             "id.token.claim": "false"
           }
         }
+      ],
+      "defaultClientScopes": [
+        "basic",
+        "acr",
+        "profile",
+        "email",
+        "roles",
+        "web-origins"
       ]
     }
   ],
-
   "users": [
     {
       "username": "admin@ticketing.local",
@@ -160,12 +178,20 @@
       "enabled": true,
       "emailVerified": true,
       "attributes": {
-        "org_id": ["0194a1b2-c3d4-7000-8000-000000000001"]
+        "org_id": [
+          "0194a1b2-c3d4-7000-8000-000000000001"
+        ]
       },
       "credentials": [
-        { "type": "password", "value": "admin", "temporary": false }
+        {
+          "type": "password",
+          "value": "admin",
+          "temporary": false
+        }
       ],
-      "realmRoles": ["OrgAdmin"]
+      "realmRoles": [
+        "OrgAdmin"
+      ]
     },
     {
       "username": "gate@ticketing.local",
@@ -175,12 +201,20 @@
       "enabled": true,
       "emailVerified": true,
       "attributes": {
-        "org_id": ["0194a1b2-c3d4-7000-8000-000000000001"]
+        "org_id": [
+          "0194a1b2-c3d4-7000-8000-000000000001"
+        ]
       },
       "credentials": [
-        { "type": "password", "value": "gate", "temporary": false }
+        {
+          "type": "password",
+          "value": "gate",
+          "temporary": false
+        }
       ],
-      "realmRoles": ["GateStaff"]
+      "realmRoles": [
+        "GateStaff"
+      ]
     }
   ]
 }

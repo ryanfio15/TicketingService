@@ -1,3 +1,4 @@
+using Asp.Versioning;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Ticketing.IntegrationTests.Pipeline;
@@ -8,6 +9,9 @@ namespace Ticketing.IntegrationTests.Pipeline;
 /// project means there is no way for it to reach a deployed build.
 /// </summary>
 [ApiController]
+// Version-neutral: the API no longer assumes a default version for undeclared controllers,
+// so without this the route simply does not match.
+[ApiVersionNeutral]
 [Route("test-only")]
 public sealed class ThrowingController : ControllerBase
 {

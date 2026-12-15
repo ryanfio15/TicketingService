@@ -48,12 +48,15 @@ Spec: `docs/design/phase1.md`.
       mapping domain error codes to HTTP statuses. 120 tests green across three consecutive
       runs.
 
+- [x] **Steps 6 and 7 — versioning, OpenAPI, Scalar, health checks and JWT auth.** URL-segment
+      versioning with `api-supported-versions`, one OpenAPI document per version at
+      `/openapi/v1.json`, Scalar at `/docs`, `/health/live` and `/health/ready`, JWT bearer
+      against Keycloak, and the authenticated `GET /api/v1/whoami` probe. Verified by hand
+      against the live stack with real Keycloak tokens for both a staff user and a partner
+      service account, and by 23 new automated tests. 135 tests green.
+
 ### Next
 
-- [ ] Health checks: `/health/live`, `/health/ready`
-- [ ] API versioning + OpenAPI + Scalar at `/docs`
-- [ ] JWT bearer auth against Keycloak; one authenticated probe endpoint
-- [ ] Base entities + first EF migration
 - [ ] `.github/workflows/ci.yml`
 
 ## Milestones
@@ -85,6 +88,10 @@ Recorded here when small; as an ADR in `docs/design/adr/` when they shape the ar
 | 2026-12-15 | Pinned `Microsoft.Bcl.Cryptography` 10.0.16 transitively | `Microsoft.Data.SqlClient` 8.0.0 resolves 10.0.15, which has a high-severity advisory (GHSA-jhxf-6qff-p2jg). Caught by `TreatWarningsAsErrors` at restore. Remove when SqlClient resolves a patched version itself. |
 | 2026-12-15 | `Program` is public, not internal | `WebApplicationFactory<Program>` is a parameter on public xUnit test classes, so an internal `Program` fails with CS0051. |
 | 2026-12-15 | Keycloak on host port 8180 | 8080 and 8088 are both taken by another local stack on this machine. Override with `KEYCLOAK_PORT`. |
+| 2026-12-15 | Realm JSON declares no custom `clientScopes` array | Declaring one replaces Keycloak's built-in set, so `basic`, `profile` and `email` vanish and tokens arrive with no `sub` and an empty `scope`. Clients list the built-ins in `defaultClientScopes` instead. |
+| 2026-12-15 | Added `Asp.Versioning.OpenApi` 10.2.3 | Approved by the maintainer. Provides the `AddOpenApi()`/`WithDocumentPerVersion()` wiring the Asp.Versioning analyzers require, so a future v2 gets a document with no hand-written registration. Versions independently of `Asp.Versioning.Mvc`, which is still 10.2.1. |
+| 2026-12-15 | `AssumeDefaultVersionWhenUnspecified` left off | Analyzer AV0016: it exists for retrofitting unversioned APIs. Consequence: a controller with no `[ApiVersion]` is unroutable unless marked `[ApiVersionNeutral]`. |
+| 2026-12-15 | JWT and health-check config resolved from DI, not at registration | `WebApplicationFactory` adds configuration sources during `Build()`, after `builder.Configuration` has been read, so registration-time reads silently ignore test overrides. |
 | 2026-12-15 | Keycloak realm JSON carries no `_comment` keys | Keycloak's importer rejects unknown fields outright and the container exits. Explanation lives in `docker/README.md` instead. |
 | 2026-12-15 | Logging goes through `[LoggerMessage]` source generators | CA1848 is left enabled rather than suppressed; the spec's p95 latency targets make the allocation and eager formatting of the `ILogger` extension methods worth avoiding. Disabled in tests only. |
 
