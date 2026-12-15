@@ -5,7 +5,7 @@ Spec: `docs/design/phase1.md`.
 
 ## Current milestone
 
-**M1 Foundation** — code complete 2026-12-15, pending a green CI run on GitHub.
+**M1 Foundation** — complete 2026-12-15. Both exit criteria met. Awaiting review on PR #1.
 
 *Exit criteria:* an authenticated endpoint works from `/docs`, and CI is green.
 
@@ -60,17 +60,24 @@ Spec: `docs/design/phase1.md`.
       against the live stack with real Keycloak tokens for both a staff user and a partner
       service account, and by 23 new automated tests. 135 tests green.
 
-### Remaining for the M1 exit criteria
+### Exit criteria
 
-- [ ] Push `feat/m1-foundation`, open a PR, and confirm CI is green on the runner. The
-      pipeline has only been rehearsed locally; nothing has run on GitHub Actions yet.
+- [x] An authenticated endpoint works: `GET /api/v1/whoami`, verified against the live stack
+      with real Keycloak tokens and by 8 automated tests.
+- [x] CI is green: run 49664107999 passed in 1m31s, uploading the TRX results and the
+      OpenAPI document as artifacts.
+
+Remaining: review and merge PR #1, then start M2.
+
+Known cosmetic issue: the runners annotate every run because `actions/upload-artifact@v5`
+still targets Node.js 20. There is no newer version; it clears when upstream ships one.
 
 ## Milestones
 
 | Milestone | Status |
 | --- | --- |
-| M1 Foundation | Code complete; awaiting a green CI run |
-| M2 Catalog and admin | Not started |
+| M1 Foundation | Complete, in review (PR #1) |
+| M2 Catalog and admin | Next |
 | M3 Inventory and pricing | Not started |
 | M4 Orders and payments | Not started |
 | M5 Tickets and after-sale | Not started |
