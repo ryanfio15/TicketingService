@@ -1,0 +1,74 @@
+using System.Net;
+using Ticketing.Domain.Auditing;
+using Ticketing.Domain.Common;
+using Ticketing.Domain.Idempotency;
+using Ticketing.Domain.Messaging;
+using Ticketing.Domain.Organizations;
+using Ticketing.Domain.Venues;
+
+namespace Ticketing.Api.Errors;
+
+/// <summary>
+/// The single place that turns a domain <see cref="Error"/> into an HTTP status code.
+/// Controllers never build an error body or pick a status themselves
+/// (CLAUDE.md API conventions).
+/// </summary>
+/// <remarks>
+/// Mappings are explicit rather than inferred from the code's shape. A rule like "anything
+/// ending in _INVALID is a 422" quietly does the wrong thing the first time an error does not
+/// fit the pattern, and the status code is part of the API contract: clients branch on it
+/// before reading the body. <c>ErrorCatalogTests</c> fails the build when a new domain error
+/// is added without a mapping here.
+/// </remarks>
+public static class ErrorCatalog
+{
+    private static readonly Dictionary<string, HttpStatusCode> Mappings = new(StringComparer.Ordinal)
+    {
+        // Validation: well-formed request, fails a business rule.
+        [CurrencyErrors.Invalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [MoneyErrors.CurrencyMismatch.Code] = HttpStatusCode.UnprocessableEntity,
+        [MoneyErrors.NegativeQuantity.Code] = HttpStatusCode.UnprocessableEntity,
+        [OrganizationErrors.NameRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [VenueErrors.OrganizationRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [VenueErrors.NameRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [VenueErrors.TimeZoneInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [VenueErrors.CapacityInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [AuditErrors.Incomplete.Code] = HttpStatusCode.UnprocessableEntity,
+        [OutboxErrors.Incomplete.Code] = HttpStatusCode.UnprocessableEntity,
+        [IdempotencyErrors.Incomplete.Code] = HttpStatusCode.UnprocessableEntity,
+
+        // Same key, different body. The client must fix the request, so 422 not 409.
+        [IdempotencyErrors.KeyReusedWithDifferentBody.Code] = HttpStatusCode.UnprocessableEntity,
+
+        // Conflicts with current state. The client should retry or show the user.
+        [IdempotencyErrors.InProgress.Code] = HttpStatusCode.Conflict,
+        [IdempotencyErrors.AlreadyCompleted.Code] = HttpStatusCode.Conflict,
+        [OutboxErrors.AlreadyDispatched.Code] = HttpStatusCode.Conflict,
+    };
+
+    /// <summary>Every error code that has an explicit mapping.</summary>
+    public static IReadOnlyCollection<string> MappedCodes => Mappings.Keys;
+
+    /// <summary>
+    /// Maps an error to its HTTP status code.
+    /// </summary>
+    /// <param name="error">The domain error.</param>
+    /// <returns>
+    /// The mapped status, or <see cref="HttpStatusCode.InternalServerError"/> for an unmapped
+    /// code. An unmapped code is a bug in this catalog, not a client error, so it must not be
+    /// reported as a 4xx that makes the caller think they did something wrong.
+    /// </returns>
+    public static HttpStatusCode ToStatusCode(Error error)
+    {
+        ArgumentNullException.ThrowIfNull(error);
+
+        return Mappings.TryGetValue(error.Code, out var status)
+            ? status
+            : HttpStatusCode.InternalServerError;
+    }
+
+    /// <summary>Whether a code has an explicit mapping.</summary>
+    /// <param name="code">The error code.</param>
+    /// <returns>True when mapped.</returns>
+    public static bool IsMapped(string code) => Mappings.ContainsKey(code);
+}

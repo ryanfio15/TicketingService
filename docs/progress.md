@@ -42,10 +42,14 @@ Spec: `docs/design/phase1.md`.
       cross-tenant jobs, `rowversion` produces `DbUpdateConcurrencyException` on a stale
       write, and the idempotency unique index rejects a duplicate. 94 tests green.
 
+- [x] **Step 5 — request pipeline and problem details.** Middleware in the spec section 2
+      order, correlation id on every response and log line, Serilog request logging, the
+      `GlobalExceptionHandler` and `ProblemDetailsBuilder`, and the central `ErrorCatalog`
+      mapping domain error codes to HTTP statuses. 120 tests green across three consecutive
+      runs.
+
 ### Next
 
-- [ ] Middleware pipeline in the spec §2 order
-- [ ] RFC 9457 problem details + central `Result` → HTTP status mapper
 - [ ] Health checks: `/health/live`, `/health/ready`
 - [ ] API versioning + OpenAPI + Scalar at `/docs`
 - [ ] JWT bearer auth against Keycloak; one authenticated probe endpoint
