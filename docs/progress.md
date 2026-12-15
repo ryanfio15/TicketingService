@@ -5,7 +5,7 @@ Spec: `docs/design/phase1.md`.
 
 ## Current milestone
 
-**M1 Foundation** — in progress, started 2026-12-15.
+**M1 Foundation** — code complete 2026-12-15, pending a green CI run on GitHub.
 
 *Exit criteria:* an authenticated endpoint works from `/docs`, and CI is green.
 
@@ -48,6 +48,11 @@ Spec: `docs/design/phase1.md`.
       mapping domain error codes to HTTP statuses. 120 tests green across three consecutive
       runs.
 
+- [x] **Step 8 — CI.** `.github/workflows/ci.yml` on `ubuntu-latest`: restore with a NuGet
+      cache, `dotnet format --verify-no-changes`, `build -warnaserror`, unit tests,
+      integration tests on Testcontainers, OpenAPI export, and TRX plus OpenAPI artifacts.
+      The export step was rehearsed locally against a Release build.
+
 - [x] **Steps 6 and 7 — versioning, OpenAPI, Scalar, health checks and JWT auth.** URL-segment
       versioning with `api-supported-versions`, one OpenAPI document per version at
       `/openapi/v1.json`, Scalar at `/docs`, `/health/live` and `/health/ready`, JWT bearer
@@ -55,15 +60,16 @@ Spec: `docs/design/phase1.md`.
       against the live stack with real Keycloak tokens for both a staff user and a partner
       service account, and by 23 new automated tests. 135 tests green.
 
-### Next
+### Remaining for the M1 exit criteria
 
-- [ ] `.github/workflows/ci.yml`
+- [ ] Push `feat/m1-foundation`, open a PR, and confirm CI is green on the runner. The
+      pipeline has only been rehearsed locally; nothing has run on GitHub Actions yet.
 
 ## Milestones
 
 | Milestone | Status |
 | --- | --- |
-| M1 Foundation | In progress |
+| M1 Foundation | Code complete; awaiting a green CI run |
 | M2 Catalog and admin | Not started |
 | M3 Inventory and pricing | Not started |
 | M4 Orders and payments | Not started |

@@ -490,3 +490,4 @@ $RECYCLE.BIN/
 TestResults/
 BenchmarkDotNet.Artifacts/
 openapi/*.json
+artifacts/
