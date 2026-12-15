@@ -23,9 +23,15 @@ Spec: `docs/design/phase1.md`.
       project references enforcing the inward dependency rule, template cruft removed,
       xUnit v3 on Microsoft.Testing.Platform. Build clean with `-warnaserror`, 3 tests green.
 
+- [x] **Step 2 — docker compose.** SQL Server 2022, Redis 7.4, RabbitMQ 4 and Keycloak 26.4,
+      all with working healthchecks. Keycloak imports `docker/keycloak/ticketing-realm.json`
+      on start. Verified by a cold `docker compose down -v && docker compose up -d --wait`:
+      all four healthy in ~27s, and both the staff password grant and the partner
+      client-credentials grant return tokens carrying `aud=ticketing-api`, `org_id`,
+      `roles` and `channel_id`. See `docker/README.md`.
+
 ### Next
 
-- [ ] `docker-compose.yml`: SQL Server, Redis, RabbitMQ, Keycloak
 - [ ] Middleware pipeline in the spec §2 order
 - [ ] RFC 9457 problem details + central `Result` → HTTP status mapper
 - [ ] Health checks: `/health/live`, `/health/ready`
@@ -62,6 +68,8 @@ Recorded here when small; as an ADR in `docs/design/adr/` when they shape the ar
 | 2026-12-15 | xUnit v3 on Microsoft.Testing.Platform; no `Microsoft.NET.Test.Sdk`, no `xunit.runner.visualstudio` | The .NET 10 SDK dropped VSTest. Either package reintroduces the VSTest target and makes `dotnet test` fail outright. The runner is selected by the `test.runner` key in `global.json` (not `dotnet.config`, which the SDK ignores for this). |
 | 2026-12-15 | Pinned `Microsoft.Bcl.Cryptography` 10.0.16 transitively | `Microsoft.Data.SqlClient` 8.0.0 resolves 10.0.15, which has a high-severity advisory (GHSA-jhxf-6qff-p2jg). Caught by `TreatWarningsAsErrors` at restore. Remove when SqlClient resolves a patched version itself. |
 | 2026-12-15 | `Program` is public, not internal | `WebApplicationFactory<Program>` is a parameter on public xUnit test classes, so an internal `Program` fails with CS0051. |
+| 2026-12-15 | Keycloak on host port 8180 | 8080 and 8088 are both taken by another local stack on this machine. Override with `KEYCLOAK_PORT`. |
+| 2026-12-15 | Keycloak realm JSON carries no `_comment` keys | Keycloak's importer rejects unknown fields outright and the container exits. Explanation lives in `docker/README.md` instead. |
 | 2026-12-15 | Logging goes through `[LoggerMessage]` source generators | CA1848 is left enabled rather than suppressed; the spec's p95 latency targets make the allocation and eager formatting of the `ILogger` extension methods worth avoiding. Disabled in tests only. |
 
 ## Open questions
