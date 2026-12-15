@@ -1,0 +1,26 @@
+# Normalise line endings to LF in the repo and in the working tree on every platform.
+# CI runs on ubuntu-latest and .editorconfig requires LF, so Windows checkouts must not
+# get CRLF or `dotnet format --verify-no-changes` fails locally.
+* text=auto eol=lf
+
+# Windows-only scripts must keep CRLF to run correctly.
+*.bat  text eol=crlf
+*.cmd  text eol=crlf
+*.ps1  text eol=crlf
+
+# Binaries: never touch.
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.gif  binary
+*.ico  binary
+*.pdf  binary
+*.zip  binary
+*.gz   binary
+*.dll  binary
+*.exe  binary
+*.pfx  binary
+*.snk  binary
+
+# Keep diffs readable for generated EF migrations.
+*.Designer.cs linguist-generated=true

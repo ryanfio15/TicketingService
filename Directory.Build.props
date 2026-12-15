@@ -1,0 +1,36 @@
+<Project>
+
+  <!--
+    Applies to every project in the repo. See CLAUDE.md "C# conventions".
+    Project-specific settings (e.g. GenerateDocumentationFile on Ticketing.Api)
+    belong in the individual .csproj, not here.
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- CLAUDE.md: the build must be clean. Warnings fail it. -->
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- Reproducible builds; source paths normalised on CI. -->
+    <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- Nothing in src/ is a shipping NuGet package. -->
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+</Project>
