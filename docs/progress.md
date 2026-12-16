@@ -67,7 +67,8 @@ Spec: `docs/design/phase1.md`.
 - [x] CI is green: run 49664107999 passed in 1m31s, uploading the TRX results and the
       OpenAPI document as artifacts.
 
-Remaining: review and merge PR #1, then start M2.
+Remaining: review and merge PR #1, then start M2. M2's first tenant-scoped use case is
+blocked on [ADR 0002](design/adr/0002-organization-provisioning.md), below.
 
 Known cosmetic issue: the runners annotate every run because `actions/upload-artifact@v5`
 still targets Node.js 20. There is no newer version; it clears when upstream ships one.
@@ -77,7 +78,7 @@ still targets Node.js 20. There is no newer version; it clears when upstream shi
 | Milestone | Status |
 | --- | --- |
 | M1 Foundation | Complete, in review (PR #1) |
-| M2 Catalog and admin | Next |
+| M2 Catalog and admin | Next. Blocked on ADR 0002 (organization provisioning). |
 | M3 Inventory and pricing | Not started |
 | M4 Orders and payments | Not started |
 | M5 Tickets and after-sale | Not started |
@@ -144,6 +145,43 @@ The IDs themselves are still the right choice (externally safe, client-generated
 outbox and saga patterns need). Only the *clustering* rationale is wrong. Options are in the
 question put to the maintainer; resolution to be recorded as an ADR.
 
+## Proposed: organization provisioning is a control-plane operation
+
+**Status: proposed 2026-12-16. See
+[ADR 0002](design/adr/0002-organization-provisioning.md).** Blocks M2's first tenant-scoped
+use case. Committed on branch `docs/adr-0002-organization-provisioning` (`976852c`, pushed,
+no PR opened), branched from `main` so it stays out of PR #1.
+
+Organization creation cannot take the path every other use case takes: there is no `org_id`
+claim to scope by, the global query filter on `Organization` hides the table from itself, and
+the claim lives in Keycloak rather than SQL Server, so neither system alone constitutes an
+organization existing.
+
+The ADR proposes: provisioning is never exposed under tenant authentication; Phase 1 seeds the
+single organization out of band through `Organization.Create`; and cross-tenant access gets
+one sanctioned, greppable escape from the query filter rather than scattered
+`IgnoreQueryFilters()` calls.
+
+Verified against the running stack on 2026-12-16 — the premise is not theoretical:
+
+```
+Ticketing tables: __EFMigrationsHistory, AuditEntries, IdempotencyRecords,
+                  Organizations, OutboxMessages, Venues
+Organizations = 0
+Venues        = 0
+```
+
+The schema is live and empty, while both dev users' tokens carry
+`org_id = 0194a1b2-c3d4-7000-8000-000000000001`. Until something seeds that exact
+organization, every tenant-scoped query M2 writes returns zero rows with no error and no log
+line.
+
+**Related, and surfaced by the same reasoning:** the outbox dispatcher in `Ticketing.Worker`
+must read `OutboxMessage` rows across all tenants, but they are filtered by organization
+(`TicketingDbContext` line 70). Background work that legitimately runs outside a tenant is the
+same problem as provisioning, so M4 depends on the same escape hatch. Not yet implemented —
+the worker is still a placeholder.
+
 ## Open questions
 
 From spec §14, still unresolved. Neither blocks M1.
@@ -151,3 +189,9 @@ From spec §14, still unresolved. Neither blocks M1.
 - **Hosting target** for staging and production (home server, Azure, other). Needed by M6.
 - **Tax handling scope**: flat configured rates vs. a tax-service integration. Needed by M3
   (pricing stage 7).
+
+Raised 2026-12-16, blocks M2:
+
+- **Seeder mechanism** — ADR 0002 decision 2 proposes an opt-in `--seed` switch on the API.
+  A discrete deploy-pipeline step is the alternative. Maintainer's call; the ADR stays
+  *Proposed* until it is made.
