@@ -1,0 +1,220 @@
+{
+  "realm": "ticketing",
+  "enabled": true,
+  "displayName": "Ticketing (local development)",
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "accessTokenLifespan": 900,
+  "ssoSessionIdleTimeout": 1800,
+  "roles": {
+    "realm": [
+      {
+        "name": "OrgAdmin",
+        "description": "Everything in the organization, including users and partners"
+      },
+      {
+        "name": "ProductManager",
+        "description": "Venues, products, slots, ticket types, prices, capacity"
+      },
+      {
+        "name": "BoxOffice",
+        "description": "Sell, look up orders, reissue tickets"
+      },
+      {
+        "name": "Support",
+        "description": "Look up orders; refunds, voids and exchanges up to a configured amount"
+      },
+      {
+        "name": "Finance",
+        "description": "Reports, reconciliation, refunds of any amount"
+      },
+      {
+        "name": "GateStaff",
+        "description": "Redeem tickets and read manifests at assigned venues"
+      }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "ticketing-api",
+      "name": "Ticketing Core API (resource server)",
+      "description": "Exists so tokens can carry aud=ticketing-api. The API validates this audience.",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "bearerOnly": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false
+    },
+    {
+      "clientId": "ticketing-web",
+      "name": "First-party web store and staff login",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "redirectUris": [
+        "https://localhost:5001/*",
+        "http://localhost:5000/*"
+      ],
+      "webOrigins": [
+        "+"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
+      "protocolMappers": [
+        {
+          "name": "audience-ticketing-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "ticketing-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        },
+        {
+          "name": "org-id",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "org_id",
+            "claim.name": "org_id",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "realm-roles-as-roles-claim",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": {
+            "claim.name": "roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ],
+      "defaultClientScopes": [
+        "basic",
+        "acr",
+        "profile",
+        "email",
+        "roles",
+        "web-origins"
+      ]
+    },
+    {
+      "clientId": "ticketing-partner",
+      "name": "Example partner (client credentials)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "partner-dev-secret",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "protocolMappers": [
+        {
+          "name": "audience-ticketing-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "ticketing-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        },
+        {
+          "name": "org-id",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "config": {
+            "claim.name": "org_id",
+            "claim.value": "0194a1b2-c3d4-7000-8000-000000000001",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        },
+        {
+          "name": "channel-id",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "config": {
+            "claim.name": "channel_id",
+            "claim.value": "0194a1b2-c3d4-7000-8000-000000000010",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ],
+      "defaultClientScopes": [
+        "basic",
+        "acr",
+        "profile",
+        "email",
+        "roles",
+        "web-origins"
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "admin@ticketing.local",
+      "email": "admin@ticketing.local",
+      "firstName": "Local",
+      "lastName": "Admin",
+      "enabled": true,
+      "emailVerified": true,
+      "attributes": {
+        "org_id": [
+          "0194a1b2-c3d4-7000-8000-000000000001"
+        ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "admin",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "OrgAdmin"
+      ]
+    },
+    {
+      "username": "gate@ticketing.local",
+      "email": "gate@ticketing.local",
+      "firstName": "Gate",
+      "lastName": "Staff",
+      "enabled": true,
+      "emailVerified": true,
+      "attributes": {
+        "org_id": [
+          "0194a1b2-c3d4-7000-8000-000000000001"
+        ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "gate",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "GateStaff"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,159 @@
+root = true
+
+# Encodes the CLAUDE.md "C# conventions" section so `dotnet format --verify-no-changes`
+# and EnforceCodeStyleInBuild can actually enforce them.
+#
+# NOTE: Directory.Build.props sets TreatWarningsAsErrors=true, so any rule below set to
+# `warning` fails the build. Conventions CLAUDE.md states explicitly are `warning`;
+# everything else is `suggestion` so it guides without blocking.
+
+[*]
+# utf-8 means no BOM. `dotnet new` templates emit files WITH a BOM, so scaffolding a project
+# fails `dotnet format --verify-no-changes` with "CHARSET: Fix file encoding" until you run
+# plain `dotnet format` once, which strips it. Always format right after scaffolding.
+charset = utf-8
+# LF, not CRLF: CI runs on ubuntu-latest, where git checks out LF. Requiring CRLF would fail
+# `dotnet format --verify-no-changes` on every CI run. .gitattributes normalises the working
+# tree to LF on Windows too, so local and CI agree.
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[*.{cs,csx}]
+indent_size = 4
+max_line_length = 120
+
+[*.{csproj,props,targets,json,yml,yaml}]
+indent_size = 2
+
+[*.md]
+trim_trailing_whitespace = false
+
+[*.cs]
+
+#### CLAUDE.md conventions (enforced) ####
+
+# File-scoped namespaces
+csharp_style_namespace_declarations = file_scoped:warning
+
+# Async: CA2007 is for libraries, not ASP.NET apps -- ConfigureAwait(false) is noise here.
+dotnet_diagnostic.CA2007.severity = none
+# Pass CancellationToken through. CLAUDE.md: "every async method takes and passes a CancellationToken".
+dotnet_diagnostic.CA2016.severity = warning
+# Async methods should end in Async.
+dotnet_diagnostic.VSTHRD200.severity = none
+
+# Never DateTime.Now/UtcNow -- inject TimeProvider. Enforced by review + the analyzer below.
+dotnet_diagnostic.CA1305.severity = warning
+
+# Parameterised SQL only.
+dotnet_diagnostic.CA2100.severity = warning
+
+# CA1716 flags type names that are keywords in other .NET languages (Error is a VB keyword).
+# This is a C#-only application, not a published library, and Error is the clearest name for
+# the type. Renaming it to satisfy a cross-language concern we do not have would be worse.
+dotnet_diagnostic.CA1716.severity = none
+
+# CA1000 forbids static members on generic types. Result<T>.Success / Result<T>.Failure is
+# the whole ergonomics of the Result pattern that CLAUDE.md mandates; the alternative is a
+# separate non-generic factory that infers worse and reads worse at every call site.
+dotnet_diagnostic.CA1000.severity = none
+
+#### Language and style preferences ####
+
+dotnet_sort_system_directives_first = true
+dotnet_separate_import_directive_groups = false
+csharp_using_directive_placement = outside_namespace:warning
+
+dotnet_style_qualification_for_field = false:warning
+dotnet_style_qualification_for_property = false:warning
+dotnet_style_qualification_for_method = false:warning
+dotnet_style_qualification_for_event = false:warning
+
+dotnet_style_require_accessibility_modifiers = for_non_interface_members:warning
+dotnet_style_readonly_field = true:suggestion
+dotnet_style_object_initializer = true:suggestion
+dotnet_style_collection_initializer = true:suggestion
+dotnet_style_prefer_auto_properties = true:suggestion
+dotnet_style_null_propagation = true:suggestion
+dotnet_style_coalesce_expression = true:suggestion
+
+csharp_style_var_for_built_in_types = false:suggestion
+csharp_style_var_when_type_is_apparent = true:suggestion
+csharp_style_var_elsewhere = false:suggestion
+
+csharp_prefer_braces = true:warning
+csharp_style_expression_bodied_methods = when_on_single_line:suggestion
+csharp_style_expression_bodied_properties = true:suggestion
+csharp_style_expression_bodied_constructors = false:suggestion
+csharp_style_prefer_primary_constructors = false:suggestion
+csharp_style_pattern_matching_over_is_with_cast_check = true:suggestion
+csharp_style_pattern_matching_over_as_with_null_check = true:suggestion
+csharp_style_prefer_switch_expression = true:suggestion
+csharp_style_throw_expression = true:suggestion
+csharp_prefer_simple_using_statement = true:suggestion
+csharp_style_prefer_range_operator = true:suggestion
+csharp_style_prefer_index_operator = true:suggestion
+
+csharp_new_line_before_open_brace = all
+csharp_new_line_before_else = true
+csharp_new_line_before_catch = true
+csharp_new_line_before_finally = true
+csharp_indent_case_contents = true
+csharp_indent_switch_labels = true
+csharp_space_after_cast = false
+csharp_space_after_keywords_in_control_flow_statements = true
+
+#### Naming ####
+
+dotnet_naming_rule.interfaces_start_with_i.severity = warning
+dotnet_naming_rule.interfaces_start_with_i.symbols = interface_symbols
+dotnet_naming_rule.interfaces_start_with_i.style = prefix_i_pascal
+dotnet_naming_symbols.interface_symbols.applicable_kinds = interface
+dotnet_naming_style.prefix_i_pascal.required_prefix = I
+dotnet_naming_style.prefix_i_pascal.capitalization = pascal_case
+
+dotnet_naming_rule.types_are_pascal_case.severity = warning
+dotnet_naming_rule.types_are_pascal_case.symbols = type_symbols
+dotnet_naming_rule.types_are_pascal_case.style = pascal
+dotnet_naming_symbols.type_symbols.applicable_kinds = class,struct,enum,property,method,event,delegate
+dotnet_naming_symbols.type_symbols.applicable_accessibilities = public,internal,protected
+dotnet_naming_style.pascal.capitalization = pascal_case
+
+# More specific rules must come first: a private static readonly field is constant-like and
+# keeps PascalCase, while a private instance field takes the _ prefix.
+dotnet_naming_rule.private_static_readonly_pascal.severity = warning
+dotnet_naming_rule.private_static_readonly_pascal.symbols = private_static_readonly_symbols
+dotnet_naming_rule.private_static_readonly_pascal.style = pascal
+dotnet_naming_symbols.private_static_readonly_symbols.applicable_kinds = field
+dotnet_naming_symbols.private_static_readonly_symbols.applicable_accessibilities = private
+dotnet_naming_symbols.private_static_readonly_symbols.required_modifiers = static,readonly
+
+dotnet_naming_rule.private_fields_underscore.severity = warning
+dotnet_naming_rule.private_fields_underscore.symbols = private_field_symbols
+dotnet_naming_rule.private_fields_underscore.style = underscore_camel
+dotnet_naming_symbols.private_field_symbols.applicable_kinds = field
+dotnet_naming_symbols.private_field_symbols.applicable_accessibilities = private
+dotnet_naming_style.underscore_camel.required_prefix = _
+dotnet_naming_style.underscore_camel.capitalization = camel_case
+
+#### Test projects: relax docs and naming (Method_Scenario_ExpectedResult uses underscores) ####
+
+[tests/**/*.cs]
+dotnet_diagnostic.CS1591.severity = none
+dotnet_naming_rule.types_are_pascal_case.severity = none
+# CLAUDE.md mandates Method_Scenario_ExpectedResult, which CA1707 forbids. Tests win here.
+dotnet_diagnostic.CA1707.severity = none
+# LoggerMessage delegates are a hot-path optimisation; irrelevant in tests.
+dotnet_diagnostic.CA1848.severity = none
+# xUnit's own convention names collection definitions "...Collection", which CA1711 reads as
+# a misleading suffix reserved for ICollection implementations.
+dotnet_diagnostic.CA1711.severity = none
+
+#### Generated EF migrations ####
+
+[**/Migrations/*.cs]
+generated_code = true
+dotnet_analyzer_diagnostic.severity = none

@@ -1,0 +1,109 @@
+using System.Globalization;
+using Scalar.AspNetCore;
+using Serilog;
+using Ticketing.Api.Authentication;
+using Ticketing.Api.Configuration;
+using Ticketing.Api.Errors;
+using Ticketing.Api.Middleware;
+using Ticketing.Application.Abstractions;
+using Ticketing.Infrastructure;
+
+// A bootstrap logger so failures during startup itself are still structured and visible.
+Log.Logger = new LoggerConfiguration()
+    // Invariant culture: log output must not change shape with the host's locale, or
+    // parsing and alerting break when the same service runs in a different region.
+    .WriteTo.Console(formatProvider: CultureInfo.InvariantCulture)
+    .CreateBootstrapLogger();
+
+try
+{
+    var builder = WebApplication.CreateBuilder(args);
+
+    builder.Host.UseSerilog(
+        (context, services, configuration) => configuration
+            .ReadFrom.Configuration(context.Configuration)
+            .ReadFrom.Services(services)
+            .Enrich.FromLogContext(),
+        // Leave the static Log.Logger alone. The bootstrap logger above can only be frozen
+        // once, and WebApplicationFactory builds a fresh host per test class in the same
+        // process; without this the second host dies with "the logger is already frozen".
+        preserveStaticLogger: true);
+
+    builder.Services.AddControllers();
+
+    builder.Services.AddHttpContextAccessor();
+    builder.Services.AddScoped<ITenantContext, HttpContextTenantContext>();
+
+    builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
+    builder.Services.AddProblemDetails();
+
+    builder.Services.AddTicketingApiVersioning();
+    builder.Services.AddTicketingAuthentication(builder.Configuration, builder.Environment);
+    builder.Services.AddTicketingHealthChecks();
+
+    builder.Services.AddInfrastructure(builder.Configuration);
+
+    var app = builder.Build();
+
+    // Middleware order follows docs/design/phase1.md section 2:
+    //   correlation id -> exception handler -> HTTPS/HSTS -> authentication -> rate limiter
+    //   -> authorization -> API version resolution -> model validation -> controller.
+    //
+    // Correlation comes first so that everything after it, including the exception handler,
+    // logs and returns the same id.
+    app.UseMiddleware<CorrelationIdMiddleware>();
+
+    app.UseExceptionHandler();
+
+    // Serilog's request log replaces the framework's several-lines-per-request output and
+    // inherits the correlation id pushed above.
+    app.UseSerilogRequestLogging();
+
+    if (!app.Environment.IsDevelopment())
+    {
+        app.UseHsts();
+    }
+
+    app.UseHttpsRedirection();
+
+    app.UseAuthentication();
+
+    // The rate limiter lands here in M6, between authentication and authorization, so limits
+    // can be partitioned by client_id.
+    app.UseAuthorization();
+
+    app.MapControllers();
+    app.MapTicketingHealthChecks();
+
+    // WithDocumentPerVersion emits /openapi/v1.json (and v2 when it exists) rather than a
+    // single document that silently omits later versions.
+    app.MapOpenApi().WithDocumentPerVersion();
+
+    // Interactive docs. Open in development; M6 puts an admin login in front of it in
+    // production, per spec section 4.
+    if (app.Environment.IsDevelopment() || app.Environment.IsEnvironment(AuthenticationExtensions.TestingEnvironment))
+    {
+        app.MapScalarApiReference("/docs", options => options
+            .WithTitle("Ticketing Core API")
+            .AddDocument("v1"));
+    }
+
+    await app.RunAsync().ConfigureAwait(false);
+}
+catch (Exception ex)
+{
+    Log.Fatal(ex, "Ticketing API terminated unexpectedly during startup.");
+    throw;
+}
+finally
+{
+    await Log.CloseAndFlushAsync().ConfigureAwait(false);
+}
+
+/// <summary>
+/// Entry point, exposed as a public partial class so the integration tests can drive the real
+/// application through <c>WebApplicationFactory&lt;Program&gt;</c> rather than a stubbed host.
+/// Public rather than internal because xUnit test classes are public, and a public constructor
+/// cannot take a less-accessible parameter type.
+/// </summary>
+public partial class Program;

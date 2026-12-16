@@ -1,0 +1,126 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.Extensions.Options;
+
+namespace Ticketing.Api.Authentication;
+
+/// <summary>
+/// JWT bearer authentication against the external OpenID Connect provider. The API never
+/// stores passwords and never issues tokens (docs/design/phase1.md section 5).
+/// </summary>
+public static class AuthenticationExtensions
+{
+    /// <summary>Environment name in which the symmetric test signing key is permitted.</summary>
+    public const string TestingEnvironment = "Testing";
+
+    /// <summary>Registers authentication and the authorization policies.</summary>
+    /// <param name="services">The service collection.</param>
+    /// <param name="configuration">Application configuration.</param>
+    /// <param name="environment">The host environment.</param>
+    /// <returns>The same collection, for chaining.</returns>
+    public static IServiceCollection AddTicketingAuthentication(
+        this IServiceCollection services,
+        IConfiguration configuration,
+        IHostEnvironment environment)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(configuration);
+        ArgumentNullException.ThrowIfNull(environment);
+
+        services
+            .AddOptions<TicketingAuthenticationOptions>()
+            .Bind(configuration.GetSection(TicketingAuthenticationOptions.SectionName))
+            .ValidateDataAnnotations()
+            .Validate(
+                options => options.RequireHttpsMetadata
+                           || environment.IsDevelopment()
+                           || environment.IsEnvironment(TestingEnvironment),
+                "RequireHttpsMetadata may only be false in Development or Testing.")
+            .Validate(
+                options => string.IsNullOrEmpty(options.TestSigningKey)
+                           || environment.IsEnvironment(TestingEnvironment),
+                "TestSigningKey may only be set in the Testing environment.")
+            .ValidateOnStart();
+
+        // Bearer options are configured from the container, not from a lambda here, so that
+        // configuration sources registered after this call still take effect.
+        services.AddSingleton<IConfigureOptions<JwtBearerOptions>, ConfigureJwtBearerOptions>();
+
+        services
+            .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+            .AddJwtBearer();
+
+        services.AddAuthorizationBuilder()
+            .AddPolicy(Policies.OrgAdmin, policy => policy.RequireRole(Roles.OrgAdmin))
+            .AddPolicy(Policies.ProductManager, policy =>
+                policy.RequireRole(Roles.OrgAdmin, Roles.ProductManager))
+            .AddPolicy(Policies.RedeemTickets, policy =>
+                policy.RequireAssertion(context =>
+                    context.User.IsInRole(Roles.GateStaff)
+                    || HasScope(context.User, Scopes.TicketsRedeem)));
+
+        return services;
+    }
+
+    private static bool HasScope(ClaimsPrincipal user, string scope) =>
+        (user.FindFirst("scope")?.Value ?? string.Empty)
+        .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        .Contains(scope, StringComparer.Ordinal);
+}
+
+/// <summary>Role names, mirroring docs/design/phase1.md section 5.</summary>
+public static class Roles
+{
+    /// <summary>Everything in the organization, including users and partners.</summary>
+    public const string OrgAdmin = "OrgAdmin";
+
+    /// <summary>Venues, products, slots, ticket types, prices, capacity.</summary>
+    public const string ProductManager = "ProductManager";
+
+    /// <summary>Sell, look up orders, reissue tickets.</summary>
+    public const string BoxOffice = "BoxOffice";
+
+    /// <summary>Look up orders; refunds, voids and exchanges up to a configured amount.</summary>
+    public const string Support = "Support";
+
+    /// <summary>Reports, reconciliation, refunds of any amount.</summary>
+    public const string Finance = "Finance";
+
+    /// <summary>Redeem tickets and read manifests at assigned venues.</summary>
+    public const string GateStaff = "GateStaff";
+}
+
+/// <summary>Scope names gating machine clients.</summary>
+public static class Scopes
+{
+    /// <summary>Read catalog data.</summary>
+    public const string CatalogRead = "catalog:read";
+
+    /// <summary>Create and change catalog data.</summary>
+    public const string CatalogWrite = "catalog:write";
+
+    /// <summary>Create orders.</summary>
+    public const string OrdersWrite = "orders:write";
+
+    /// <summary>Redeem tickets.</summary>
+    public const string TicketsRedeem = "tickets:redeem";
+
+    /// <summary>Read reports.</summary>
+    public const string ReportsRead = "reports:read";
+
+    /// <summary>Manage users.</summary>
+    public const string UsersManage = "users:manage";
+}
+
+/// <summary>Named authorization policies.</summary>
+public static class Policies
+{
+    /// <summary>Organization administrators only.</summary>
+    public const string OrgAdmin = nameof(OrgAdmin);
+
+    /// <summary>Product managers, and administrators.</summary>
+    public const string ProductManager = nameof(ProductManager);
+
+    /// <summary>Gate staff, or a machine client holding tickets:redeem.</summary>
+    public const string RedeemTickets = nameof(RedeemTickets);
+}

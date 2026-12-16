@@ -1,0 +1,10 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    CLAUDE.md: "Domain never references EF Core, ASP.NET, or any NuGet package."
+    This file must stay free of PackageReference items. That, plus the one-way
+    ProjectReference graph, is what enforces the inward dependency rule at compile time,
+    which is why the repo carries no architecture-test package.
+  -->
+
+</Project>
