@@ -2,6 +2,10 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Ticketing.Application.Abstractions;
+using Ticketing.Application.Catalog.Venues;
+using Ticketing.Infrastructure.Auditing;
+using Ticketing.Infrastructure.Catalog;
 using Ticketing.Infrastructure.Persistence;
 using Ticketing.Infrastructure.Persistence.Seeding;
 
@@ -24,12 +28,13 @@ public static class DependencyInjection
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configuration);
 
-        var connectionString = configuration.GetConnectionString("Ticketing")
-            ?? throw new InvalidOperationException(
-                "Connection string 'Ticketing' is not configured.");
-
-        services.AddDbContext<TicketingDbContext>(options =>
-            options.UseSqlServer(connectionString, sql =>
+        // The connection string is resolved from the container when the context is built, not
+        // read here. WebApplicationFactory adds its configuration sources during Build(), after
+        // this method has run, so a registration-time read silently ignores a test's override
+        // and the tests then write to whatever the committed appsettings points at -- which is
+        // the developer's own database. Same reasoning as the JWT and health-check options.
+        services.AddDbContext<TicketingDbContext>((serviceProvider, options) =>
+            options.UseSqlServer(ConnectionString(serviceProvider), sql =>
             {
                 // Transient SQL errors are retried around the whole transaction, so a retry
                 // never repeats half a unit of work (spec section 13).
@@ -51,6 +56,18 @@ public static class DependencyInjection
         // the API but which this class library does not reference. See AddTicketingSeeding.
         services.AddScoped<DbSeeder>();
 
+        services.AddScoped<IUnitOfWork, EfUnitOfWork>();
+        services.AddScoped<IAuditLog, EfAuditLog>();
+        services.AddScoped<IVenueRepository, VenueRepository>();
+
+        // Application services are plain classes called directly by controllers; there is no
+        // mediator indirection (CLAUDE.md).
+        services.AddScoped<VenueService>();
+
         return services;
     }
+
+    private static string ConnectionString(IServiceProvider serviceProvider) =>
+        serviceProvider.GetRequiredService<IConfiguration>().GetConnectionString("Ticketing")
+        ?? throw new InvalidOperationException("Connection string 'Ticketing' is not configured.");
 }

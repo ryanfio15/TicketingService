@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Diagnostics;
+using Ticketing.Infrastructure.Persistence;
 
 namespace Ticketing.Api.Errors;
 
@@ -25,6 +26,27 @@ internal sealed partial class GlobalExceptionHandler(ILogger<GlobalExceptionHand
         if (exception is OperationCanceledException && cancellationToken.IsCancellationRequested)
         {
             return false;
+        }
+
+        // Losing an optimistic concurrency check is an expected outcome, not a fault: two
+        // admins edited the same row and the second arrived with a stale token. The use case
+        // has already committed to writing by then, so it surfaces as an exception, but the
+        // client gets the same 412 as the pre-check and nothing is logged as an error.
+        if (exception is StaleResourceException stale)
+        {
+            var conflict = ProblemDetailsBuilder.FromError(stale.Error, httpContext);
+
+            httpContext.Response.StatusCode = conflict.Status!.Value;
+
+            await httpContext.Response
+                .WriteAsJsonAsync(
+                    conflict,
+                    options: null,
+                    contentType: "application/problem+json",
+                    cancellationToken)
+                .ConfigureAwait(false);
+
+            return true;
         }
 
         var problem = ProblemDetailsBuilder.FromUnhandledException(httpContext);

@@ -1,6 +1,7 @@
 using System.Reflection;
 using Ticketing.Api.Errors;
 using Ticketing.Domain.Common;
+using ApplicationAssemblyMarker = Ticketing.Application.AssemblyMarker;
 using AssemblyMarker = Ticketing.Domain.AssemblyMarker;
 
 namespace Ticketing.IntegrationTests.Errors;
@@ -17,7 +18,7 @@ public sealed class ErrorCatalogTests
     {
         var data = new TheoryData<string, string>();
 
-        foreach (var error in DiscoverDomainErrors())
+        foreach (var error in DiscoverErrors())
         {
             data.Add(error.DeclaringType, error.Error.Code);
         }
@@ -43,7 +44,7 @@ public sealed class ErrorCatalogTests
     {
         // The other direction: a renamed or deleted error leaves a dead mapping behind, and
         // dead entries make the catalog look more complete than it is.
-        var domainCodes = DiscoverDomainErrors()
+        var domainCodes = DiscoverErrors()
             .Select(e => e.Error.Code)
             .ToHashSet(StringComparer.Ordinal);
 
@@ -69,7 +70,7 @@ public sealed class ErrorCatalogTests
     {
         // Codes are part of the public contract, so two errors sharing one code would make
         // the contract ambiguous and the mapping arbitrary.
-        var duplicates = DiscoverDomainErrors()
+        var duplicates = DiscoverErrors()
             .GroupBy(e => e.Error.Code, StringComparer.Ordinal)
             .Where(g => g.Count() > 1)
             .Select(g => g.Key)
@@ -81,7 +82,7 @@ public sealed class ErrorCatalogTests
     [Fact]
     public void ErrorCodes_AreScreamingSnakeCase()
     {
-        var malformed = DiscoverDomainErrors()
+        var malformed = DiscoverErrors()
             .Select(e => e.Error.Code)
             .Where(code => !code.All(c => char.IsAsciiLetterUpper(c) || char.IsAsciiDigit(c) || c == '_'))
             .ToArray();
@@ -89,9 +90,24 @@ public sealed class ErrorCatalogTests
         malformed.ShouldBeEmpty();
     }
 
-    private static List<(string DeclaringType, Error Error)> DiscoverDomainErrors() =>
-        typeof(AssemblyMarker).Assembly
-            .GetTypes()
+    /// <summary>
+    /// Assemblies that may declare an <see cref="Error"/> reaching an HTTP response.
+    /// </summary>
+    /// <remarks>
+    /// Both the domain and the application layer, because not every client-visible failure is a
+    /// domain rule: a malformed pagination cursor or a missing <c>If-Match</c> header is a
+    /// transport-level concern that the domain has no opinion about, but it still has to map to
+    /// a deliberate status code rather than a 500.
+    /// </remarks>
+    private static readonly Assembly[] ErrorAssemblies =
+    [
+        typeof(AssemblyMarker).Assembly,
+        typeof(ApplicationAssemblyMarker).Assembly,
+    ];
+
+    private static List<(string DeclaringType, Error Error)> DiscoverErrors() =>
+        ErrorAssemblies
+            .SelectMany(assembly => assembly.GetTypes())
             .SelectMany(type => type.GetFields(BindingFlags.Public | BindingFlags.Static))
             .Where(field => field.IsInitOnly && field.FieldType == typeof(Error))
             .Select(field => (

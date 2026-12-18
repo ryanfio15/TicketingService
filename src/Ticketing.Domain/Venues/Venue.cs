@@ -126,4 +126,14 @@ public static class VenueErrors
     public static readonly Error CapacityInvalid = new(
         "VENUE_CAPACITY_INVALID",
         "Venue maximum capacity must be greater than zero.");
+
+    /// <summary>No venue with that id exists in the caller's organization.</summary>
+    public static readonly Error NotFound = new(
+        "VENUE_NOT_FOUND",
+        "No venue with that id exists.");
+
+    /// <summary>Another venue in the organization already uses the name.</summary>
+    public static readonly Error NameTaken = new(
+        "VENUE_NAME_TAKEN",
+        "Another venue in this organization already uses that name.");
 }

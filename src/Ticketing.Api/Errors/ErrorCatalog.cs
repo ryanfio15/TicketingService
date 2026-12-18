@@ -1,4 +1,5 @@
 using System.Net;
+using Ticketing.Application.Common;
 using Ticketing.Domain.Auditing;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Idempotency;
@@ -41,10 +42,21 @@ public static class ErrorCatalog
         // Same key, different body. The client must fix the request, so 422 not 409.
         [IdempotencyErrors.KeyReusedWithDifferentBody.Code] = HttpStatusCode.UnprocessableEntity,
 
+        // Pagination: the client sent a cursor this API did not issue.
+        [PaginationErrors.CursorInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+
         // Conflicts with current state. The client should retry or show the user.
         [IdempotencyErrors.InProgress.Code] = HttpStatusCode.Conflict,
         [IdempotencyErrors.AlreadyCompleted.Code] = HttpStatusCode.Conflict,
         [OutboxErrors.AlreadyDispatched.Code] = HttpStatusCode.Conflict,
+        [VenueErrors.NameTaken.Code] = HttpStatusCode.Conflict,
+
+        // Absent, or belonging to another tenant. 404 either way so ids cannot be probed.
+        [VenueErrors.NotFound.Code] = HttpStatusCode.NotFound,
+
+        // Optimistic concurrency on admin edits (spec section 4).
+        [ConcurrencyErrors.IfMatchRequired.Code] = HttpStatusCode.PreconditionRequired,
+        [ConcurrencyErrors.ETagStale.Code] = HttpStatusCode.PreconditionFailed,
     };
 
     /// <summary>Every error code that has an explicit mapping.</summary>

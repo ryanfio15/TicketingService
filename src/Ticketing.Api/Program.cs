@@ -34,6 +34,7 @@ try
 
     builder.Services.AddHttpContextAccessor();
     builder.Services.AddScoped<ITenantContext, HttpContextTenantContext>();
+    builder.Services.AddScoped<ICurrentActor, HttpContextCurrentActor>();
 
     builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
     builder.Services.AddProblemDetails();
