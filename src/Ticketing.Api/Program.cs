@@ -7,6 +7,7 @@ using Ticketing.Api.Errors;
 using Ticketing.Api.Middleware;
 using Ticketing.Application.Abstractions;
 using Ticketing.Infrastructure;
+using Ticketing.Infrastructure.Persistence.Seeding;
 
 // A bootstrap logger so failures during startup itself are still structured and visible.
 Log.Logger = new LoggerConfiguration()
@@ -41,9 +42,26 @@ try
     builder.Services.AddTicketingAuthentication(builder.Configuration, builder.Environment);
     builder.Services.AddTicketingHealthChecks();
 
+    builder.Services.AddTicketingSeeding(builder.Configuration);
     builder.Services.AddInfrastructure(builder.Configuration);
 
     var app = builder.Build();
+
+    // Provisioning is an explicit, idempotent step, never part of startup (ADR 0002). With
+    // --seed the process provisions the configured organization and exits without ever binding
+    // a port, so a deploy pipeline can run it as its own task and several API instances
+    // starting together cannot race each other.
+    if (args.Contains("--seed", StringComparer.Ordinal))
+    {
+        await using var seedScope = app.Services.CreateAsyncScope();
+        var seeder = seedScope.ServiceProvider.GetRequiredService<DbSeeder>();
+        var created = await seeder.SeedAsync(CancellationToken.None).ConfigureAwait(false);
+
+        Log.Information(
+            created ? "Seeding provisioned the organization." : "Seeding found nothing to do.");
+
+        return;
+    }
 
     // Middleware order follows docs/design/phase1.md section 2:
     //   correlation id -> exception handler -> HTTPS/HSTS -> authentication -> rate limiter

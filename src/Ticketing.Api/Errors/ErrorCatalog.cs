@@ -29,6 +29,7 @@ public static class ErrorCatalog
         [MoneyErrors.CurrencyMismatch.Code] = HttpStatusCode.UnprocessableEntity,
         [MoneyErrors.NegativeQuantity.Code] = HttpStatusCode.UnprocessableEntity,
         [OrganizationErrors.NameRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [OrganizationErrors.IdRequired.Code] = HttpStatusCode.UnprocessableEntity,
         [VenueErrors.OrganizationRequired.Code] = HttpStatusCode.UnprocessableEntity,
         [VenueErrors.NameRequired.Code] = HttpStatusCode.UnprocessableEntity,
         [VenueErrors.TimeZoneInvalid.Code] = HttpStatusCode.UnprocessableEntity,

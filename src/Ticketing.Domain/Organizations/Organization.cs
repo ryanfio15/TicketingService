@@ -49,6 +49,36 @@ public sealed class Organization : AggregateRoot
             new Organization(NewId(), trimmed, OrganizationStatus.Active));
     }
 
+    /// <summary>
+    /// Creates an active organization with a caller-supplied identity, for provisioning.
+    /// </summary>
+    /// <remarks>
+    /// Provisioning is a control-plane operation and never reachable under a tenant token
+    /// (ADR 0002). The id must be supplied rather than generated because the identity half of
+    /// an organization lives in the OIDC provider: the realm pins <c>org_id</c> into every
+    /// token, and a generated id would not match it, leaving every tenant-scoped query
+    /// returning zero rows. All other invariants are the same as <see cref="Create"/>.
+    /// </remarks>
+    /// <param name="id">The identity the OIDC provider already issues. Must not be empty.</param>
+    /// <param name="name">Display name. Required, at most 200 characters.</param>
+    /// <returns>The organization, or a validation error.</returns>
+    public static Result<Organization> Provision(Guid id, string? name)
+    {
+        if (id == Guid.Empty)
+        {
+            return Result<Organization>.Failure(OrganizationErrors.IdRequired);
+        }
+
+        var trimmed = name?.Trim();
+        if (string.IsNullOrEmpty(trimmed) || trimmed.Length > 200)
+        {
+            return Result<Organization>.Failure(OrganizationErrors.NameRequired);
+        }
+
+        return Result<Organization>.Success(
+            new Organization(id, trimmed, OrganizationStatus.Active));
+    }
+
     /// <summary>Suspends the organization. Idempotent.</summary>
     public void Suspend() => Status = OrganizationStatus.Suspended;
 
@@ -63,4 +93,9 @@ public static class OrganizationErrors
     public static readonly Error NameRequired = new(
         "ORGANIZATION_NAME_REQUIRED",
         "Organization name is required and must be at most 200 characters.");
+
+    /// <summary>Provisioning was asked for an empty identity.</summary>
+    public static readonly Error IdRequired = new(
+        "ORGANIZATION_ID_REQUIRED",
+        "Provisioning an organization requires the identity issued by the OIDC provider.");
 }

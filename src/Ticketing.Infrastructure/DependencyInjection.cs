@@ -1,7 +1,9 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Ticketing.Infrastructure.Persistence;
+using Ticketing.Infrastructure.Persistence.Seeding;
 
 namespace Ticketing.Infrastructure;
 
@@ -38,6 +40,16 @@ public static class DependencyInjection
 
                 sql.MigrationsHistoryTable("__EFMigrationsHistory");
             }));
+
+        // CLAUDE.md forbids DateTime.UtcNow anywhere; everything that needs the clock injects
+        // TimeProvider, and tests substitute FakeTimeProvider. Registered here because this is
+        // the composition root both the API and the worker call.
+        services.TryAddSingleton(TimeProvider.System);
+
+        // SeedOptions is bound by the composition root, not here: binding needs
+        // Microsoft.Extensions.Options.ConfigurationExtensions, which the Web SDK provides to
+        // the API but which this class library does not reference. See AddTicketingSeeding.
+        services.AddScoped<DbSeeder>();
 
         return services;
     }

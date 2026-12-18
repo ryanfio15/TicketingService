@@ -1,8 +1,29 @@
 # ADR 0002: Organization provisioning is a control-plane operation, seeded in Phase 1
 
-- **Status:** Proposed
-- **Date:** 2026-12-16
+- **Status:** Accepted
+- **Date:** 2026-12-16, accepted 2026-12-18
 - **Milestone:** M2, prerequisite (blocks the first tenant-scoped use case)
+
+> **Acceptance note (2026-12-18).** Accepted and implemented as the first step of M2. Three
+> points were open at proposal time and are settled as follows.
+>
+> **The seeder mechanism is the `--seed` switch,** not a separate deploy-pipeline step. With
+> `--seed` the process provisions and exits without binding a port, so a pipeline can still run
+> it as its own task; the switch is the mechanism and the pipeline step is just one caller. This
+> keeps one code path exercised by both local use and deployment.
+>
+> **The organization identity is configuration, not a compiled-in constant.** `SeedOptions`
+> binds `Seed:OrganizationId` and `Seed:OrganizationName`, validated with
+> `ValidateDataAnnotations().ValidateOnStart()`. The ADR's "single documented constant" would
+> have pinned every environment to the development realm's value; the claim differs per realm,
+> and a mismatch is silent, so it belongs in configuration where each environment sets it.
+>
+> **Decision 3 (`IPlatformScope`) is deferred to M4,** where the outbox dispatcher first needs
+> it. Seeding turned out not to require a filter escape at all: `PlatformTenantContext` narrows
+> the context to the organization being provisioned, so the filter *matches* that row rather
+> than hiding it. That is strictly safer than a bypass — a bug under-reads instead of leaking
+> across tenants — and it means the escape hatch can be designed when there is a real
+> cross-tenant reader to design it against, rather than speculatively now.
 
 ## Context
 
