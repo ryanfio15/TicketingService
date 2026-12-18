@@ -3,6 +3,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Ticketing.Application.Abstractions;
+using Ticketing.Application.Catalog.Products;
 using Ticketing.Application.Catalog.Venues;
 using Ticketing.Infrastructure.Auditing;
 using Ticketing.Infrastructure.Catalog;
@@ -59,10 +60,13 @@ public static class DependencyInjection
         services.AddScoped<IUnitOfWork, EfUnitOfWork>();
         services.AddScoped<IAuditLog, EfAuditLog>();
         services.AddScoped<IVenueRepository, VenueRepository>();
+        services.AddScoped<IProductRepository, ProductRepository>();
+        services.AddScoped<IProductReadinessReader, ProductReadinessReader>();
 
         // Application services are plain classes called directly by controllers; there is no
         // mediator indirection (CLAUDE.md).
         services.AddScoped<VenueService>();
+        services.AddScoped<ProductService>();
 
         return services;
     }

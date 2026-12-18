@@ -1,6 +1,7 @@
 using System.Net;
 using Ticketing.Application.Common;
 using Ticketing.Domain.Auditing;
+using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Idempotency;
 using Ticketing.Domain.Messaging;
@@ -51,8 +52,24 @@ public static class ErrorCatalog
         [OutboxErrors.AlreadyDispatched.Code] = HttpStatusCode.Conflict,
         [VenueErrors.NameTaken.Code] = HttpStatusCode.Conflict,
 
+        // Product configuration and publish rules (spec section 12.6). An incomplete product is
+        // a state conflict, not a malformed request: the caller must add ticket types or slots,
+        // not fix the body they sent.
+        [ProductErrors.OrganizationRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [ProductErrors.VenueRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [ProductErrors.NameRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [ProductErrors.KindInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [ProductErrors.DescriptionTooLong.Code] = HttpStatusCode.UnprocessableEntity,
+        [ProductErrors.CapacityInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [ProductErrors.ArchivedIsReadOnly.Code] = HttpStatusCode.Conflict,
+        [ProductErrors.NoTicketTypes.Code] = HttpStatusCode.Conflict,
+        [ProductErrors.TicketTypeWithoutPrice.Code] = HttpStatusCode.Conflict,
+        [ProductErrors.NoFutureSlots.Code] = HttpStatusCode.Conflict,
+
         // Absent, or belonging to another tenant. 404 either way so ids cannot be probed.
         [VenueErrors.NotFound.Code] = HttpStatusCode.NotFound,
+        [ProductErrors.NotFound.Code] = HttpStatusCode.NotFound,
+        [ProductErrors.VenueNotFound.Code] = HttpStatusCode.NotFound,
 
         // Optimistic concurrency on admin edits (spec section 4).
         [ConcurrencyErrors.IfMatchRequired.Code] = HttpStatusCode.PreconditionRequired,
