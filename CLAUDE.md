@@ -38,6 +38,34 @@ plain-HTTP calls work. `--launch-profile https` adds `https://localhost:7276` an
 Before every commit run, in order: `dotnet format`, `dotnet build -warnaserror`, `dotnet test`.
 Never commit with failing tests or warnings.
 
+## Shell: PowerShell only
+
+This is a Microsoft stack and development happens in the Microsoft terminal. **Every command
+is written for and run in Windows PowerShell 5.1** — the version installed on this machine
+(`pwsh` 7+ is not installed; don't assume it).
+
+This applies to all three of: commands committed to documentation in this repo, commands given
+to the maintainer in chat, and commands Claude runs itself while testing. **Do not write bash,
+POSIX sh or Git Bash commands.** Where a tool's upstream docs are bash-only, translate them.
+
+PowerShell 5.1 specifics that break naive translation:
+
+- Assignment is `$staff = ...`, never `STAFF=...`. A bare `NAME=value` is parsed as a command
+  name and fails with `CommandNotFoundException`.
+- `curl`, `wget` and `iwr` are **aliases for `Invoke-WebRequest`** and do not accept `-s`, `-X`
+  or `-d`. Write `curl.exe` explicitly whenever real curl is meant.
+- Prefer `Invoke-RestMethod` for JSON: it parses the response into an object. A hashtable
+  `-Body` on a POST is sent as `application/x-www-form-urlencoded`, which is what the Keycloak
+  token endpoint wants.
+- `Invoke-RestMethod` **throws on 4xx/5xx and discards the response body**, and 5.1 has no
+  `-SkipHttpErrorCheck`. To demonstrate an error response (problem details, 401, 409, 422) use
+  `curl.exe -s -i` so the status line, headers and body are all visible.
+- Line continuation is a backtick `` ` ``, not a backslash.
+- No `MSYS_NO_PATHCONV=1`: that guard exists only because Git Bash rewrites container paths.
+  In PowerShell, `docker compose exec` absolute paths pass through unchanged.
+- `docker`, `dotnet` and `git` invocations are identical across shells; only the surrounding
+  script syntax changes.
+
 ## Solution layout and dependency rule
 
 ```

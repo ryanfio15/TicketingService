@@ -41,20 +41,32 @@ Users: `admin@ticketing.local` / `admin` (OrgAdmin), `gate@ticketing.local` / `g
 
 ## Getting a token
 
-Staff token:
+Windows PowerShell, per CLAUDE.md "Shell: PowerShell only".
 
-```bash
-curl -s -X POST http://localhost:8180/realms/ticketing/protocol/openid-connect/token \
-  -d client_id=ticketing-web -d grant_type=password \
-  -d username=admin@ticketing.local -d password=admin
+```powershell
+$tokenUrl = 'http://localhost:8180/realms/ticketing/protocol/openid-connect/token'
+
+# Staff token: a person, carries sub, org_id and realm roles.
+$staff = (Invoke-RestMethod -Method Post -Uri $tokenUrl -Body @{
+    client_id  = 'ticketing-web'
+    grant_type = 'password'
+    username   = 'admin@ticketing.local'
+    password   = 'admin'
+}).access_token
+
+# Partner machine token: a service account, carries client_id, org_id and channel_id.
+$partner = (Invoke-RestMethod -Method Post -Uri $tokenUrl -Body @{
+    client_id     = 'ticketing-partner'
+    client_secret = 'partner-dev-secret'
+    grant_type    = 'client_credentials'
+}).access_token
 ```
 
-Partner machine token:
+Call an authenticated endpoint with one:
 
-```bash
-curl -s -X POST http://localhost:8180/realms/ticketing/protocol/openid-connect/token \
-  -d client_id=ticketing-partner -d client_secret=partner-dev-secret \
-  -d grant_type=client_credentials
+```powershell
+Invoke-RestMethod -Uri 'http://localhost:5070/api/v1/whoami' `
+  -Headers @{ Authorization = "Bearer $staff" } | ConvertTo-Json
 ```
 
 The API's JWT authority is `http://localhost:8180/realms/ticketing` and the expected
@@ -62,7 +74,18 @@ audience is `ticketing-api`.
 
 ## Gotchas
 
-- On Windows, Git Bash rewrites container paths. Prefix `docker compose exec` commands that
-  take an absolute path with `MSYS_NO_PATHCONV=1`.
 - The SQL Server 2022 image ships `mssql-tools18`, whose `sqlcmd` needs `-C` to accept the
-  server's self-signed certificate.
+  server's self-signed certificate:
+
+  ```powershell
+  docker compose exec -T sql /opt/mssql-tools18/bin/sqlcmd `
+    -S localhost -U sa -P "Your_strong_Passw0rd" -C -d Ticketing -Q "SELECT * FROM Organizations;"
+  ```
+
+- `Invoke-RestMethod` throws on a non-2xx and discards the body, so use `curl.exe -s -i` to
+  inspect an error response. Note `curl.exe` with the extension: bare `curl` is an alias for
+  `Invoke-WebRequest` in PowerShell 5.1 and rejects `-s`, `-X` and `-d`.
+- Keycloak is reachable from a WSL distro (Docker Desktop forwards published ports into
+  integrated distros), but the API started with `dotnet run` is **not**: Kestrel binds
+  `127.0.0.1` and `::1` only, which a NAT-mode WSL distro cannot route to. Run the demo from
+  PowerShell on the host.
