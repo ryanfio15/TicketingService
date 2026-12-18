@@ -19,12 +19,21 @@ modular monolith in ASP.NET Core (.NET 10) designed to scale out horizontally.
 docker compose up -d                       # SQL Server, Redis, RabbitMQ, Keycloak
 dotnet build -warnaserror                  # must be clean
 dotnet test                                # unit + integration (Docker must be running)
-dotnet test --filter Category=Unit         # fast loop
+dotnet test tests/Ticketing.UnitTests      # fast loop (every test there is Category=Unit)
 dotnet format --verify-no-changes          # CI enforces this
-dotnet run --project src/Ticketing.Api     # API at https://localhost:5001, docs at /docs
+dotnet run --project src/Ticketing.Api     # API at http://localhost:5070, docs at /docs
 dotnet run --project src/Ticketing.Worker
 dotnet ef migrations add <Name> -p src/Ticketing.Infrastructure -s src/Ticketing.Api
+dotnet ef database update -p src/Ticketing.Infrastructure -s src/Ticketing.Api
 ```
+
+Don't use `dotnet test --filter Category=Unit` for the fast loop. It runs against every test
+project in the solution, matches nothing in `Ticketing.IntegrationTests`, and that project
+then exits 8 ("zero tests ran"), failing the run even though every unit test passed.
+
+`dotnet run` uses the first profile in `launchSettings.json`, `http`, which binds only
+`http://localhost:5070`; `UseHttpsRedirection` has no HTTPS port to target and stays inert, so
+plain-HTTP calls work. `--launch-profile https` adds `https://localhost:7276` and redirects.
 
 Before every commit run, in order: `dotnet format`, `dotnet build -warnaserror`, `dotnet test`.
 Never commit with failing tests or warnings.

@@ -60,6 +60,15 @@ Spec: `docs/design/phase1.md`.
       against the live stack with real Keycloak tokens for both a staff user and a partner
       service account, and by 23 new automated tests. 135 tests green.
 
+- [x] **Tooling and docs correctness pass (2026-12-18).** Three defects found while rehearsing
+      the M1 live demo, all fixed on `feat/m1-foundation`:
+      `Microsoft.EntityFrameworkCore.Design` was unreachable from the startup project and
+      `TicketingDbContextFactory` was shadowing application configuration, so neither
+      documented `dotnet ef` command worked ([ADR 0003](design/adr/0003-ef-design-time-context-resolution.md));
+      CLAUDE.md's fast-loop `dotnet test --filter Category=Unit` exits 8 because
+      `Ticketing.IntegrationTests` matches zero tests; and CLAUDE.md advertised the API on
+      `https://localhost:5001` when `launchSettings.json` binds 5070/7276.
+
 ### Exit criteria
 
 - [x] An authenticated endpoint works: `GET /api/v1/whoami`, verified against the live stack
@@ -107,6 +116,9 @@ Recorded here when small; as an ADR in `docs/design/adr/` when they shape the ar
 | 2026-12-15 | `AssumeDefaultVersionWhenUnspecified` left off | Analyzer AV0016: it exists for retrofitting unversioned APIs. Consequence: a controller with no `[ApiVersion]` is unroutable unless marked `[ApiVersionNeutral]`. |
 | 2026-12-15 | JWT and health-check config resolved from DI, not at registration | `WebApplicationFactory` adds configuration sources during `Build()`, after `builder.Configuration` has been read, so registration-time reads silently ignore test overrides. |
 | 2026-12-15 | Keycloak realm JSON carries no `_comment` keys | Keycloak's importer rejects unknown fields outright and the container exits. Explanation lives in `docker/README.md` instead. |
+| 2026-12-18 | No `IDesignTimeDbContextFactory`; `dotnet ef` resolves through the API host | EF prefers a design-time factory over the application host, so the factory's hardcoded placeholder silently shadowed `appsettings.json`. See [ADR 0003](design/adr/0003-ef-design-time-context-resolution.md). |
+| 2026-12-18 | `HostAbortedException` is caught and rethrown without logging | `dotnet ef` builds the host then aborts it before `RunAsync`. The catch-all logged that as a fatal startup failure on every migration command. |
+| 2026-12-18 | Fast loop is `dotnet test tests/Ticketing.UnitTests`, not `--filter Category=Unit` | The filter runs against every test project; `Ticketing.IntegrationTests` matches nothing and exits 8 ("zero tests ran"), failing the run with 0 failed tests. Project-scoping keeps MTP's no-tests-ran guard intact. |
 | 2026-12-15 | Logging goes through `[LoggerMessage]` source generators | CA1848 is left enabled rather than suppressed; the spec's p95 latency targets make the allocation and eager formatting of the `ILogger` extension methods worth avoiding. Disabled in tests only. |
 
 ## Resolved: GUIDv7 does not cluster sequentially on SQL Server
