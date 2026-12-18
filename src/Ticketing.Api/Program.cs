@@ -90,6 +90,13 @@ try
 
     await app.RunAsync().ConfigureAwait(false);
 }
+catch (HostAbortedException)
+{
+    // `dotnet ef` builds this host to read the DbContext configuration, then aborts it before
+    // RunAsync. That is the tool working as designed, not a startup failure, so it must not be
+    // logged as fatal. Rethrown so the tooling still sees it.
+    throw;
+}
 catch (Exception ex)
 {
     Log.Fatal(ex, "Ticketing API terminated unexpectedly during startup.");

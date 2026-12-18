@@ -29,6 +29,21 @@
     <PackageReference Include="AspNetCore.HealthChecks.Rabbitmq" />
   </ItemGroup>
 
+  <ItemGroup Label="EF Core tooling">
+    <!--
+      Design-time only, never shipped. `dotnet ef` requires this in the *startup* project,
+      and Infrastructure's own reference is PrivateAssets=all so it does not flow here.
+      With this, `dotnet ef` resolves the context through Program.cs and the real DI
+      container, so migrations use the configured connection string. Do not reintroduce an
+      IDesignTimeDbContextFactory: EF prefers one over the application host, which silently
+      shadows configuration. See docs/design/adr/0003-ef-design-time-context-resolution.md.
+    -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
   <ItemGroup Label="Observability">
     <PackageReference Include="Serilog.AspNetCore" />
     <PackageReference Include="Serilog.Sinks.Console" />
