@@ -7,8 +7,8 @@ namespace Ticketing.Application.Inventory;
 /// <param name="TicketTypeId">Which admission category to hold.</param>
 /// <param name="Quantity">How many units. At least one.</param>
 public sealed record PlaceHoldRequest(
-    [property: Required] Guid TicketTypeId,
-    [property: Range(1, int.MaxValue)] int Quantity);
+    [Required] Guid TicketTypeId,
+    [Range(1, int.MaxValue)] int Quantity);
 
 /// <summary>A hold that was successfully placed.</summary>
 /// <param name="Id">The hold id, used to release or convert it.</param>
@@ -34,7 +34,7 @@ public sealed record HoldResponse(
 /// The new capacity. Raising it always succeeds; lowering it is refused if units already held or
 /// sold would be stranded.
 /// </param>
-public sealed record SetCapacityRequest([property: Range(0, int.MaxValue)] int Capacity);
+public sealed record SetCapacityRequest([Range(0, int.MaxValue)] int Capacity);
 
 /// <summary>Request to reserve some of a slot's units for one channel.</summary>
 /// <param name="ChannelId">The channel the units are reserved for.</param>
@@ -50,8 +50,8 @@ public sealed record SetCapacityRequest([property: Range(0, int.MaxValue)] int C
 /// When unsold units return to the shared pool, or null to keep them until the slot runs.
 /// </param>
 public sealed record SetAllotmentRequest(
-    [property: Required] Guid ChannelId,
-    [property: Range(0, int.MaxValue)] int Units,
+    [Required] Guid ChannelId,
+    [Range(0, int.MaxValue)] int Units,
     bool AllowsSharedFallback = false,
     DateTimeOffset? ReleaseAt = null);
 

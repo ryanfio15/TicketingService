@@ -9,6 +9,7 @@ using Ticketing.Domain.Idempotency;
 using Ticketing.Domain.Inventory;
 using Ticketing.Domain.Messaging;
 using Ticketing.Domain.Organizations;
+using Ticketing.Domain.Pricing;
 using Ticketing.Domain.Venues;
 
 namespace Ticketing.Api.Errors;
@@ -39,6 +40,7 @@ public static class ErrorCatalog
         [VenueErrors.NameRequired.Code] = HttpStatusCode.UnprocessableEntity,
         [VenueErrors.TimeZoneInvalid.Code] = HttpStatusCode.UnprocessableEntity,
         [VenueErrors.CapacityInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [VenueErrors.TaxJurisdictionInvalid.Code] = HttpStatusCode.UnprocessableEntity,
         [AuditErrors.Incomplete.Code] = HttpStatusCode.UnprocessableEntity,
         [OutboxErrors.Incomplete.Code] = HttpStatusCode.UnprocessableEntity,
         [IdempotencyErrors.Incomplete.Code] = HttpStatusCode.UnprocessableEntity,
@@ -146,6 +148,19 @@ public static class ErrorCatalog
         // A slot with no pool is a provisioning fault rather than a client mistake, but 404 is
         // still the honest answer: there is no inventory at that address to act on.
         [InventoryErrors.PoolNotFound.Code] = HttpStatusCode.NotFound,
+
+        // Pricing (spec section 7, ADR 0005). A misconfigured rule is a malformed request; a
+        // basket that prices below zero or names an unpriced ticket type is a state conflict,
+        // because the request was fine and the configuration is what is wrong.
+        [PricingErrors.LineIncomplete.Code] = HttpStatusCode.UnprocessableEntity,
+        [PricingErrors.QuantityInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [PricingErrors.BasePriceNegative.Code] = HttpStatusCode.UnprocessableEntity,
+        [PricingErrors.BasketEmpty.Code] = HttpStatusCode.UnprocessableEntity,
+        [PricingErrors.CurrencyMismatch.Code] = HttpStatusCode.UnprocessableEntity,
+        [PricingErrors.RuleInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [PricingErrors.NegativeTotal.Code] = HttpStatusCode.Conflict,
+        [PricingErrors.TicketTypeUnpriced.Code] = HttpStatusCode.Conflict,
+        [PricingErrors.RuleNotFound.Code] = HttpStatusCode.NotFound,
 
         // Authenticated, and the token is sound, but this organization has withdrawn their
         // access. 403 rather than 401: re-authenticating would succeed and change nothing.

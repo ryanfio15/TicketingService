@@ -7,6 +7,7 @@ using Ticketing.Domain.Idempotency;
 using Ticketing.Domain.Inventory;
 using Ticketing.Domain.Messaging;
 using Ticketing.Domain.Organizations;
+using Ticketing.Domain.Pricing;
 using Ticketing.Domain.Venues;
 
 namespace Ticketing.Infrastructure.Persistence;
@@ -53,6 +54,9 @@ public sealed class TicketingDbContext : DbContext
     /// <summary>Short-lived claims on a slot's units.</summary>
     public DbSet<Hold> Holds => Set<Hold>();
 
+    /// <summary>Administrator-configured pricing rules, per product.</summary>
+    public DbSet<PriceRule> PriceRules => Set<PriceRule>();
+
     /// <summary>What each person may do inside the organization.</summary>
     public DbSet<AppUser> AppUsers => Set<AppUser>();
 
@@ -97,6 +101,7 @@ public sealed class TicketingDbContext : DbContext
         modelBuilder.Entity<Slot>().HasQueryFilter(s => s.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<InventoryPool>().HasQueryFilter(p => p.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<Hold>().HasQueryFilter(h => h.OrganizationId == CurrentOrganizationId);
+        modelBuilder.Entity<PriceRule>().HasQueryFilter(r => r.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<AppUser>().HasQueryFilter(u => u.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<AuditEntry>().HasQueryFilter(a => a.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<OutboxMessage>().HasQueryFilter(m => m.OrganizationId == CurrentOrganizationId);

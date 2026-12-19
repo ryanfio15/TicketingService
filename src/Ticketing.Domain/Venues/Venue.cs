@@ -33,6 +33,36 @@ public sealed class Venue : AggregateRoot
     /// <summary>Building limit, used when validating slot capacity.</summary>
     public int MaxCapacity { get; private set; }
 
+    /// <summary>
+    /// The tax jurisdiction this venue sits in, or null when none is configured.
+    /// </summary>
+    /// <remarks>
+    /// Spec section 7 prices tax at "a rate per venue jurisdiction", so the jurisdiction belongs
+    /// to the place rather than to the product or the buyer: what is owed depends on where the
+    /// event happens. An opaque key -- "US-NY", or whatever a tax provider expects -- rather than
+    /// a rate, because the rate changes and the place does not.
+    ///
+    /// Null means untaxed, which is a real configuration. A venue with no jurisdiction set still
+    /// sells; it just adds no tax line (ADR 0005).
+    /// </remarks>
+    public string? TaxJurisdiction { get; private set; }
+
+    /// <summary>Sets or clears the venue's tax jurisdiction.</summary>
+    /// <param name="jurisdiction">The jurisdiction key, or null to clear it.</param>
+    /// <returns>Success, or a validation error.</returns>
+    public Result SetTaxJurisdiction(string? jurisdiction)
+    {
+        var trimmed = jurisdiction?.Trim();
+        if (trimmed is { Length: > 32 })
+        {
+            return Result.Failure(VenueErrors.TaxJurisdictionInvalid);
+        }
+
+        TaxJurisdiction = string.IsNullOrEmpty(trimmed) ? null : trimmed;
+
+        return Result.Success();
+    }
+
     /// <summary>Creates a venue.</summary>
     /// <param name="organizationId">Owning tenant. Must not be empty.</param>
     /// <param name="name">Display name. Required, at most 200 characters.</param>
@@ -116,6 +146,11 @@ public static class VenueErrors
     public static readonly Error NameRequired = new(
         "VENUE_NAME_REQUIRED",
         "Venue name is required and must be at most 200 characters.");
+
+    /// <summary>The tax jurisdiction key was too long to store.</summary>
+    public static readonly Error TaxJurisdictionInvalid = new(
+        "VENUE_TAX_JURISDICTION_INVALID",
+        "Tax jurisdiction must be at most 32 characters.");
 
     /// <summary>The time zone identifier was missing or not recognised.</summary>
     public static readonly Error TimeZoneInvalid = new(

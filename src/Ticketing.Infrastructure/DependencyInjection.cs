@@ -12,12 +12,15 @@ using Ticketing.Application.Catalog.Slots;
 using Ticketing.Application.Catalog.TicketTypes;
 using Ticketing.Application.Catalog.Venues;
 using Ticketing.Application.Inventory;
+using Ticketing.Application.Pricing;
+using Ticketing.Domain.Pricing;
 using Ticketing.Infrastructure.Admin;
 using Ticketing.Infrastructure.Auditing;
 using Ticketing.Infrastructure.Catalog;
 using Ticketing.Infrastructure.Inventory;
 using Ticketing.Infrastructure.Persistence;
 using Ticketing.Infrastructure.Persistence.Seeding;
+using Ticketing.Infrastructure.Pricing;
 
 namespace Ticketing.Infrastructure;
 
@@ -137,6 +140,34 @@ public static class DependencyInjection
         services.AddScoped<AuditService>();
         services.AddScoped<AppUserService>();
         services.AddScoped<InventoryService>();
+
+        // Pricing. The engine is a pure function with no state, so a singleton is right.
+        services.AddSingleton<IPricingEngine, PricingEngine>();
+        services.AddScoped<IPriceRuleRepository, PriceRuleRepository>();
+        services.AddScoped<PriceRuleService>();
+        services.AddScoped<QuoteService>();
+
+        // Stage 7 behind a port (ADR 0005). The configured-rate adapter is the only one today;
+        // the tax-service adapter joins it rather than replacing it, once a provider is chosen.
+        services.AddOptions<TaxOptions>()
+            .Configure<IConfiguration>((taxOptions, config) =>
+            {
+                var section = config.GetSection(TaxOptions.SectionName + ":Rates");
+                foreach (var rate in section.GetChildren())
+                {
+                    if (decimal.TryParse(
+                            rate.Value,
+                            NumberStyles.Number,
+                            CultureInfo.InvariantCulture,
+                            out var percentage))
+                    {
+                        taxOptions.Rates[rate.Key] = percentage;
+                    }
+                }
+            })
+            .ValidateOnStart();
+
+        services.AddScoped<ITaxCalculator, ConfiguredRateTaxCalculator>();
 
         return services;
     }

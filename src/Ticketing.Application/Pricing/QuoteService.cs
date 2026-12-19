@@ -1,0 +1,233 @@
+using Ticketing.Application.Abstractions;
+using Ticketing.Application.Catalog.Products;
+using Ticketing.Application.Catalog.Slots;
+using Ticketing.Application.Catalog.TicketTypes;
+using Ticketing.Application.Catalog.Venues;
+using Ticketing.Application.Common;
+using Ticketing.Domain.Catalog;
+using Ticketing.Domain.Common;
+using Ticketing.Domain.Pricing;
+
+namespace Ticketing.Application.Pricing;
+
+/// <summary>
+/// Prices a basket without holding inventory (spec section 7, <c>POST /quotes</c>).
+/// </summary>
+/// <param name="engine">The pure pricing pipeline.</param>
+/// <param name="rules">Pricing rule persistence.</param>
+/// <param name="slots">Slot persistence, for the start times date rules compare against.</param>
+/// <param name="products">Product persistence, for the rule set and publish state.</param>
+/// <param name="ticketTypes">Ticket type persistence, for base prices.</param>
+/// <param name="venues">Venue persistence, for the tax jurisdiction.</param>
+/// <param name="tax">Stage 7 (ADR 0005).</param>
+/// <param name="tenantContext">The organization and channel the caller acts for.</param>
+/// <param name="timeProvider">The clock the quote is stamped with.</param>
+/// <remarks>
+/// <para>
+/// This service gathers the facts; the engine does the arithmetic. The split is what keeps
+/// pricing deterministic: everything that varies — the clock, the database, an external tax call
+/// — is resolved here into a <see cref="PricingContext"/>, and the engine is then a pure function
+/// of that value.
+/// </para>
+/// <para>
+/// <c>POST /quotes</c> deliberately takes no inventory. A buyer browsing prices must not be able
+/// to withhold units from everyone else, so a quote can be refused at checkout if the slot sold
+/// out in between — which is also why the response says a quote is not a promise.
+/// </para>
+/// </remarks>
+public sealed class QuoteService(
+    IPricingEngine engine,
+    IPriceRuleRepository rules,
+    ISlotRepository slots,
+    IProductRepository products,
+    ITicketTypeRepository ticketTypes,
+    IVenueRepository venues,
+    ITaxCalculator tax,
+    ITenantContext tenantContext,
+    TimeProvider timeProvider)
+{
+    /// <summary>Prices a basket.</summary>
+    /// <param name="request">The basket and any promo code.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The itemised quote, or a validation, conflict or not-found error.</returns>
+    public async Task<Result<QuoteResponse>> QuoteAsync(
+        QuoteRequest request,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        if (request.Lines is null || request.Lines.Count == 0)
+        {
+            return Result<QuoteResponse>.Failure(PricingErrors.BasketEmpty);
+        }
+
+        var gathered = await GatherAsync(request, cancellationToken).ConfigureAwait(false);
+        if (gathered.IsFailure)
+        {
+            return Result<QuoteResponse>.Failure(gathered.Error);
+        }
+
+        var (entries, productId, jurisdiction, currency) = gathered.Value;
+
+        var context = new PricingContext(
+            entries,
+            currency,
+            timeProvider.GetUtcNow(),
+            // From the token, never the request, so a client cannot quote at a partner's net rate.
+            tenantContext.ChannelId,
+            request.PromoCode,
+            request.CustomerReference);
+
+        var configured = await rules.ListActiveAsync(productId, cancellationToken).ConfigureAwait(false);
+
+        var quote = engine.Calculate(
+            context,
+            [.. configured.Select(rule => rule.ToPriceRule())]);
+
+        if (quote.IsFailure)
+        {
+            return Result<QuoteResponse>.Failure(quote.Error);
+        }
+
+        var taxed = await ApplyTaxAsync(context, quote.Value, jurisdiction, cancellationToken)
+            .ConfigureAwait(false);
+
+        return Result<QuoteResponse>.Success(ToResponse(taxed.Quote, taxed.Source, context.AsOf));
+    }
+
+    /// <summary>
+    /// Runs stage 7, which the engine deliberately leaves out because it may be a network call.
+    /// </summary>
+    /// <remarks>
+    /// The tax source is carried out with the quote. ADR 0005 requires it: whichever outage policy
+    /// is eventually chosen, an order priced from a fallback has to be findable afterwards, and
+    /// nothing downstream can tell the difference without being told.
+    /// </remarks>
+    private async Task<(PriceQuote Quote, TaxSource? Source)> ApplyTaxAsync(
+        PricingContext context,
+        PriceQuote quote,
+        string? jurisdiction,
+        CancellationToken cancellationToken)
+    {
+        var taxed = new List<LineItem>(quote.Lines.Count);
+        TaxSource? source = null;
+
+        foreach (var line in quote.Lines)
+        {
+            var taxLine = await tax
+                .CalculateAsync(context, line, jurisdiction, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (taxLine is null)
+            {
+                // No jurisdiction, or a zero rate. Untaxed is a real answer, not a failure.
+                taxed.Add(line);
+
+                continue;
+            }
+
+            source = taxLine.Source;
+
+            taxed.Add(line.With(new PriceComponent(
+                PricingStage.Tax,
+                taxLine.Label,
+                Money.Of(context.Currency.Round(taxLine.Amount), context.Currency))));
+        }
+
+        return (PriceQuote.From(taxed, quote.Currency), source);
+    }
+
+    /// <summary>
+    /// Loads everything the basket refers to and turns it into priceable entries.
+    /// </summary>
+    /// <remarks>
+    /// Every line must belong to the same product. Pricing rules are configured per product, so a
+    /// basket spanning two products has no single rule set, and quietly applying one product's
+    /// rules to another's tickets would be worse than refusing.
+    /// </remarks>
+    private async Task<Result<(List<BasketEntry> Entries, Guid ProductId, string? Jurisdiction, Currency Currency)>>
+        GatherAsync(QuoteRequest request, CancellationToken cancellationToken)
+    {
+        var entries = new List<BasketEntry>(request.Lines.Count);
+        Guid? productId = null;
+        Currency? currency = null;
+
+        foreach (var line in request.Lines)
+        {
+            var slot = await slots.GetAsync(line.SlotId, cancellationToken).ConfigureAwait(false);
+            if (slot is null)
+            {
+                return Failure(SlotErrors.NotFound);
+            }
+
+            if (productId is { } existing && existing != slot.ProductId)
+            {
+                return Failure(PricingErrors.CurrencyMismatch);
+            }
+
+            productId = slot.ProductId;
+
+            var ticketType = await ticketTypes
+                .GetAsync(slot.ProductId, line.TicketTypeId, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (ticketType is null || !ticketType.IsActive)
+            {
+                return Failure(TicketTypeErrors.NotFound);
+            }
+
+            if (ticketType.BasePrice is not { } basePrice)
+            {
+                // The publish gate refuses a product with an unpriced ticket type, so this is
+                // reachable only for an unpublished product or one edited since. Either way the
+                // honest answer is that it cannot be sold, not a quote of zero.
+                return Failure(PricingErrors.TicketTypeUnpriced);
+            }
+
+            currency ??= basePrice.Currency;
+
+            entries.Add(new BasketEntry(
+                line.SlotId,
+                line.TicketTypeId,
+                line.Quantity,
+                basePrice,
+                slot.StartsAt));
+        }
+
+        var product = await products
+            .GetAsync(productId!.Value, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (product is null)
+        {
+            return Failure(ProductErrors.NotFound);
+        }
+
+        var venue = await venues.GetAsync(product.VenueId, cancellationToken).ConfigureAwait(false);
+
+        return Result<(List<BasketEntry>, Guid, string?, Currency)>.Success(
+            (entries, productId.Value, venue?.TaxJurisdiction, currency!.Value));
+    }
+
+    private static Result<(List<BasketEntry>, Guid, string?, Currency)> Failure(Error error) =>
+        Result<(List<BasketEntry>, Guid, string?, Currency)>.Failure(error);
+
+    private static QuoteResponse ToResponse(
+        PriceQuote quote,
+        TaxSource? taxSource,
+        DateTimeOffset quotedAt) =>
+        new(
+            [.. quote.Lines.Select(line => new QuoteLineResponse(
+                line.SlotId,
+                line.TicketTypeId,
+                line.Quantity,
+                MoneyDto.From(line.UnitPrice),
+                MoneyDto.From(line.Total),
+                [.. line.Components.Select(component => new PriceComponentResponse(
+                    component.Stage,
+                    component.Label,
+                    MoneyDto.From(component.Amount)))]))],
+            MoneyDto.From(quote.Total),
+            taxSource,
+            quotedAt);
+}
