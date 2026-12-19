@@ -124,6 +124,18 @@ dotnet_naming_style.pascal.capitalization = pascal_case
 
 # More specific rules must come first: a private static readonly field is constant-like and
 # keeps PascalCase, while a private instance field takes the _ prefix.
+#
+# const is listed separately from static readonly because a const field carries neither modifier
+# explicitly, so required_modifiers = static,readonly does not match it. Without this rule a
+# private const falls through to the _ prefix rule below, and `dotnet format` demands
+# `_placeHoldSql` for what is plainly a constant.
+dotnet_naming_rule.private_const_pascal.severity = warning
+dotnet_naming_rule.private_const_pascal.symbols = private_const_symbols
+dotnet_naming_rule.private_const_pascal.style = pascal
+dotnet_naming_symbols.private_const_symbols.applicable_kinds = field
+dotnet_naming_symbols.private_const_symbols.applicable_accessibilities = private
+dotnet_naming_symbols.private_const_symbols.required_modifiers = const
+
 dotnet_naming_rule.private_static_readonly_pascal.severity = warning
 dotnet_naming_rule.private_static_readonly_pascal.symbols = private_static_readonly_symbols
 dotnet_naming_rule.private_static_readonly_pascal.style = pascal

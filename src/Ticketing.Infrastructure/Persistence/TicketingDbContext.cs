@@ -4,6 +4,7 @@ using Ticketing.Domain.Admin;
 using Ticketing.Domain.Auditing;
 using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Idempotency;
+using Ticketing.Domain.Inventory;
 using Ticketing.Domain.Messaging;
 using Ticketing.Domain.Organizations;
 using Ticketing.Domain.Venues;
@@ -40,6 +41,17 @@ public sealed class TicketingDbContext : DbContext
 
     /// <summary>Dated occurrences of products.</summary>
     public DbSet<Slot> Slots => Set<Slot>();
+
+    /// <summary>Sellable units per slot, with their held and sold counters.</summary>
+    /// <remarks>
+    /// Read through here; never counter-updated through here. Invariant 1 routes every change
+    /// through <c>InventoryRepository</c>'s conditional SQL, and the mapping forbids EF Core from
+    /// writing the counters on update at all.
+    /// </remarks>
+    public DbSet<InventoryPool> InventoryPools => Set<InventoryPool>();
+
+    /// <summary>Short-lived claims on a slot's units.</summary>
+    public DbSet<Hold> Holds => Set<Hold>();
 
     /// <summary>What each person may do inside the organization.</summary>
     public DbSet<AppUser> AppUsers => Set<AppUser>();
@@ -83,6 +95,8 @@ public sealed class TicketingDbContext : DbContext
         modelBuilder.Entity<Product>().HasQueryFilter(p => p.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<TicketType>().HasQueryFilter(t => t.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<Slot>().HasQueryFilter(s => s.OrganizationId == CurrentOrganizationId);
+        modelBuilder.Entity<InventoryPool>().HasQueryFilter(p => p.OrganizationId == CurrentOrganizationId);
+        modelBuilder.Entity<Hold>().HasQueryFilter(h => h.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<AppUser>().HasQueryFilter(u => u.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<AuditEntry>().HasQueryFilter(a => a.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<OutboxMessage>().HasQueryFilter(m => m.OrganizationId == CurrentOrganizationId);

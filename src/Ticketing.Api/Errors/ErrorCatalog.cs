@@ -6,6 +6,7 @@ using Ticketing.Domain.Auditing;
 using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Idempotency;
+using Ticketing.Domain.Inventory;
 using Ticketing.Domain.Messaging;
 using Ticketing.Domain.Organizations;
 using Ticketing.Domain.Venues;
@@ -113,6 +114,21 @@ public static class ErrorCatalog
         [AppUserErrors.RoleUnknown.Code] = HttpStatusCode.UnprocessableEntity,
         [AppUserErrors.SubjectTaken.Code] = HttpStatusCode.Conflict,
         [AppUserErrors.LastAdministrator.Code] = HttpStatusCode.Conflict,
+
+        // Inventory (spec section 6). Insufficient is a 409 and not a 422: the request was
+        // perfectly valid, and the same request may well succeed a second later when someone
+        // else's hold lapses. Telling a client to "fix the request" would be wrong advice.
+        [InventoryErrors.Insufficient.Code] = HttpStatusCode.Conflict,
+        [InventoryErrors.OrganizationRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [InventoryErrors.SlotRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [InventoryErrors.TicketTypeRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [InventoryErrors.CapacityNegative.Code] = HttpStatusCode.UnprocessableEntity,
+        [InventoryErrors.QuantityInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [InventoryErrors.ExpiryInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+
+        // A slot with no pool is a provisioning fault rather than a client mistake, but 404 is
+        // still the honest answer: there is no inventory at that address to act on.
+        [InventoryErrors.PoolNotFound.Code] = HttpStatusCode.NotFound,
 
         // Authenticated, and the token is sound, but this organization has withdrawn their
         // access. 403 rather than 401: re-authenticating would succeed and change nothing.

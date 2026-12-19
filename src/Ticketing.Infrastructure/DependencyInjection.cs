@@ -9,9 +9,11 @@ using Ticketing.Application.Catalog.Products;
 using Ticketing.Application.Catalog.Slots;
 using Ticketing.Application.Catalog.TicketTypes;
 using Ticketing.Application.Catalog.Venues;
+using Ticketing.Application.Inventory;
 using Ticketing.Infrastructure.Admin;
 using Ticketing.Infrastructure.Auditing;
 using Ticketing.Infrastructure.Catalog;
+using Ticketing.Infrastructure.Inventory;
 using Ticketing.Infrastructure.Persistence;
 using Ticketing.Infrastructure.Persistence.Seeding;
 
@@ -73,6 +75,12 @@ public static class DependencyInjection
         services.AddScoped<IAppUserRepository, AppUserRepository>();
         services.AddScoped<IUserStatusReader, EfUserStatusReader>();
 
+        // Hot paths: hand-written SQL on their own connections, bypassing the DbContext
+        // (CLAUDE.md invariant 1, spec section 6).
+        services.AddScoped<ISqlConnectionFactory, SqlConnectionFactory>();
+        services.AddScoped<IInventoryRepository, InventoryRepository>();
+        services.AddScoped<IInventoryPoolRepository, InventoryPoolRepository>();
+
         // Application services are plain classes called directly by controllers; there is no
         // mediator indirection (CLAUDE.md).
         services.AddScoped<VenueService>();
@@ -81,6 +89,7 @@ public static class DependencyInjection
         services.AddScoped<SlotService>();
         services.AddScoped<AuditService>();
         services.AddScoped<AppUserService>();
+        services.AddScoped<InventoryService>();
 
         return services;
     }

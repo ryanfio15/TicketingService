@@ -2,10 +2,13 @@ using System.Security.Claims;
 using System.Text;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
+using Ticketing.Application.Abstractions;
 
 namespace Ticketing.IntegrationTests.Infrastructure;
 
@@ -28,6 +31,20 @@ public sealed class TicketingApiFactory : WebApplicationFactory<Program>
     /// <summary>Connection strings the health checks point at. Overridden per test.</summary>
     public IDictionary<string, string?> ConfigurationOverrides { get; } =
         new Dictionary<string, string?>(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Replaces the request-scoped tenant context, for tests that resolve application services
+    /// directly instead of calling an endpoint.
+    /// </summary>
+    /// <remarks>
+    /// Needed because the real <c>HttpContextTenantContext</c> reads the organization from the
+    /// token, and a service resolved outside a request has no token, so it fails closed to
+    /// <c>Guid.Empty</c> and matches no rows. Setting this exercises the real DI graph, the real
+    /// repositories and the real SQL, with only the claim source substituted — which is the point
+    /// for the inventory concurrency tests, where the subject under test is the SQL statement
+    /// rather than the web layer.
+    /// </remarks>
+    public TestTenantContext? TenantOverride { get; set; }
 
     /// <summary>Mints a signed token for the given claims.</summary>
     /// <param name="organizationId">Value of the org_id claim, if any.</param>
@@ -129,6 +146,14 @@ public sealed class TicketingApiFactory : WebApplicationFactory<Program>
             }
 
             configuration.AddInMemoryCollection(settings);
+        });
+
+        builder.ConfigureTestServices(services =>
+        {
+            if (TenantOverride is not null)
+            {
+                services.AddScoped<ITenantContext>(_ => TenantOverride);
+            }
         });
     }
 }

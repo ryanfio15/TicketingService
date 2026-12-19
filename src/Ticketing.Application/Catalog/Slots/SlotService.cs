@@ -2,8 +2,10 @@ using Ticketing.Application.Abstractions;
 using Ticketing.Application.Catalog.Products;
 using Ticketing.Application.Catalog.Venues;
 using Ticketing.Application.Common;
+using Ticketing.Application.Inventory;
 using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Common;
+using Ticketing.Domain.Inventory;
 using Ticketing.Domain.Venues;
 
 namespace Ticketing.Application.Catalog.Slots;
@@ -15,6 +17,7 @@ namespace Ticketing.Application.Catalog.Slots;
 /// <param name="slots">Slot persistence.</param>
 /// <param name="products">Product persistence, for the owning product's state and venue.</param>
 /// <param name="venues">Venue persistence, for the time zone local times are read in.</param>
+/// <param name="pools">Inventory pool persistence, so every new slot has units to sell.</param>
 /// <param name="unitOfWork">Commit point.</param>
 /// <param name="auditLog">Audit trail.</param>
 /// <param name="tenantContext">The organization the caller acts for.</param>
@@ -22,6 +25,7 @@ public sealed class SlotService(
     ISlotRepository slots,
     IProductRepository products,
     IVenueRepository venues,
+    IInventoryPoolRepository pools,
     IUnitOfWork unitOfWork,
     IAuditLog auditLog,
     ITenantContext tenantContext)
@@ -51,7 +55,7 @@ public sealed class SlotService(
             return Result<CreateSlotsResponse>.Failure(context.Error);
         }
 
-        var (_, venue) = context.Value;
+        var (product, venue) = context.Value;
 
         // Validated when the venue was created, so a failure here means the row was tampered
         // with or the machine's time zone database lost an entry.
@@ -110,6 +114,28 @@ public sealed class SlotService(
         }
 
         slots.AddRange(created);
+
+        // Every slot gets its shared pool in the same transaction. A slot that exists without a
+        // pool is unsellable in a way nobody can see: the hold statement finds no row and reports
+        // "sold out" for a slot whose capacity was never set. Opening the pool here means the two
+        // cannot come apart, because the unit of work commits them together.
+        var opened = new List<InventoryPool>(created.Count);
+        foreach (var slot in created)
+        {
+            var pool = InventoryPool.Open(
+                tenantContext.OrganizationId,
+                slot.Id,
+                product.DefaultSlotCapacity);
+
+            if (pool.IsFailure)
+            {
+                return Result<CreateSlotsResponse>.Failure(pool.Error);
+            }
+
+            opened.Add(pool.Value);
+        }
+
+        pools.AddRange(opened);
 
         // One audit row for the batch, not 2,000. The rule and the resulting range are what an
         // auditor needs; the slots themselves are readable from the slot endpoints.

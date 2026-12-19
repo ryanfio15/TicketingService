@@ -1,3 +1,4 @@
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Testcontainers.MsSql;
 using Ticketing.Application.Abstractions;
@@ -22,15 +23,46 @@ public sealed class TestTenantContext : ITenantContext
 /// </summary>
 public sealed class DatabaseFixture : IAsyncLifetime
 {
+    /// <summary>Name of the database the tests run against.</summary>
+    /// <remarks>
+    /// Testcontainers' own connection string points at <c>master</c>, and the tests used to run
+    /// there. That is not what ships: production runs against a named database, and some DDL is
+    /// only legal outside a system database — <c>ALTER DATABASE ... SET READ_COMMITTED_SNAPSHOT</c>
+    /// among it, which spec section 6 requires. Running the migrations against <c>master</c>
+    /// therefore tested a configuration no deployment uses, and silently skipped a setting the
+    /// inventory hot path depends on.
+    /// </remarks>
+    public const string DatabaseName = "TicketingTests";
+
     private readonly MsSqlContainer _container =
         new MsSqlBuilder("mcr.microsoft.com/mssql/server:2022-latest").Build();
 
+    private string? _connectionString;
+
     /// <summary>Connection string for the containerised database.</summary>
-    public string ConnectionString => _container.GetConnectionString();
+    public string ConnectionString =>
+        _connectionString ?? throw new InvalidOperationException("The fixture is not initialised.");
 
     public async ValueTask InitializeAsync()
     {
         await _container.StartAsync();
+
+        // The container only ever has master to begin with, so the target database is created
+        // before anything points at it.
+        await using (var master = new SqlConnection(_container.GetConnectionString()))
+        {
+            await master.OpenAsync();
+
+            await using var create = master.CreateCommand();
+            create.CommandText =
+                $"IF DB_ID('{DatabaseName}') IS NULL CREATE DATABASE [{DatabaseName}];";
+            await create.ExecuteNonQueryAsync();
+        }
+
+        _connectionString = new SqlConnectionStringBuilder(_container.GetConnectionString())
+        {
+            InitialCatalog = DatabaseName,
+        }.ConnectionString;
 
         // Apply the real migrations rather than EnsureCreated, so the tests exercise the
         // same DDL that ships. A migration that does not apply is a failing test.
