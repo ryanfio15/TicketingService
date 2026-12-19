@@ -8,8 +8,41 @@ Spec: `docs/design/phase1.md`.
 **M4 Orders and payments** — code complete 2026-12-19. One exit criterion met; the second needs
 the maintainer (see below).
 
-574 tests green (234 unit, 340 integration), `dotnet build -warnaserror` clean,
+576 tests green (234 unit, 342 integration), `dotnet build -warnaserror` clean,
 `dotnet format` clean.
+
+### Fixed 2026-12-19: role claims from Keycloak were ignored by every role policy
+
+Found while walking the Stripe demo by hand — the first time a real Keycloak token met a
+role-protected endpoint. `ConfigureJwtBearerOptions` set `RoleClaimType = ClaimTypes.Role` with
+`MapInboundClaims` off, but Keycloak's realm-roles mapper emits a flat `roles` array. Every policy
+looked for a claim no real token carries: `GET /api/v1/whoami` answered 200 with
+`"roles":["OrgAdmin"]` while `GET /api/v1/venues` answered 403.
+
+Three things conspired to hide it for four milestones:
+
+1. `TicketingApiFactory.CreateToken` minted `ClaimTypes.Role`, so 340 integration tests agreed
+   with the API about a claim name the identity provider never uses. The suite proved
+   authorization worked against a token shape no caller presents.
+2. `WhoAmIController` read **both** claim names and merged them, so the one endpoint anyone
+   checked by hand in M1 reported roles the policies could not see.
+3. `/whoami` is the only endpoint without a role policy, so M1's exit criterion could pass
+   while every role-gated route was broken.
+
+Fixed by naming the real claim (`RoleClaimType = "roles"`), minting that shape in the test
+factory, and dropping the dual read in `WhoAmIController` — the merge was the camouflage, so
+keeping it would have left the trap armed. `AuthenticationTests` now pins both directions: a
+`roles` token is authorized, and a `ClaimTypes.Role` token gets 403. Without that second case a
+revert stays green. Verified against live Keycloak: `/api/v1/venues` now answers 200.
+
+### Open: enums are numbers on the wire
+
+`ProductKind` and friends serialize numerically — no `JsonStringEnumConverter` is registered, so
+`{"kind":"Event"}` is a 400 and `{"kind":1}` is required. Not a defect against the spec, which is
+silent on it, but a poor contract to hand a partner in M6, and the sort of thing that is painful
+to change once anyone integrates. Every automated test posts typed objects, so none of them would
+notice either way. Needs a decision (and an ADR, since it changes a published contract) before
+partner onboarding.
 
 ### M4 Done
 
@@ -238,6 +271,14 @@ a passing test.
       covered end to end by `PurchaseFlowTests` against the in-memory adapter, which CLAUDE.md
       requires for automated tests, so what the manual run adds is confidence in the adapter and
       in Stripe's real signature verification — not in the saga.
+
+      Two defects in that demo document were found and fixed on 2026-12-19 when the maintainer
+      started the run: it named a Keycloak client (`ticketing-admin`) and user
+      (`admin@example.test`) that do not exist in the realm import, and it sent `ProductKind` as
+      the string `"Event"`, which the API rejects. The token request and the product payload are
+      now verified against the live stack. Steps 1–5 are confirmed as far as authorization and
+      request binding; steps 6–8 remain shape-checked against the DTOs but unexercised, because
+      running them writes to the dev database and needs the Stripe keys anyway.
 
 **M3.** The 1,000-parallel-holds test passes.
 

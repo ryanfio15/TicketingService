@@ -36,8 +36,20 @@ Stripe cannot reach `localhost`, so its CLI tunnels the callbacks.
 
 ```powershell
 stripe login
-stripe listen --forward-to http://localhost:5070/api/v1/webhooks/payments/stripe
+stripe listen `
+    --events payment_intent.succeeded,payment_intent.payment_failed,payment_intent.canceled `
+    --forward-to http://localhost:5070/api/v1/webhooks/payments/stripe
 ```
+
+`--events` is required by recent Stripe CLI versions, and naming the three explicitly is better
+than `--all-snapshot` here. `PaymentWebhookService` branches on the **intent's status**, not the
+event's name, so anything that is not `succeeded` takes the decline path. Forwarding everything
+would hand it `payment_intent.created` — whose status is `requires_payment_method` — and if that
+event raced ahead of the API saving its `Payment` row it would be a no-op, but if it arrived after,
+it would mark a perfectly healthy payment `Failed`. Only forward the events the handler means.
+
+(`--all-thin` is for Stripe's v2 thin events, which this adapter does not consume; the v1 snapshot
+payload is what `EventUtility.ConstructEvent` parses.)
 
 That prints a signing secret. Store it, then restart the API so it is picked up:
 
@@ -59,15 +71,27 @@ dotnet run --project src\Ticketing.Api
 ## 5. Create something to sell
 
 The seeded organization and a product with a priced ticket type and a slot are needed first. Get a
-token from Keycloak, then drive the catalog endpoints:
+token from Keycloak, then drive the catalog endpoints.
+
+The client is `ticketing-web` — the only realm client with direct access grants enabled, and the
+one whose audience mapper puts `ticketing-api` in the token. `ticketing-api` is confidential with
+the password grant off, and `ticketing-partner` is client-credentials only. The users are the two
+seeded in `docker/keycloak/ticketing-realm.json`: `admin@ticketing.local` / `admin` (OrgAdmin) and
+`gate@ticketing.local` / `gate` (GateStaff).
+
+`kind = 1` is `ProductKind.Event` as a **number**, not the string `"Event"`. No
+`JsonStringEnumConverter` is registered, so System.Text.Json reads and writes enums numerically
+and `"kind":"Event"` is rejected as unparseable with a 400. Worth revisiting as an API-contract
+question before any partner integrates (see `docs/progress.md`); numbers are accepted either way,
+so this command survives that change.
 
 ```powershell
 $token = (Invoke-RestMethod -Method Post `
     -Uri "http://localhost:8180/realms/ticketing/protocol/openid-connect/token" `
     -Body @{
         grant_type = "password"
-        client_id = "ticketing-admin"
-        username = "admin@example.test"
+        client_id = "ticketing-web"
+        username = "admin@ticketing.local"
         password = "admin"
     }).access_token
 
@@ -79,7 +103,7 @@ $venue = Invoke-RestMethod -Method Post -Uri "http://localhost:5070/api/v1/venue
 
 $product = Invoke-RestMethod -Method Post -Uri "http://localhost:5070/api/v1/products" `
     -Headers $headers -ContentType "application/json" `
-    -Body (@{ venueId = $venue.id; name = "Demo Show"; kind = "Event"; defaultSlotCapacity = 100 } | ConvertTo-Json)
+    -Body (@{ venueId = $venue.id; name = "Demo Show"; kind = 1; defaultSlotCapacity = 100 } | ConvertTo-Json)
 
 Invoke-RestMethod -Method Post -Headers $headers -ContentType "application/json" `
     -Uri "http://localhost:5070/api/v1/products/$($product.id)/ticket-types" `
