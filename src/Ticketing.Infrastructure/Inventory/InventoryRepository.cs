@@ -1,6 +1,7 @@
 using Dapper;
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Inventory;
+using Ticketing.Domain.Auditing;
 using Ticketing.Domain.Inventory;
 using Ticketing.Infrastructure.Persistence;
 
@@ -209,6 +210,65 @@ internal sealed class InventoryRepository(
         SELECT COUNT(*) FROM @Expired;
         """;
 
+    /// <summary>
+    /// Resizes a pool and records who did it, in one transaction.
+    /// </summary>
+    /// <remarks>
+    /// Lowering capacity is the same conditional shape as a hold: the comparison is in the WHERE
+    /// clause, so it cannot be raced. Reading the counters and deciding in C# would let a sale
+    /// land between the read and the write, and the admin would have cancelled it without
+    /// knowing.
+    ///
+    /// The audit row is inserted here rather than through EF afterwards because a capacity change
+    /// is a sensitive action (invariant 9). Two separate writes would let a crash leave the
+    /// capacity changed with nothing saying who changed it — which is precisely the question an
+    /// auditor asks after an oversell.
+    ///
+    /// When the update is refused, the second SELECT reports the current counters instead, so the
+    /// caller can tell the admin how many units are already committed rather than just "no".
+    /// </remarks>
+    private const string SetCapacitySql = """
+        SET NOCOUNT ON;
+        SET XACT_ABORT ON;
+
+        DECLARE @Updated TABLE (Capacity int NOT NULL, Held int NOT NULL, Sold int NOT NULL);
+
+        BEGIN TRANSACTION;
+
+        UPDATE InventoryPools
+        SET    Capacity = @Capacity
+        OUTPUT inserted.Capacity, inserted.Held, inserted.Sold
+               INTO @Updated (Capacity, Held, Sold)
+        WHERE  Id = @PoolId
+          AND  OrganizationId = @OrganizationId
+          AND  @Capacity >= Held + Sold;
+
+        IF EXISTS (SELECT 1 FROM @Updated)
+        BEGIN
+            INSERT INTO AuditEntries
+                (Id, OrganizationId, ActorId, EntityName, EntityId, Action, Before, After, At)
+            VALUES
+                (@AuditId, @OrganizationId, @ActorId, @EntityName, @EntityId, @Action,
+                 @Before, @After, @At);
+        END
+
+        COMMIT TRANSACTION;
+
+        IF EXISTS (SELECT 1 FROM @Updated)
+            SELECT CAST(1 AS bit) AS Applied, Capacity, Held, Sold FROM @Updated;
+        ELSE
+            SELECT CAST(0 AS bit) AS Applied, Capacity, Held, Sold
+            FROM   InventoryPools
+            WHERE  Id = @PoolId AND OrganizationId = @OrganizationId;
+        """;
+
+    private const string FindHoldSql = """
+        SELECT Id AS HoldId, SlotId, PoolId, Quantity, Status
+        FROM   Holds
+        WHERE  Id = @HoldId
+          AND  OrganizationId = @OrganizationId;
+        """;
+
     private const string FindPoolSql = """
         SELECT Id AS PoolId, SlotId, ChannelId, Capacity, Held, Sold
         FROM   InventoryPools
@@ -330,6 +390,53 @@ internal sealed class InventoryRepository(
             new CommandDefinition(
                 ExpireHoldsSql,
                 new { AsOf = asOf, BatchSize = batchSize },
+                cancellationToken: cancellationToken)).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<HoldSnapshot?> FindHoldAsync(
+        Guid holdId,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await connections.OpenAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        return await connection.QuerySingleOrDefaultAsync<HoldSnapshot>(
+            new CommandDefinition(
+                FindHoldSql,
+                new { HoldId = holdId, OrganizationId = tenantContext.OrganizationId },
+                cancellationToken: cancellationToken)).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<CapacityChange?> SetCapacityAsync(
+        Guid poolId,
+        int capacity,
+        AuditEntry audit,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(audit);
+
+        await using var connection = await connections.OpenAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        return await connection.QuerySingleOrDefaultAsync<CapacityChange>(
+            new CommandDefinition(
+                SetCapacitySql,
+                new
+                {
+                    PoolId = poolId,
+                    OrganizationId = tenantContext.OrganizationId,
+                    Capacity = capacity,
+                    AuditId = audit.Id,
+                    ActorId = audit.ActorId,
+                    EntityName = audit.EntityName,
+                    EntityId = audit.EntityId,
+                    Action = audit.Action,
+                    Before = audit.Before,
+                    After = audit.After,
+                    At = audit.At,
+                },
                 cancellationToken: cancellationToken)).ConfigureAwait(false);
     }
 

@@ -1,6 +1,7 @@
 using Asp.Versioning;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Ticketing.Api.Authentication;
 using Ticketing.Application.Inventory;
 
 namespace Ticketing.Api.Controllers;
@@ -43,6 +44,46 @@ public sealed class InventoryController(InventoryService inventory) : TicketingC
     {
         var result = await inventory
             .GetAvailabilityAsync(slotId, cancellationToken)
+            .ConfigureAwait(false);
+
+        return result.IsFailure ? Problem(result.Error) : Ok(result.Value);
+    }
+
+    /// <summary>Changes how many units of a slot exist.</summary>
+    /// <param name="slotId">The slot.</param>
+    /// <param name="request">The new capacity.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The slot's counts after the change.</returns>
+    /// <remarks>
+    /// Raising capacity always succeeds. Lowering it is refused with
+    /// `409 INVENTORY_CAPACITY_BELOW_COMMITTED` when units are already held or sold, rather than
+    /// cancelling somebody's confirmed sale to satisfy the request. Read the availability
+    /// endpoint to see how many units are committed.
+    ///
+    /// A capacity change is a sensitive action and writes an audit row in the same transaction
+    /// (spec section 6, CLAUDE.md invariant 9).
+    /// </remarks>
+    /// <response code="200">The new counts.</response>
+    /// <response code="401">No token was supplied, or it failed validation.</response>
+    /// <response code="403">The caller lacks the ProductManager role.</response>
+    /// <response code="404">No such slot in the caller's organization, or it has no pool.</response>
+    /// <response code="409">The new capacity is below the units already held or sold.</response>
+    /// <response code="422">The capacity was negative.</response>
+    [HttpPut("slots/{slotId:guid}/capacity")]
+    [Authorize(Policy = Policies.ProductManager)]
+    [ProducesResponseType(typeof(AvailabilityResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<ActionResult<AvailabilityResponse>> SetCapacity(
+        Guid slotId,
+        [FromBody] SetCapacityRequest request,
+        CancellationToken cancellationToken)
+    {
+        var result = await inventory
+            .SetCapacityAsync(slotId, request, cancellationToken)
             .ConfigureAwait(false);
 
         return result.IsFailure ? Problem(result.Error) : Ok(result.Value);

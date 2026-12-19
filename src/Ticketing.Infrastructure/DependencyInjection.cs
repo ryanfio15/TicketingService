@@ -1,7 +1,9 @@
+using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using StackExchange.Redis;
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Admin;
 using Ticketing.Application.Auditing;
@@ -80,6 +82,51 @@ public static class DependencyInjection
         services.AddScoped<ISqlConnectionFactory, SqlConnectionFactory>();
         services.AddScoped<IInventoryRepository, InventoryRepository>();
         services.AddScoped<IInventoryPoolRepository, InventoryPoolRepository>();
+
+        // Availability cache. Registered whether or not Redis is configured: the adapter treats a
+        // null multiplexer as a permanent cache miss, so a deployment without Redis reads SQL
+        // every time rather than failing to start. Spec section 6's 2-second TTL is the default.
+        // Read key by key rather than with Bind(), for the same reason SeedOptions is bound in
+        // the composition root: Bind lives in Microsoft.Extensions.Options.ConfigurationExtensions,
+        // which the Web SDK gives the API but this class library does not reference.
+        services.AddOptions<AvailabilityCacheOptions>()
+            .Configure<IConfiguration>((cacheOptions, config) =>
+            {
+                var ttl = config[
+                    $"{AvailabilityCacheOptions.SectionName}:{nameof(AvailabilityCacheOptions.TtlMilliseconds)}"];
+
+                if (int.TryParse(ttl, CultureInfo.InvariantCulture, out var milliseconds))
+                {
+                    cacheOptions.TtlMilliseconds = milliseconds;
+                }
+            })
+            .ValidateDataAnnotations()
+            .ValidateOnStart();
+
+        // Registered as a nullable factory rather than a plain AddSingleton<IConnectionMultiplexer>
+        // because "Redis is not configured" must be representable. The alternative -- registering
+        // nothing -- turns a missing connection string into a DI resolution failure at the first
+        // availability read rather than a documented degradation to SQL.
+        services.AddSingleton<RedisConnection>(serviceProvider =>
+        {
+            var redis = serviceProvider.GetRequiredService<IConfiguration>()
+                .GetConnectionString("Redis");
+
+            if (string.IsNullOrWhiteSpace(redis))
+            {
+                return new RedisConnection(null);
+            }
+
+            var config = ConfigurationOptions.Parse(redis);
+
+            // The cache must never be the reason a request fails, so a Redis that is down at
+            // startup is tolerated and reconnected to in the background rather than aborting.
+            config.AbortOnConnectFail = false;
+
+            return new RedisConnection(ConnectionMultiplexer.Connect(config));
+        });
+
+        services.AddScoped<IAvailabilityCache, RedisAvailabilityCache>();
 
         // Application services are plain classes called directly by controllers; there is no
         // mediator indirection (CLAUDE.md).

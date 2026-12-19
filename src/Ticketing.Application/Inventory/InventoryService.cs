@@ -1,6 +1,8 @@
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Catalog.Products;
 using Ticketing.Application.Catalog.Slots;
+using Ticketing.Application.Catalog.TicketTypes;
+using Ticketing.Domain.Auditing;
 using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Inventory;
@@ -11,12 +13,23 @@ namespace Ticketing.Application.Inventory;
 /// <param name="inventory">The conditional-SQL inventory repository.</param>
 /// <param name="slots">Slot persistence, to confirm the slot exists before holding against it.</param>
 /// <param name="products">Product persistence, for the product's configured hold duration.</param>
+/// <param name="ticketTypes">Ticket type persistence, for per-order quantity limits.</param>
+/// <param name="availability">Short-lived cache in front of availability reads.</param>
+/// <param name="currentActor">Who is acting, recorded on a capacity change.</param>
+/// <remarks>
+/// Note the absence of <c>IAuditLog</c> and <c>IUnitOfWork</c>. A capacity change writes its own
+/// audit row inside the same SQL transaction as the change, because two separate writes would let
+/// a crash leave the capacity altered with nothing recording who altered it (invariant 9).
+/// </remarks>
 /// <param name="tenantContext">The organization the caller acts for.</param>
 /// <param name="timeProvider">The clock, for the hold's expiry.</param>
 public sealed class InventoryService(
     IInventoryRepository inventory,
     ISlotRepository slots,
     IProductRepository products,
+    ITicketTypeRepository ticketTypes,
+    IAvailabilityCache availability,
+    ICurrentActor currentActor,
     ITenantContext tenantContext,
     TimeProvider timeProvider)
 {
@@ -49,9 +62,37 @@ public sealed class InventoryService(
             return Result<HoldResponse>.Failure(SlotErrors.NotFound);
         }
 
-        if (slot.Status == SlotStatus.Cancelled)
+        var now = timeProvider.GetUtcNow();
+
+        // Spec section 6: sales windows and per-order quantity limits are checked *before* the
+        // hold statement runs. Doing it after would take the units and then give them back, which
+        // under contention means a buyer who was never eligible can still deny someone else the
+        // last seat for the duration of the round trip.
+        if (!slot.IsOnSale(now))
         {
-            return Result<HoldResponse>.Failure(SlotErrors.CancelledIsReadOnly);
+            return Result<HoldResponse>.Failure(slot.Status == SlotStatus.Cancelled
+                ? SlotErrors.CancelledIsReadOnly
+                : InventoryErrors.NotOnSale);
+        }
+
+        var ticketType = await ticketTypes
+            .GetAsync(slot.ProductId, request.TicketTypeId, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (ticketType is null)
+        {
+            return Result<HoldResponse>.Failure(TicketTypeErrors.NotFound);
+        }
+
+        if (!ticketType.IsActive)
+        {
+            // Deactivated means withdrawn from sale. It still exists so past orders resolve.
+            return Result<HoldResponse>.Failure(TicketTypeErrors.NotFound);
+        }
+
+        if (request.Quantity < ticketType.MinPerOrder || request.Quantity > ticketType.MaxPerOrder)
+        {
+            return Result<HoldResponse>.Failure(InventoryErrors.QuantityOutsideTicketTypeLimits);
         }
 
         // Channels arrive in M6, so every hold draws from the shared pool for now. The lookup is
@@ -74,8 +115,6 @@ public sealed class InventoryService(
 
         var holdMinutes = product?.HoldMinutes ?? Product.DefaultHoldMinutes;
 
-        var now = timeProvider.GetUtcNow();
-
         var hold = Hold.Place(
             tenantContext.OrganizationId,
             pool.PoolId,
@@ -94,17 +133,25 @@ public sealed class InventoryService(
             .PlaceHoldAsync(hold.Value, cancellationToken)
             .ConfigureAwait(false);
 
-        // Null is the expected answer when someone else got there first, not an exception.
-        return placement is null
-            ? Result<HoldResponse>.Failure(InventoryErrors.Insufficient)
-            : Result<HoldResponse>.Success(new HoldResponse(
-                placement.HoldId,
-                slotId,
-                request.TicketTypeId,
-                request.Quantity,
-                HoldStatus.Active,
-                hold.Value.ExpiresAt,
-                placement.Remaining));
+        if (placement is null)
+        {
+            // The expected answer when someone else got there first, not an exception.
+            return Result<HoldResponse>.Failure(InventoryErrors.Insufficient);
+        }
+
+        // Spec section 6: every inventory change evicts the key. A slot selling out is the change
+        // buyers most need to see, and waiting out the TTL would keep offering units that are
+        // gone.
+        await availability.EvictAsync(slotId, cancellationToken).ConfigureAwait(false);
+
+        return Result<HoldResponse>.Success(new HoldResponse(
+            placement.HoldId,
+            slotId,
+            request.TicketTypeId,
+            request.Quantity,
+            HoldStatus.Active,
+            hold.Value.ExpiresAt,
+            placement.Remaining));
     }
 
     /// <summary>Gives up a hold, returning its units.</summary>
@@ -118,7 +165,14 @@ public sealed class InventoryService(
     /// </remarks>
     public async Task<Result> ReleaseHoldAsync(Guid holdId, CancellationToken cancellationToken)
     {
+        var hold = await inventory.FindHoldAsync(holdId, cancellationToken).ConfigureAwait(false);
+
         await inventory.ReleaseHoldAsync(holdId, cancellationToken).ConfigureAwait(false);
+
+        if (hold is not null)
+        {
+            await availability.EvictAsync(hold.SlotId, cancellationToken).ConfigureAwait(false);
+        }
 
         return Result.Success();
     }
@@ -136,9 +190,18 @@ public sealed class InventoryService(
     /// </remarks>
     public async Task<Result> ConvertHoldAsync(Guid holdId, CancellationToken cancellationToken)
     {
+        var hold = await inventory.FindHoldAsync(holdId, cancellationToken).ConfigureAwait(false);
+
         var converted = await inventory
             .ConvertHoldAsync(holdId, timeProvider.GetUtcNow(), cancellationToken)
             .ConfigureAwait(false);
+
+        if (converted && hold is not null)
+        {
+            // Held and Sold both moved, so the cached snapshot is wrong even though Available did
+            // not change. A client reading Held to show "2 in other baskets" would be misled.
+            await availability.EvictAsync(hold.SlotId, cancellationToken).ConfigureAwait(false);
+        }
 
         return converted ? Result.Success() : Result.Failure(InventoryErrors.HoldNotConvertible);
     }
@@ -163,6 +226,83 @@ public sealed class InventoryService(
         return extended ? Result.Success() : Result.Failure(InventoryErrors.HoldNotExtendable);
     }
 
+    /// <summary>Changes how many units of a slot exist.</summary>
+    /// <param name="slotId">The slot.</param>
+    /// <param name="request">The new capacity.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>
+    /// The slot's counts after the change, or
+    /// <see cref="InventoryErrors.CapacityBelowCommitted"/> when lowering it would strand units
+    /// already held or sold.
+    /// </returns>
+    /// <remarks>
+    /// Raising capacity always succeeds. Lowering is refused rather than partially applied,
+    /// because the alternative is cancelling somebody's confirmed sale to satisfy an admin's
+    /// typo. The error carries how many units are committed so the admin can see what is in the
+    /// way (spec section 6).
+    ///
+    /// Audited in the same transaction as the change, per invariant 9.
+    /// </remarks>
+    public async Task<Result<AvailabilityResponse>> SetCapacityAsync(
+        Guid slotId,
+        SetCapacityRequest request,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        if (request.Capacity < 0)
+        {
+            return Result<AvailabilityResponse>.Failure(InventoryErrors.CapacityNegative);
+        }
+
+        var pool = await inventory
+            .FindPoolAsync(slotId, channelId: null, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (pool is null)
+        {
+            return Result<AvailabilityResponse>.Failure(InventoryErrors.PoolNotFound);
+        }
+
+        var audit = AuditEntry.Record(
+            tenantContext.OrganizationId,
+            currentActor.ActorId,
+            nameof(InventoryPool),
+            slotId.ToString(),
+            "CapacityChanged",
+            timeProvider.GetUtcNow(),
+            before: $$"""{"capacity":{{pool.Capacity}}}""",
+            after: $$"""{"capacity":{{request.Capacity}}}""");
+
+        if (audit.IsFailure)
+        {
+            return Result<AvailabilityResponse>.Failure(audit.Error);
+        }
+
+        var change = await inventory
+            .SetCapacityAsync(pool.PoolId, request.Capacity, audit.Value, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (change is null)
+        {
+            return Result<AvailabilityResponse>.Failure(InventoryErrors.PoolNotFound);
+        }
+
+        if (!change.Applied)
+        {
+            return Result<AvailabilityResponse>.Failure(InventoryErrors.CapacityBelowCommitted);
+        }
+
+        await availability.EvictAsync(slotId, cancellationToken).ConfigureAwait(false);
+
+        return Result<AvailabilityResponse>.Success(new AvailabilityResponse(
+            slotId,
+            change.Capacity,
+            change.Held,
+            change.Sold,
+            change.Available));
+    }
+
     /// <summary>Reads a slot's advisory availability.</summary>
     /// <param name="slotId">The slot.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
@@ -176,17 +316,33 @@ public sealed class InventoryService(
         Guid slotId,
         CancellationToken cancellationToken)
     {
+        var cached = await availability.GetAsync(slotId, cancellationToken).ConfigureAwait(false);
+        if (cached is not null)
+        {
+            return Result<AvailabilityResponse>.Success(cached);
+        }
+
         var pool = await inventory
             .FindPoolAsync(slotId, channelId: null, cancellationToken)
             .ConfigureAwait(false);
 
-        return pool is null
-            ? Result<AvailabilityResponse>.Failure(InventoryErrors.PoolNotFound)
-            : Result<AvailabilityResponse>.Success(new AvailabilityResponse(
-                slotId,
-                pool.Capacity,
-                pool.Held,
-                pool.Sold,
-                pool.Available));
+        if (pool is null)
+        {
+            // Deliberately not cached. A missing pool is a provisioning fault that someone is
+            // probably about to fix, and caching the absence would keep reporting 404 for two
+            // seconds after they had.
+            return Result<AvailabilityResponse>.Failure(InventoryErrors.PoolNotFound);
+        }
+
+        var response = new AvailabilityResponse(
+            slotId,
+            pool.Capacity,
+            pool.Held,
+            pool.Sold,
+            pool.Available);
+
+        await availability.SetAsync(response, cancellationToken).ConfigureAwait(false);
+
+        return Result<AvailabilityResponse>.Success(response);
     }
 }

@@ -1,6 +1,7 @@
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Testcontainers.MsSql;
+using Testcontainers.Redis;
 using Ticketing.Application.Abstractions;
 using Ticketing.Infrastructure.Persistence;
 
@@ -37,15 +38,27 @@ public sealed class DatabaseFixture : IAsyncLifetime
     private readonly MsSqlContainer _container =
         new MsSqlBuilder("mcr.microsoft.com/mssql/server:2022-latest").Build();
 
+    private readonly RedisContainer _redis = new RedisBuilder("redis:7-alpine").Build();
+
     private string? _connectionString;
 
     /// <summary>Connection string for the containerised database.</summary>
     public string ConnectionString =>
         _connectionString ?? throw new InvalidOperationException("The fixture is not initialised.");
 
+    /// <summary>Connection string for the containerised Redis.</summary>
+    /// <remarks>
+    /// Real Redis rather than an in-memory stand-in, for the same reason the database is real: the
+    /// behaviour under test includes TTL expiry and key eviction, and a fake would only prove the
+    /// fake works.
+    /// </remarks>
+    public string RedisConnectionString => _redis.GetConnectionString();
+
     public async ValueTask InitializeAsync()
     {
-        await _container.StartAsync();
+        // Started together: the SQL container takes the best part of a minute to become healthy,
+        // and waiting for Redis afterwards would add to that for no reason.
+        await Task.WhenAll(_container.StartAsync(), _redis.StartAsync());
 
         // The container only ever has master to begin with, so the target database is created
         // before anything points at it.
@@ -70,7 +83,11 @@ public sealed class DatabaseFixture : IAsyncLifetime
         await context.Database.MigrateAsync();
     }
 
-    public async ValueTask DisposeAsync() => await _container.DisposeAsync();
+    public async ValueTask DisposeAsync()
+    {
+        await _container.DisposeAsync();
+        await _redis.DisposeAsync();
+    }
 
     /// <summary>Builds a context bound to the container and the given tenant.</summary>
     /// <param name="tenantContext">The tenant the context should be scoped to.</param>

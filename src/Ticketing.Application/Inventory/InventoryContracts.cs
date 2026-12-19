@@ -29,6 +29,13 @@ public sealed record HoldResponse(
     DateTimeOffset ExpiresAt,
     int Remaining);
 
+/// <summary>Request to change how many units of a slot exist.</summary>
+/// <param name="Capacity">
+/// The new capacity. Raising it always succeeds; lowering it is refused if units already held or
+/// sold would be stranded.
+/// </param>
+public sealed record SetCapacityRequest([property: Range(0, int.MaxValue)] int Capacity);
+
 /// <summary>A slot's current, advisory availability.</summary>
 /// <param name="SlotId">The slot.</param>
 /// <param name="Capacity">Units that exist.</param>

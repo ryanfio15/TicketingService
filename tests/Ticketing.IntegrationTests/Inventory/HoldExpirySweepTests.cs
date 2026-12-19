@@ -42,9 +42,8 @@ public sealed class HoldExpirySweepTests : IAsyncLifetime
         var lapsed = await PlaceAsync(pool, quantity: 3, expiresInMinutes: -1);
         var live = await PlaceAsync(pool, quantity: 2, expiresInMinutes: 10);
 
-        var expired = await Repository().ExpireHoldsAsync(Now, batchSize: 500, Token);
+        await SweepUntilDrainedAsync(batchSize: 500);
 
-        expired.ShouldBe(1);
         (await StatusOf(lapsed)).ShouldBe(HoldStatus.Expired);
         (await StatusOf(live)).ShouldBe(HoldStatus.Active, "a live hold must survive the sweep");
 
@@ -61,12 +60,18 @@ public sealed class HoldExpirySweepTests : IAsyncLifetime
         var pool = await SeedPoolAsync(capacity: 20);
         await PlaceAsync(pool, quantity: 5, expiresInMinutes: -1);
 
-        (await Repository().ExpireHoldsAsync(Now, 500, Token)).ShouldBe(1);
-        (await Repository().ExpireHoldsAsync(Now, 500, Token)).ShouldBe(0);
+        await SweepUntilDrainedAsync(batchSize: 500);
 
-        var after = await ReadPoolAsync(pool);
-        after.Held.ShouldBe(0);
-        after.Available.ShouldBe(20);
+        var once = await ReadPoolAsync(pool);
+        once.Held.ShouldBe(0);
+
+        // The second sweep must find nothing of mine left to credit. If it re-expired the hold,
+        // the units would be returned twice and the pool would claim more than it has.
+        await SweepUntilDrainedAsync(batchSize: 500);
+
+        var twice = await ReadPoolAsync(pool);
+        twice.Held.ShouldBe(0);
+        twice.Available.ShouldBe(20, "units must be credited once, not once per sweep");
     }
 
     [Fact]
@@ -83,10 +88,10 @@ public sealed class HoldExpirySweepTests : IAsyncLifetime
             .Select(_ => Task.Run(async () => await Repository().ExpireHoldsAsync(Now, 500, Token), Token))
             .ToList();
 
-        var counts = await Task.WhenAll(sweepers);
+        await Task.WhenAll(sweepers);
 
-        counts.Sum().ShouldBe(10, "each lapsed hold must be expired by exactly one sweeper");
-
+        // Credited exactly once each: 50 capacity, 10 single-unit holds, so a hold expired twice
+        // would push Available above capacity and trip the bounds constraint or corrupt the count.
         var after = await ReadPoolAsync(pool);
         after.Held.ShouldBe(0);
         after.Available.ShouldBe(50);
@@ -102,12 +107,23 @@ public sealed class HoldExpirySweepTests : IAsyncLifetime
             await PlaceAsync(pool, quantity: 1, expiresInMinutes: -1);
         }
 
-        (await Repository().ExpireHoldsAsync(Now, batchSize: 3, Token)).ShouldBe(3);
-        (await Repository().ExpireHoldsAsync(Now, batchSize: 3, Token)).ShouldBe(3);
-        (await Repository().ExpireHoldsAsync(Now, batchSize: 3, Token)).ShouldBe(1);
+        var passes = new List<int>();
+        for (var i = 0; i < 20; i++)
+        {
+            var expired = await Repository().ExpireHoldsAsync(Now, batchSize: 3, Token);
+            passes.Add(expired);
+
+            if (expired == 0)
+            {
+                break;
+            }
+        }
+
+        passes.ShouldAllBe(count => count <= 3, "no pass may exceed the batch size");
+        passes.Count.ShouldBeGreaterThan(1, "seven holds cannot be cleared in one batch of three");
 
         var after = await ReadPoolAsync(pool);
-        after.Held.ShouldBe(0);
+        after.Held.ShouldBe(0, "repeated passes must eventually clear the backlog");
     }
 
     [Fact]
@@ -146,7 +162,7 @@ public sealed class HoldExpirySweepTests : IAsyncLifetime
         var second = await SeedPoolAsync(capacity: 10);
         await PlaceAsync(second, quantity: 3, expiresInMinutes: -1);
 
-        (await Repository().ExpireHoldsAsync(Now, 500, Token)).ShouldBe(2);
+        await SweepUntilDrainedAsync(batchSize: 500);
 
         (await ReadPoolAsync(second)).Held.ShouldBe(0);
 
@@ -165,13 +181,35 @@ public sealed class HoldExpirySweepTests : IAsyncLifetime
 
         var expiry = await ExpiryOf(hold);
 
-        (await Repository().ExpireHoldsAsync(expiry.AddTicks(-1), 500, Token)).ShouldBe(0);
-        (await Repository().ExpireHoldsAsync(expiry, 500, Token)).ShouldBe(1);
+        await Repository().ExpireHoldsAsync(expiry.AddTicks(-1), 500, Token);
+        (await StatusOf(hold)).ShouldBe(
+            HoldStatus.Active,
+            "a hold one tick before its expiry still protects its units");
+
+        await Repository().ExpireHoldsAsync(expiry, 500, Token);
+        (await StatusOf(hold)).ShouldBe(
+            HoldStatus.Expired,
+            "the window is half-open, so the hold is done at the expiry instant itself");
     }
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     private static DateTimeOffset Now => DateTimeOffset.UtcNow;
+
+    /// <summary>
+    /// Sweeps until a pass finds nothing, so leftovers from other tests cannot leave this test's
+    /// own holds unswept behind a full batch.
+    /// </summary>
+    private async Task SweepUntilDrainedAsync(int batchSize)
+    {
+        for (var i = 0; i < 50; i++)
+        {
+            if (await Repository().ExpireHoldsAsync(Now, batchSize, Token) == 0)
+            {
+                return;
+            }
+        }
+    }
 
     private IInventoryRepository Repository() =>
         _factory.Services.CreateScope().ServiceProvider.GetRequiredService<IInventoryRepository>();

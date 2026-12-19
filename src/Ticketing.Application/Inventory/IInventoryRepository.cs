@@ -1,3 +1,4 @@
+using Ticketing.Domain.Auditing;
 using Ticketing.Domain.Inventory;
 
 namespace Ticketing.Application.Inventory;
@@ -32,6 +33,36 @@ public sealed record PoolSnapshot(
     int Sold)
 {
     /// <summary>Units a buyer could still take, as at the moment of reading. Advisory.</summary>
+    public int Available => Capacity - Held - Sold;
+}
+
+/// <summary>A hold's identifying details, for cache eviction and diagnostics.</summary>
+/// <param name="HoldId">The hold.</param>
+/// <param name="SlotId">The slot it holds units of.</param>
+/// <param name="PoolId">The pool the units came from.</param>
+/// <param name="Quantity">How many units.</param>
+/// <param name="Status">Its lifecycle state when read. Advisory, like every read here.</param>
+public sealed record HoldSnapshot(
+    Guid HoldId,
+    Guid SlotId,
+    Guid PoolId,
+    int Quantity,
+    HoldStatus Status);
+
+/// <summary>Outcome of a capacity change.</summary>
+/// <param name="Applied">
+/// Whether the new capacity was written. False means lowering it would have stranded units
+/// already held or sold.
+/// </param>
+/// <param name="Capacity">Capacity after the call, or the unchanged capacity when refused.</param>
+/// <param name="Held">Units inside an active hold.</param>
+/// <param name="Sold">Units sold.</param>
+public sealed record CapacityChange(bool Applied, int Capacity, int Held, int Sold)
+{
+    /// <summary>Units already spoken for, which capacity can never go below.</summary>
+    public int Committed => Held + Sold;
+
+    /// <summary>Units a buyer could still take.</summary>
     public int Available => Capacity - Held - Sold;
 }
 
@@ -156,5 +187,42 @@ public interface IInventoryRepository
     Task<int> ExpireHoldsAsync(
         DateTimeOffset asOf,
         int batchSize,
+        CancellationToken cancellationToken);
+
+    /// <summary>Reads a hold's identifying details.</summary>
+    /// <param name="holdId">The hold.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The hold's slot, pool and quantity, or null when it does not exist here.</returns>
+    /// <remarks>
+    /// Used to find which slot's cached availability to evict after a transition. Deliberately
+    /// not used to decide whether a transition may proceed — that judgement belongs in the
+    /// guarded statement, where it cannot be raced.
+    /// </remarks>
+    Task<HoldSnapshot?> FindHoldAsync(Guid holdId, CancellationToken cancellationToken);
+
+    /// <summary>Changes a pool's capacity, refusing to drop it below what is committed.</summary>
+    /// <param name="poolId">The pool to resize.</param>
+    /// <param name="capacity">The new capacity.</param>
+    /// <param name="audit">
+    /// The audit row to write in the same transaction. A capacity change is a sensitive action
+    /// (CLAUDE.md invariant 9), and writing it separately would let a crash leave the change with
+    /// no record of who made it.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>
+    /// The outcome, or null when no such pool exists. When
+    /// <see cref="CapacityChange.Applied"/> is false the counters describe what is committed, so
+    /// the caller can tell the admin how many units are already spoken for.
+    /// </returns>
+    /// <remarks>
+    /// Raising capacity always succeeds. Lowering it runs the same shape of conditional update as
+    /// a hold (spec section 6): it fails if <c>Held + Sold</c> would exceed the new capacity,
+    /// rather than writing a value that breaks <c>CK_Inventory_Bounds</c> or, worse, one that
+    /// silently cancels somebody's sale.
+    /// </remarks>
+    Task<CapacityChange?> SetCapacityAsync(
+        Guid poolId,
+        int capacity,
+        AuditEntry audit,
         CancellationToken cancellationToken);
 }

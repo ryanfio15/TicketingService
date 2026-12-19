@@ -232,6 +232,21 @@ public static class InventoryErrors
         "INVENTORY_HOLD_NOT_EXTENDABLE",
         "That hold cannot be extended: it has lapsed, is no longer active, or has already been extended.");
 
+    /// <summary>The slot is not inside its sales window.</summary>
+    public static readonly Error NotOnSale = new(
+        "INVENTORY_NOT_ON_SALE",
+        "That slot is not currently on sale.");
+
+    /// <summary>The quantity broke the ticket type's per-order limits.</summary>
+    public static readonly Error QuantityOutsideTicketTypeLimits = new(
+        "INVENTORY_QUANTITY_OUTSIDE_LIMITS",
+        "That quantity is outside the per-order limits for this ticket type.");
+
+    /// <summary>Lowering capacity would have stranded units already held or sold.</summary>
+    public static readonly Error CapacityBelowCommitted = new(
+        "INVENTORY_CAPACITY_BELOW_COMMITTED",
+        "Capacity cannot be lower than the units already held or sold for this slot.");
+
     /// <summary>No pool exists for that slot and channel.</summary>
     public static readonly Error PoolNotFound = new(
         "INVENTORY_POOL_NOT_FOUND",

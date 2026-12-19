@@ -132,6 +132,14 @@ public static class ErrorCatalog
         [InventoryErrors.HoldNotConvertible.Code] = HttpStatusCode.Conflict,
         [InventoryErrors.HoldNotExtendable.Code] = HttpStatusCode.Conflict,
 
+        // State conflicts, not malformed requests: the slot's window or the pool's committed
+        // units are what stand in the way, and the same request may succeed later.
+        [InventoryErrors.NotOnSale.Code] = HttpStatusCode.Conflict,
+        [InventoryErrors.CapacityBelowCommitted.Code] = HttpStatusCode.Conflict,
+
+        // The caller asked for a quantity this ticket type does not allow. They must change it.
+        [InventoryErrors.QuantityOutsideTicketTypeLimits.Code] = HttpStatusCode.UnprocessableEntity,
+
         // A slot with no pool is a provisioning fault rather than a client mistake, but 404 is
         // still the honest answer: there is no inventory at that address to act on.
         [InventoryErrors.PoolNotFound.Code] = HttpStatusCode.NotFound,
