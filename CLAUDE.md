@@ -207,11 +207,11 @@ Breaking any of these is a critical bug. Each must have a test that proves it.
 
 ## Milestones (exit criteria must pass before moving on)
 
-- [ ] **M1 Foundation:** solution skeleton, `global.json`, `Directory.Build.props`,
+- [x] **M1 Foundation:** solution skeleton, `global.json`, `Directory.Build.props`,
   `Directory.Packages.props`, docker compose, CI workflow, middleware pipeline, problem
   details, health checks, versioning, OpenAPI + Scalar, JWT auth, base entities, first
   migration. *Exit:* authenticated endpoint works from `/docs`; CI green.
-- [ ] **M2 Catalog and admin:** venues, products, bulk slots, ticket types, publish rules,
+- [x] **M2 Catalog and admin:** venues, products, bulk slots, ticket types, publish rules,
   users and roles, audit log. *Exit:* product created, configured and published via API.
 - [ ] **M3 Inventory and pricing:** pools, holds, expiry sweep, allotments, capacity rules,
   pricing engine, quotes. *Exit:* 1,000-parallel-holds test passes.

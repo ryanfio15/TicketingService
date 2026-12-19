@@ -5,11 +5,57 @@ Spec: `docs/design/phase1.md`.
 
 ## Current milestone
 
-**M1 Foundation** — complete 2026-12-15. Both exit criteria met. Awaiting review on PR #1.
+**M2 Catalog and admin** — complete 2026-12-19. Exit criterion met.
 
-*Exit criteria:* an authenticated endpoint works from `/docs`, and CI is green.
+*Exit criterion:* a product created, configured and published via the API.
+
+388 tests green (201 unit, 187 integration), `dotnet build -warnaserror` clean,
+`dotnet format` clean.
 
 ### Done
+
+- [x] **Organization provisioning.** [ADR 0002](design/adr/0002-organization-provisioning.md)
+      accepted and implemented, unblocking every tenant-scoped use case in the milestone.
+      `Organization.Provision` takes the identity rather than generating one, `DbSeeder` writes
+      the organization and its audit row in one transaction, and `--seed` provisions then exits
+      without binding a port. `PlatformTenantContext` narrows the query filter to the
+      organization being seeded rather than bypassing it, so `IPlatformScope` was not needed
+      and is deferred to M4, where the outbox dispatcher gives it a real cross-tenant caller to
+      be designed against. Commit `f47fc87`.
+
+- [x] **Venues.** Full CRUD with the plumbing the rest of M2 reuses: `ICurrentActor`,
+      `IUnitOfWork`, `IAuditLog`, cursor pagination and ETag/`If-Match`. Another tenant's venue
+      is 404 rather than 403; a missing `If-Match` is 428 and a stale one 412. Commit `4cd47b5`.
+
+- [x] **Products.** Draft/Published/Archived, with the spec §12.6 publish gate decided in the
+      domain rather than the service, so no code path can publish an unsellable product.
+      Publish and archive are idempotent, and re-publishing deliberately does not re-run the
+      gate. Commit `f8c7bd6`.
+
+- [x] **Ticket types.** Per-product admission categories: a stable code unique within the
+      product, a display name, an optional base price and per-order quantity limits, with
+      activate/deactivate instead of deletion. Introduces `MoneyDto`, the project-wide wire
+      shape for money. Commit `900497b`.
+
+- [x] **Slots, with DST-correct bulk generation.** A recurrence rule expands into occurrences
+      per local date rather than by adding 24 hours, so a run crossing a daylight saving
+      boundary keeps its local start time. A local time the clocks skipped is omitted; one that
+      happens twice resolves to the first instant. Verified against `America/New_York` for both
+      the March and November 2027 transitions. Bulk create is all or nothing and refuses a
+      range that already has slots. Commit `c762bd6`.
+
+- [x] **Audit trail read endpoint.** `GET /audit`, newest first, filterable by entity type, one
+      row's id and a timestamp range. OrgAdmin only: the trail names who performed each action,
+      which is more sensitive than the records it describes. Commit `6773119`.
+
+- [x] **Users and roles.** `AppUser` carries what a person may do; identity stays in the OIDC
+      provider. The organization's last active OrgAdmin can neither lose the role nor be
+      disabled. Role changes replace the whole set rather than applying a delta. The canonical
+      role list moved to the domain, with a test that fails the build if it and the API's policy
+      constants drift in either direction. [ADR 0004](design/adr/0004-user-records-and-identity-provider-boundary.md).
+      Commit `d9ba338`.
+
+### M1 Done
 
 - [x] Repo scaffolding: `.gitignore`, `.editorconfig`, `.gitattributes`, `global.json`
       (SDK 10.0.404), `Directory.Build.props`, `Directory.Packages.props`, and a local tool
@@ -71,24 +117,47 @@ Spec: `docs/design/phase1.md`.
 
 ### Exit criteria
 
+**M2.** A product created, configured and published via the API.
+
+- [x] `ProductLifecycle_CreateConfigureThenPublish_Succeeds` drives venue → product → ticket
+      type → slots → publish through the HTTP API against a real SQL Server, and asserts the
+      product ends `Published`. It also asserts that publishing is refused while the product is
+      unconfigured, so the test proves the gate rather than merely reaching the end state.
+- [x] Each publish rule has a test naming the refusal it causes: no ticket types, a ticket type
+      without a price, only deactivated ticket types, and no future slots.
+
+**M1.** An authenticated endpoint works from `/docs`, and CI is green.
+
 - [x] An authenticated endpoint works: `GET /api/v1/whoami`, verified against the live stack
       with real Keycloak tokens and by 8 automated tests.
 - [x] CI is green: run 49664107999 passed in 1m31s, uploading the TRX results and the
       OpenAPI document as artifacts.
 
-Remaining: review and merge PR #1, then start M2. M2's first tenant-scoped use case is
-blocked on [ADR 0002](design/adr/0002-organization-provisioning.md), below.
-
 Known cosmetic issue: the runners annotate every run because `actions/upload-artifact@v5`
 still targets Node.js 20. There is no newer version; it clears when upstream ships one.
+
+### Carried into M3
+
+Deferred deliberately, each with the milestone that picks it up:
+
+- **Inventory pools per slot.** Slots carry no capacity of their own; `InventoryPool` takes it
+  from the product's default at M3, which keeps capacity in one place and invariant 1 intact.
+- **Bulk slot generation as a worker job** (spec §12.4). Synchronous and capped at 2,000 slots
+  per request until the worker exists in M4.
+- **Keycloak admin integration** for inviting users and revoking sessions, reading `AppUser`
+  status during authorization, and the 60-second status cache — all M4
+  ([ADR 0004](design/adr/0004-user-records-and-identity-provider-boundary.md)).
+- **Venue assignments on `AppUser`**, which gate staff scanning scope, land with redemption
+  enforcement in M5.
+- **`slot.changed` notifications** when a sold slot moves: needs the outbox, so M4.
 
 ## Milestones
 
 | Milestone | Status |
 | --- | --- |
-| M1 Foundation | Complete, in review (PR #1) |
-| M2 Catalog and admin | Next. Blocked on ADR 0002 (organization provisioning). |
-| M3 Inventory and pricing | Not started |
+| M1 Foundation | Complete, merged |
+| M2 Catalog and admin | Complete 2026-12-19. Exit criterion met. |
+| M3 Inventory and pricing | Next |
 | M4 Orders and payments | Not started |
 | M5 Tickets and after-sale | Not started |
 | M6 Channels and readiness | Not started |
@@ -119,6 +188,19 @@ Recorded here when small; as an ADR in `docs/design/adr/` when they shape the ar
 | 2026-12-18 | No `IDesignTimeDbContextFactory`; `dotnet ef` resolves through the API host | EF prefers a design-time factory over the application host, so the factory's hardcoded placeholder silently shadowed `appsettings.json`. See [ADR 0003](design/adr/0003-ef-design-time-context-resolution.md). |
 | 2026-12-18 | `HostAbortedException` is caught and rethrown without logging | `dotnet ef` builds the host then aborts it before `RunAsync`. The catch-all logged that as a fatal startup failure on every migration command. |
 | 2026-12-18 | Fast loop is `dotnet test tests/Ticketing.UnitTests`, not `--filter Category=Unit` | The filter runs against every test project; `Ticketing.IntegrationTests` matches nothing and exits 8 ("zero tests ran"), failing the run with 0 failed tests. Project-scoping keeps MTP's no-tests-ran guard intact. |
+| 2026-12-19 | Integration tests were writing to the developer's database | `AddInfrastructure` read the connection string at registration time, so `WebApplicationFactory`'s override was ignored and 14 venues plus 17 audit rows leaked into the dev database. Same root cause already recorded above for JWT and health-check options. Fixed by resolving it from DI; every suite run since leaves the dev tables at zero. |
+| 2026-12-19 | Ticket type base price is nullable | Spec §12.6 refuses to publish a product with an unpriced ticket type, which only means something if an unpriced one is representable. Storing zero for "not priced yet" would make free admission and unfinished configuration indistinguishable. |
+| 2026-12-19 | Money on the wire is a string amount, never a JSON number | JSON numbers are IEEE 754 doubles in most clients, and 25.10 does not survive that round trip exactly. `MoneyDto` parses invariant-culture only, so `1,50` is refused rather than read as 150. |
+| 2026-12-19 | Recurrence expands per local date, not by adding 24 hours | A run crossing a DST boundary must keep its local start time. Adding fixed 24-hour steps shifts a 09:00 opening to 08:00 or 10:00 for half the year. |
+| 2026-12-19 | Bulk slot create is all or nothing, with a unique index on (Org, Product, StartsAt) | Re-running a rule would otherwise double every slot in the range. An operator resubmitting gets a 409 rather than a silently duplicated run. |
+| 2026-12-19 | Only one index on `Slots(OrganizationId, ProductId, StartsAt)` | It serves both the §13 hot-path range read and the uniqueness constraint. A second non-unique index on identical columns would be dead weight on an insert-heavy table. |
+| 2026-12-19 | Readiness counts only *active* ticket types and *future scheduled* slots | A product whose categories are all withdrawn, or whose occurrences have all happened or been cancelled, has nothing a buyer could choose, however complete the rest looks. |
+| 2026-12-19 | `GET /audit` is OrgAdmin only | The trail names who performed each action, which is more sensitive than the records it describes. A ProductManager may change a product but not read who else changed what. |
+| 2026-12-19 | `POST /users` links an existing provider subject rather than inviting by email | Keeping the invite shape behind a no-op adapter would answer 201 to an invitation nobody received. An endpoint that does less and says so beats a stub that silently succeeds on an outward-facing action. See [ADR 0004](design/adr/0004-user-records-and-identity-provider-boundary.md). |
+| 2026-12-19 | Canonical role names live in the domain, not the API | The "last administrator" rule is a domain rule and has to know which name means administrator. `RoleNameConsistencyTests` fails the build if the domain list and the API's policy constants drift in either direction. |
+| 2026-12-19 | `AppUserRole` is a record class, not a record struct | EF Core requires an owned collection's element to be a reference type. Equality stays structural, which the role set comparisons rely on. |
+| 2026-12-19 | Roles are a child table, not a delimited column | The last-administrator rule needs a reliable count of administrators; a `LIKE` over a delimited string breaks the first time one role name is a substring of another. |
+| 2026-12-18 | All CLI commands, docs and demos are PowerShell | Maintainer's standing instruction: this is a Microsoft stack developed in the Microsoft terminal. Recorded as a CLAUDE.md rule in `92a7010`, with the Windows PowerShell 5.1 traps that break naive translation from bash. |
 | 2026-12-15 | Logging goes through `[LoggerMessage]` source generators | CA1848 is left enabled rather than suppressed; the spec's p95 latency targets make the allocation and eager formatting of the `ILogger` extension methods worth avoiding. Disabled in tests only. |
 
 ## Resolved: GUIDv7 does not cluster sequentially on SQL Server
@@ -157,12 +239,28 @@ The IDs themselves are still the right choice (externally safe, client-generated
 outbox and saga patterns need). Only the *clustering* rationale is wrong. Options are in the
 question put to the maintainer; resolution to be recorded as an ADR.
 
-## Proposed: organization provisioning is a control-plane operation
+## Resolved: organization provisioning is a control-plane operation
 
-**Status: proposed 2026-12-16. See
-[ADR 0002](design/adr/0002-organization-provisioning.md).** Blocks M2's first tenant-scoped
-use case. Committed on branch `docs/adr-0002-organization-provisioning` (`976852c`, pushed,
-no PR opened), branched from `main` so it stays out of PR #1.
+**Status: resolved 2026-12-19. See
+[ADR 0002](design/adr/0002-organization-provisioning.md), accepted and implemented in `f47fc87`.**
+
+Resolution, as built:
+
+- Provisioning runs through `--seed` on the API, which provisions and exits without binding a
+  port. A deploy-pipeline step becomes one caller of that switch rather than a second mechanism.
+- The organization's identity comes from configuration (`Seed:OrganizationId`), not a compiled-in
+  constant, which would have pinned every environment to the dev realm's `org_id`.
+- `IPlatformScope` was **not** needed. `PlatformTenantContext` narrows the query filter to the
+  organization being provisioned instead of bypassing it, so the filter matches the row being
+  written — strictly safer than an escape hatch. The hatch is deferred to M4, where the outbox
+  dispatcher provides a real cross-tenant caller to design it against.
+
+Verified at the time: the first `--seed` run provisioned the organization and its audit row, and
+a second run was a no-op.
+
+The original finding, for the record. Committed on branch
+`docs/adr-0002-organization-provisioning` (`976852c`), branched from `main` so it stayed out of
+PR #1.
 
 Organization creation cannot take the path every other use case takes: there is no `org_id`
 claim to scope by, the global query filter on `Organization` hides the table from itself, and
@@ -196,14 +294,19 @@ the worker is still a placeholder.
 
 ## Open questions
 
-From spec §14, still unresolved. Neither blocks M1.
+From spec §14, still unresolved.
 
 - **Hosting target** for staging and production (home server, Azure, other). Needed by M6.
-- **Tax handling scope**: flat configured rates vs. a tax-service integration. Needed by M3
-  (pricing stage 7).
+- **Tax handling scope**: flat configured rates vs. a tax-service integration. **Needed by M3**,
+  which is next: pricing stage 7 cannot be built without knowing which it is.
 
-Raised 2026-12-16, blocks M2:
+Raised during M2, for the maintainer:
 
-- **Seeder mechanism** — ADR 0002 decision 2 proposes an opt-in `--seed` switch on the API.
-  A discrete deploy-pipeline step is the alternative. Maintainer's call; the ADR stays
-  *Proposed* until it is made.
+- **An unauthenticated request returns a bodyless 401.** `GET` with no token answers
+  `HTTP/1.1 401` with `Content-Length: 0` — the stock `JwtBearer` challenge, with no problem
+  details body. CLAUDE.md's API conventions require RFC 9457 with `code` and `traceId` on
+  errors, so the two disagree. Flagged rather than changed, because deciding whether a
+  challenge counts as an error response is the maintainer's call. Every *authorized-but-*
+  *forbidden* and every business error does carry the problem-details body.
+- **The clustering rationale in CLAUDE.md and spec §3** is still misleading for SQL Server, as
+  recorded under ADR 0001 below. Unchanged unilaterally: CLAUDE.md is the maintainer's document.
