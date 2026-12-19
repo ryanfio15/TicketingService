@@ -216,8 +216,28 @@ Deferred deliberately, each with the milestone that picks it up:
 - **Promo-code use limits.** Spec section 7 wants total-use and per-customer caps incremented with
   the same atomic conditional update as inventory. The rule's promo code gates whether it applies,
   but nothing counts uses yet, so a 100-use code is currently unlimited. **This is a known gap, not
-  a nicety:** it needs the order pipeline in M4 to have something to count against, and the
-  counting must be a conditional update rather than a read-then-write.
+  a nicety.** It needs the order pipeline in M4 to have something to count against.
+
+  Design settled, to be built with the checkout saga:
+
+  - `PriceRule` gains `TotalUseLimit`, `PerCustomerLimit` and a `TotalUses` counter; a
+    `PromoCodeRedemption` row per use carries the per-customer count and the audit trail, with
+    `UNIQUE (PriceRuleId, OrderId)` making a retried checkout idempotent.
+  - The counter is consumed by a conditional `UPDATE ... WHERE TotalUses < TotalUseLimit`, the same
+    shape as the hold statement. A read-then-write fails under exactly the traffic a promo code
+    attracts.
+  - Consumed **at checkout, in the order's transaction** — not at quote time, where a browsing
+    buyer would burn the code, nor at hold time, where abandoned carts would. That is also the
+    moment prices freeze onto `OrderLine` (invariant 4).
+  - A code exhausted between quote and checkout needs no new error: re-pricing without it moves the
+    total, which is what `409 PRICE_CHANGED` already exists to report. At quote time the count is
+    read as advisory and an exhausted rule is skipped, so the buyer is not shown a discount they
+    cannot have — the same advisory/authoritative split as availability versus the hold statement.
+  - **Void returns the use; refund does not** (maintainer's decision, 2026-12-19). A void means the
+    sale never really happened; a refund means the code was used and the buyer changed their mind.
+    Neither columns nor limits are added before the enforcement: a `TotalUseLimit` an operator can
+    set but nothing honours is worse than its absence, because they would believe they had capped
+    the campaign.
 - **Per-customer hold limits.** Checked before the hold statement per spec section 6, but they need
   a customer identity, which arrives with carts in M4.
 - **`POST /carts/{id}/items`**, which is where hold placement becomes a public endpoint. M3 keeps
@@ -278,6 +298,7 @@ Recorded here when small; as an ADR in `docs/design/adr/` when they shape the ar
 | 2026-12-18 | Fast loop is `dotnet test tests/Ticketing.UnitTests`, not `--filter Category=Unit` | The filter runs against every test project; `Ticketing.IntegrationTests` matches nothing and exits 8 ("zero tests ran"), failing the run with 0 failed tests. Project-scoping keeps MTP's no-tests-ran guard intact. |
 | 2026-12-19 | Integration tests were writing to the developer's database | `AddInfrastructure` read the connection string at registration time, so `WebApplicationFactory`'s override was ignored and 14 venues plus 17 audit rows leaked into the dev database. Same root cause already recorded above for JWT and health-check options. Fixed by resolving it from DI; every suite run since leaves the dev tables at zero. |
 | 2026-12-19 | Ticket type base price is nullable | Spec §12.6 refuses to publish a product with an unpriced ticket type, which only means something if an unpriced one is representable. Storing zero for "not priced yet" would make free admission and unfinished configuration indistinguishable. |
+| 2026-12-19 | A void returns a promo-code use; a refund does not | Maintainer's decision. A void means the sale never really happened, so the campaign should not be charged for it; a refund means the code was used and the buyer changed their mind. Built with the checkout and after-sale paths in M4. |
 | 2026-12-19 | Inventory counters are unreachable from C# | `InventoryPool` has no instance methods and its counters are mapped `PropertySaveBehavior.Ignore`, so EF writes them on insert and never on update. Invariant 1 enforced structurally: a convenience `pool.Hold(2)` would read fine to a reviewer and oversell under contention. |
 | 2026-12-19 | Hold transitions move the hold row first, then the counters | Spec §6's ordering. The hold row is the lock: two concurrent releases both try to leave Active, one loses, and only the winner's `OUTPUT` reaches the pool. Adjusting the pool first would let both decrement and strand units. |
 | 2026-12-19 | Allotments carve units out of the shared pool | Treating an allotment as extra capacity would let every partner block quietly raise a building's occupancy. A conservation test asserts a slot's total across concurrent resizing. |
