@@ -1,0 +1,224 @@
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Ticketing.Application.Payments;
+using Ticketing.Domain.Common;
+using Ticketing.Domain.Orders;
+using Ticketing.Domain.Payments;
+
+namespace Ticketing.Infrastructure.Payments;
+
+/// <summary>
+/// An in-memory payment provider for tests and local development
+/// (docs/design/phase1.md section 9, CLAUDE.md testing rules).
+/// </summary>
+/// <remarks>
+/// <para>
+/// CLAUDE.md requires that automated tests use this rather than Stripe: a suite that depends on a
+/// third party's sandbox fails for reasons that have nothing to do with the code. Stripe's own
+/// adapter is exercised by hand in test mode.
+/// </para>
+/// <para>
+/// It is deliberately more than a stub. It enforces idempotency the way a real provider does —
+/// the same key returns the same intent — and it refuses to refund more than was taken, because
+/// those are the behaviours the saga depends on, and a fake that accepted anything would let the
+/// saga's bugs through.
+/// </para>
+/// <para>
+/// Tests drive outcomes by amount rather than by reaching into the fake: a total ending in
+/// <c>.99</c> declines, which is enough to exercise the decline path end to end without a test
+/// having to know this type exists.
+/// </para>
+/// </remarks>
+internal sealed class FakePaymentGateway : IPaymentGateway
+{
+    /// <summary>Minor-unit remainder that makes this fake decline a payment.</summary>
+    /// <remarks>
+    /// Chosen rather than a flag so a test can exercise a decline through the real HTTP surface:
+    /// price a basket to end in .99 and the provider says no, as one would.
+    /// </remarks>
+    public const int DeclineCents = 99;
+
+    private static readonly ConcurrentDictionary<string, Intent> Intents = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, string> KeyToRef = new(StringComparer.Ordinal);
+
+    /// <inheritdoc />
+    public string Provider => "fake";
+
+    /// <inheritdoc />
+    public Task<Result<PaymentIntentResult>> CreateIntentAsync(
+        Order order,
+        string idempotencyKey,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(order);
+
+        // Same key, same intent -- the behaviour the saga relies on when a client retries a
+        // checkout whose response was lost.
+        var providerRef = KeyToRef.GetOrAdd(idempotencyKey, _ => "pi_fake_" + Guid.CreateVersion7().ToString("N"));
+
+        var intent = Intents.GetOrAdd(providerRef, _ => new Intent(
+            order.Total,
+            order.Currency,
+            PaymentStatus.Pending,
+            0m));
+
+        return Task.FromResult(Result<PaymentIntentResult>.Success(new PaymentIntentResult(
+            providerRef,
+            "secret_" + providerRef,
+            intent.Status)));
+    }
+
+    /// <inheritdoc />
+    public Task<Result<PaymentStatus>> GetStatusAsync(
+        string providerRef,
+        CancellationToken cancellationToken) =>
+        Task.FromResult(Intents.TryGetValue(providerRef, out var intent)
+            ? Result<PaymentStatus>.Success(intent.Status)
+            : Result<PaymentStatus>.Failure(PaymentErrors.NotFound));
+
+    /// <inheritdoc />
+    public Task<Result<RefundResult>> RefundAsync(
+        string providerRef,
+        Money amount,
+        string idempotencyKey,
+        CancellationToken cancellationToken)
+    {
+        if (!Intents.TryGetValue(providerRef, out var intent))
+        {
+            return Task.FromResult(Result<RefundResult>.Failure(PaymentErrors.NotFound));
+        }
+
+        if (intent.Refunded + amount.Amount > intent.Amount)
+        {
+            // A real provider refuses this too. A fake that allowed it would hide a bug in the
+            // refund path until it reached production.
+            return Task.FromResult(
+                Result<RefundResult>.Failure(PaymentErrors.RefundExceedsPayment));
+        }
+
+        Intents[providerRef] = intent with { Refunded = intent.Refunded + amount.Amount };
+
+        return Task.FromResult(Result<RefundResult>.Success(new RefundResult(
+            "re_fake_" + Guid.CreateVersion7().ToString("N"),
+            amount)));
+    }
+
+    /// <inheritdoc />
+    public Result<WebhookEvent> VerifyAndParseWebhook(
+        string body,
+        IReadOnlyDictionary<string, string> headers)
+    {
+        ArgumentNullException.ThrowIfNull(headers);
+
+        if (!headers.TryGetValue(SignatureHeader, out var signature)
+            || !string.Equals(signature, Sign(body), StringComparison.Ordinal))
+        {
+            return Result<WebhookEvent>.Failure(PaymentErrors.WebhookSignatureInvalid);
+        }
+
+        try
+        {
+            var payload = JsonSerializer.Deserialize<FakeWebhookBody>(body, JsonOptions);
+
+            if (payload is null || string.IsNullOrWhiteSpace(payload.ProviderRef))
+            {
+                return Result<WebhookEvent>.Failure(PaymentErrors.WebhookSignatureInvalid);
+            }
+
+            return Result<WebhookEvent>.Success(new WebhookEvent(
+                payload.EventId,
+                payload.EventType,
+                payload.ProviderRef,
+                payload.Status,
+                payload.FailureReason));
+        }
+        catch (JsonException)
+        {
+            return Result<WebhookEvent>.Failure(PaymentErrors.WebhookSignatureInvalid);
+        }
+    }
+
+    /// <summary>Header the fake carries its signature in.</summary>
+    public const string SignatureHeader = "X-Fake-Signature";
+
+    /// <summary>Shared secret the fake signs with. Test-only by construction.</summary>
+    public const string Secret = "fake-payment-gateway-secret";
+
+    /// <summary>Signs a body the way this fake expects it.</summary>
+    /// <param name="body">The raw body.</param>
+    /// <returns>The hex signature.</returns>
+    /// <remarks>
+    /// Exposed so tests can post a correctly signed webhook. Still a real HMAC over the exact
+    /// bytes, so a test that mangles the body fails the signature check exactly as Stripe would
+    /// make it fail.
+    /// </remarks>
+    public static string Sign(string body) =>
+        Convert.ToHexString(HMACSHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(Secret),
+            System.Text.Encoding.UTF8.GetBytes(body ?? string.Empty)));
+
+    /// <summary>Marks a fake intent paid, as the provider's own UI would.</summary>
+    /// <param name="providerRef">The intent to settle.</param>
+    /// <returns>True when the intent existed.</returns>
+    /// <remarks>
+    /// Declines when the amount's minor units end in <see cref="DeclineCents"/>, so a test can
+    /// drive a decline purely by what the basket costs.
+    /// </remarks>
+    public static bool Settle(string providerRef)
+    {
+        if (!Intents.TryGetValue(providerRef, out var intent))
+        {
+            return false;
+        }
+
+        var cents = (int)Math.Round(intent.Amount * 100m, MidpointRounding.AwayFromZero) % 100;
+
+        Intents[providerRef] = intent with
+        {
+            Status = cents == DeclineCents ? PaymentStatus.Failed : PaymentStatus.Succeeded,
+        };
+
+        return true;
+    }
+
+    /// <summary>Builds the webhook body a settled intent would produce.</summary>
+    /// <param name="providerRef">The intent.</param>
+    /// <param name="eventId">The event id, so a test can replay the same delivery.</param>
+    /// <returns>The JSON body.</returns>
+    public static string WebhookBodyFor(string providerRef, string eventId)
+    {
+        var status = Intents.TryGetValue(providerRef, out var intent)
+            ? intent.Status
+            : PaymentStatus.Succeeded;
+
+        var type = status == PaymentStatus.Succeeded ? "payment.succeeded" : "payment.failed";
+
+        return JsonSerializer.Serialize(
+            new FakeWebhookBody(
+                eventId,
+                type,
+                providerRef,
+                status,
+                status == PaymentStatus.Failed ? "card_declined" : null),
+            JsonOptions);
+    }
+
+    /// <summary>Forgets every intent. Called between tests that assert on provider state.</summary>
+    public static void Reset()
+    {
+        Intents.Clear();
+        KeyToRef.Clear();
+    }
+
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    private sealed record Intent(decimal Amount, string Currency, PaymentStatus Status, decimal Refunded);
+
+    private sealed record FakeWebhookBody(
+        string EventId,
+        string EventType,
+        string ProviderRef,
+        PaymentStatus Status,
+        string? FailureReason);
+}

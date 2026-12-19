@@ -4,6 +4,7 @@ using Serilog;
 using Ticketing.Api.Authentication;
 using Ticketing.Api.Configuration;
 using Ticketing.Api.Errors;
+using Ticketing.Api.Idempotency;
 using Ticketing.Api.Middleware;
 using Ticketing.Application.Abstractions;
 using Ticketing.Infrastructure;
@@ -30,7 +31,11 @@ try
         // process; without this the second host dies with "the logger is already frozen".
         preserveStaticLogger: true);
 
-    builder.Services.AddControllers();
+    // The idempotency filter runs on every request but only acts on endpoints marked
+    // [Idempotent], so a new money-taking endpoint opts in with an attribute rather than by
+    // remembering to register a filter.
+    builder.Services.AddScoped<IdempotencyFilter>();
+    builder.Services.AddControllers(options => options.Filters.AddService<IdempotencyFilter>());
 
     builder.Services.AddHttpContextAccessor();
     builder.Services.AddScoped<ITenantContext, HttpContextTenantContext>();

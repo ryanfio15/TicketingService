@@ -6,7 +6,9 @@ using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Idempotency;
 using Ticketing.Domain.Inventory;
 using Ticketing.Domain.Messaging;
+using Ticketing.Domain.Orders;
 using Ticketing.Domain.Organizations;
+using Ticketing.Domain.Payments;
 using Ticketing.Domain.Pricing;
 using Ticketing.Domain.Venues;
 
@@ -57,6 +59,18 @@ public sealed class TicketingDbContext : DbContext
     /// <summary>Administrator-configured pricing rules, per product.</summary>
     public DbSet<PriceRule> PriceRules => Set<PriceRule>();
 
+    /// <summary>Shopping baskets, each owning the holds protecting its items.</summary>
+    public DbSet<Cart> Carts => Set<Cart>();
+
+    /// <summary>Orders, with prices frozen at checkout.</summary>
+    public DbSet<Order> Orders => Set<Order>();
+
+    /// <summary>Payments at external providers. Never card data.</summary>
+    public DbSet<Payment> Payments => Set<Payment>();
+
+    /// <summary>Received provider events, deduplicated by the provider's event id.</summary>
+    public DbSet<InboxMessage> InboxMessages => Set<InboxMessage>();
+
     /// <summary>What each person may do inside the organization.</summary>
     public DbSet<AppUser> AppUsers => Set<AppUser>();
 
@@ -102,6 +116,14 @@ public sealed class TicketingDbContext : DbContext
         modelBuilder.Entity<InventoryPool>().HasQueryFilter(p => p.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<Hold>().HasQueryFilter(h => h.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<PriceRule>().HasQueryFilter(r => r.OrganizationId == CurrentOrganizationId);
+        modelBuilder.Entity<Cart>().HasQueryFilter(c => c.OrganizationId == CurrentOrganizationId);
+        modelBuilder.Entity<Order>().HasQueryFilter(o => o.OrganizationId == CurrentOrganizationId);
+        modelBuilder.Entity<Payment>().HasQueryFilter(p => p.OrganizationId == CurrentOrganizationId);
+
+        // InboxMessage has no tenant filter, and deliberately so: a provider webhook arrives
+        // authenticated by signature rather than by a tenant token, so which organization it
+        // concerns is not known until its payment is looked up. Filtering it would mean deciding
+        // the tenant before the data says what it is.
         modelBuilder.Entity<AppUser>().HasQueryFilter(u => u.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<AuditEntry>().HasQueryFilter(a => a.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<OutboxMessage>().HasQueryFilter(m => m.OrganizationId == CurrentOrganizationId);

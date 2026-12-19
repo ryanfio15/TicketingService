@@ -76,12 +76,16 @@ the fallback rate. If review finds the true rate differs, the difference is sett
 adjustment — a supplementary charge or a partial refund against the frozen breakdown — never by
 editing the order's stored tax, which invariant 4 forbids.
 
-**Open, and consequential:** whether a flagged order still issues its tickets. Withholding them
-means a tax-service outage during a busy on-sale parks every order in review and no buyer gets a
-ticket, which converts a vendor's outage into a customer-facing one — the failure mode this
-codebase deliberately avoided for the Redis availability cache. The recommendation is to issue
-tickets and flag the order for *finance* review only, since a tax discrepancy is a compliance
-matter rather than a fulfilment one. Confirm before M5 builds issuance.
+**A flagged order still issues its tickets** (decided 2026-12-19). The review is a *finance*
+review, not a fulfilment hold. Withholding tickets would mean a tax-service outage during a busy
+on-sale parks every order and no buyer gets in, converting a vendor's outage into a
+customer-facing one — the failure mode this codebase deliberately avoided for the Redis
+availability cache. A tax discrepancy is a compliance matter measured in a few percent; the buyer
+has paid and should not be punished for a vendor's bad day.
+
+So "parked for review" means exactly one thing: the order carries a flag that a reconciliation
+report selects on. It is not a fulfilment state, it does not gate issuance, and it does not gate
+redemption.
 
 ### 5. The provider is not chosen yet, and no package is added until it is
 
@@ -106,6 +110,4 @@ vendor's bad day, and an outage during a busy on-sale will park a large number o
 **Open, for the maintainer:**
 
 1. Which provider (decision 5). No package is added until this is answered.
-2. Whether a flagged order still issues its tickets (decision 4). Needed before M5 builds
-   issuance, not before M4 builds checkout.
-3. Spec section 7's "Phase 1 uses configured rates" should be amended to match this decision.
+2. Spec section 7's "Phase 1 uses configured rates" should be amended to match this decision.

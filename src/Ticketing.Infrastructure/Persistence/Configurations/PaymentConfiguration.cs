@@ -1,0 +1,64 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using Ticketing.Domain.Messaging;
+using Ticketing.Domain.Payments;
+
+namespace Ticketing.Infrastructure.Persistence.Configurations;
+
+internal sealed class PaymentConfiguration : IEntityTypeConfiguration<Payment>
+{
+    public void Configure(EntityTypeBuilder<Payment> builder)
+    {
+        builder.ToTable("Payments");
+        TableShapes.SequenceClustered(builder);
+        TableShapes.RowVersion(builder);
+
+        builder.Property(p => p.OrganizationId).IsRequired();
+        builder.Property(p => p.OrderId).IsRequired();
+        builder.Property(p => p.Provider).IsRequired().HasMaxLength(50);
+        builder.Property(p => p.ProviderRef).IsRequired().HasMaxLength(200);
+        builder.Property(p => p.Amount).IsRequired();
+        builder.Property(p => p.RefundedAmount).IsRequired();
+        builder.Property(p => p.Currency).IsRequired().HasMaxLength(3).IsFixedLength();
+        builder.Property(p => p.CreatedAt).IsRequired();
+        builder.Property(p => p.SettledAt);
+        builder.Property(p => p.FailureReason).HasMaxLength(500);
+
+        builder.Property(p => p.Status)
+            .IsRequired()
+            .HasConversion<string>()
+            .HasMaxLength(32);
+
+        // The webhook arrives knowing only the provider reference, so this is the lookup that
+        // turns an event into an order. Unique per provider: two payments sharing a reference
+        // would make that lookup ambiguous at exactly the wrong moment.
+        builder.HasIndex(p => new { p.Provider, p.ProviderRef }).IsUnique();
+
+        // Reading an order's payment, and the reconciler's sweep.
+        builder.HasIndex(p => new { p.OrganizationId, p.OrderId });
+    }
+}
+
+internal sealed class InboxMessageConfiguration : IEntityTypeConfiguration<InboxMessage>
+{
+    public void Configure(EntityTypeBuilder<InboxMessage> builder)
+    {
+        builder.ToTable("InboxMessages");
+        TableShapes.SequenceClustered(builder);
+
+        builder.Property(m => m.Provider).IsRequired().HasMaxLength(50);
+        builder.Property(m => m.EventId).IsRequired().HasMaxLength(200);
+        builder.Property(m => m.EventType).IsRequired().HasMaxLength(100);
+        builder.Property(m => m.Payload).IsRequired().HasColumnType("nvarchar(max)");
+        builder.Property(m => m.ReceivedAt).IsRequired();
+        builder.Property(m => m.ProcessedAt);
+        builder.Property(m => m.LastError).HasMaxLength(1000);
+
+        // The deduplication guarantee. Spec section 9: "duplicates are ignored by event ID".
+        // Enforced by the database rather than by a read-then-write, because a provider retrying a
+        // webhook may well deliver both copies concurrently.
+        builder.HasIndex(m => new { m.Provider, m.EventId })
+            .IsUnique()
+            .HasDatabaseName("UX_InboxMessages_Provider_EventId");
+    }
+}

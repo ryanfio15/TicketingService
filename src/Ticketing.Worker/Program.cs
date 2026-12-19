@@ -1,6 +1,7 @@
 using Ticketing.Application.Abstractions;
 using Ticketing.Infrastructure;
 using Ticketing.Worker;
+using Ticketing.Worker.Idempotency;
 using Ticketing.Worker.Inventory;
 
 // Background jobs. The hold expiry sweep lands in M3; outbox dispatch, webhook delivery and the
@@ -35,8 +36,15 @@ builder.Services
     .ValidateDataAnnotations()
     .ValidateOnStart();
 
+builder.Services
+    .AddOptions<IdempotencyPurgeOptions>()
+    .Bind(builder.Configuration.GetSection(IdempotencyPurgeOptions.SectionName))
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+
 builder.Services.AddHostedService<HoldExpirySweep>();
 builder.Services.AddHostedService<AllotmentReleaseJob>();
+builder.Services.AddHostedService<IdempotencyPurgeJob>();
 
 var host = builder.Build();
 

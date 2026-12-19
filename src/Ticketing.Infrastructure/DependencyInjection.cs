@@ -11,12 +11,14 @@ using Ticketing.Application.Catalog.Products;
 using Ticketing.Application.Catalog.Slots;
 using Ticketing.Application.Catalog.TicketTypes;
 using Ticketing.Application.Catalog.Venues;
+using Ticketing.Application.Idempotency;
 using Ticketing.Application.Inventory;
 using Ticketing.Application.Pricing;
 using Ticketing.Domain.Pricing;
 using Ticketing.Infrastructure.Admin;
 using Ticketing.Infrastructure.Auditing;
 using Ticketing.Infrastructure.Catalog;
+using Ticketing.Infrastructure.Idempotency;
 using Ticketing.Infrastructure.Inventory;
 using Ticketing.Infrastructure.Persistence;
 using Ticketing.Infrastructure.Persistence.Seeding;
@@ -79,6 +81,7 @@ public static class DependencyInjection
         services.AddScoped<ISlotRepository, SlotRepository>();
         services.AddScoped<IAppUserRepository, AppUserRepository>();
         services.AddScoped<IUserStatusReader, EfUserStatusReader>();
+        services.AddScoped<IIdempotencyStore, EfIdempotencyStore>();
 
         // Hot paths: hand-written SQL on their own connections, bypassing the DbContext
         // (CLAUDE.md invariant 1, spec section 6).
