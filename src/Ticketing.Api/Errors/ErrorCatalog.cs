@@ -1,6 +1,7 @@
 using System.Net;
 using Ticketing.Application.Auditing;
 using Ticketing.Application.Common;
+using Ticketing.Domain.Admin;
 using Ticketing.Domain.Auditing;
 using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Common;
@@ -102,7 +103,19 @@ public static class ErrorCatalog
         [SlotErrors.CancelledIsReadOnly.Code] = HttpStatusCode.Conflict,
         [SlotErrors.AlreadyExists.Code] = HttpStatusCode.Conflict,
 
+        // Users and roles (spec 12.6, ADR 0004). Losing the last administrator is a state
+        // conflict: the request is well formed, but the organization cannot be left that way.
+        [AppUserErrors.OrganizationRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [AppUserErrors.SubjectRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [AppUserErrors.DisplayNameRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [AppUserErrors.EmailInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [AppUserErrors.RolesRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [AppUserErrors.RoleUnknown.Code] = HttpStatusCode.UnprocessableEntity,
+        [AppUserErrors.SubjectTaken.Code] = HttpStatusCode.Conflict,
+        [AppUserErrors.LastAdministrator.Code] = HttpStatusCode.Conflict,
+
         // Absent, or belonging to another tenant. 404 either way so ids cannot be probed.
+        [AppUserErrors.NotFound.Code] = HttpStatusCode.NotFound,
         [SlotErrors.NotFound.Code] = HttpStatusCode.NotFound,
         [TicketTypeErrors.NotFound.Code] = HttpStatusCode.NotFound,
         [VenueErrors.NotFound.Code] = HttpStatusCode.NotFound,

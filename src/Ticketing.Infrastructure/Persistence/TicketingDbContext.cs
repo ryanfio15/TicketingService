@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Ticketing.Application.Abstractions;
+using Ticketing.Domain.Admin;
 using Ticketing.Domain.Auditing;
 using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Idempotency;
@@ -40,6 +41,9 @@ public sealed class TicketingDbContext : DbContext
     /// <summary>Dated occurrences of products.</summary>
     public DbSet<Slot> Slots => Set<Slot>();
 
+    /// <summary>What each person may do inside the organization.</summary>
+    public DbSet<AppUser> AppUsers => Set<AppUser>();
+
     /// <summary>Append-only audit log.</summary>
     public DbSet<AuditEntry> AuditEntries => Set<AuditEntry>();
 
@@ -79,6 +83,7 @@ public sealed class TicketingDbContext : DbContext
         modelBuilder.Entity<Product>().HasQueryFilter(p => p.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<TicketType>().HasQueryFilter(t => t.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<Slot>().HasQueryFilter(s => s.OrganizationId == CurrentOrganizationId);
+        modelBuilder.Entity<AppUser>().HasQueryFilter(u => u.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<AuditEntry>().HasQueryFilter(a => a.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<OutboxMessage>().HasQueryFilter(m => m.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<IdempotencyRecord>().HasQueryFilter(r => r.OrganizationId == CurrentOrganizationId);
