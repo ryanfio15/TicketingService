@@ -16,9 +16,16 @@ public enum AppUserStatus
 /// The API's record of what one person may do inside one organization.
 /// </summary>
 /// <remarks>
-/// Identity itself lives in the OIDC provider; this record only carries authorization. The
-/// <see cref="Subject"/> is the provider's <c>sub</c> claim, which is how a token is matched back
-/// to a person. No credential ever reaches this aggregate (ADR 0004).
+/// Identity and role grants both live in the OIDC provider. This record is the organization's own
+/// account of a person: that they were provisioned here, the roles they were approved for, and
+/// whether their access has been withdrawn. The <see cref="Subject"/> is the provider's <c>sub</c>
+/// claim, which is how a token is matched back to a person. No credential ever reaches this
+/// aggregate.
+///
+/// <see cref="Status"/> is the half of this record that authorization enforces directly: a
+/// disabled user is refused on their next request. <see cref="Roles"/> records what was approved
+/// and drives the last-administrator rule, but the token's claims are what policies read
+/// (ADR 0004, decision 1 and limitation 7).
 /// </remarks>
 public sealed class AppUser : AggregateRoot
 {
@@ -254,6 +261,16 @@ public static class AppUserErrors
     public static readonly Error NotFound = new(
         "APP_USER_NOT_FOUND",
         "No user with that id exists.");
+
+    /// <summary>The caller's own access has been withdrawn.</summary>
+    /// <remarks>
+    /// Raised during authorization, not by this aggregate. A disabled person's token stays
+    /// cryptographically valid until it expires, so the organization's record of the withdrawal
+    /// is what refuses the request.
+    /// </remarks>
+    public static readonly Error Disabled = new(
+        "APP_USER_DISABLED",
+        "This user's access to the organization has been withdrawn.");
 
     /// <summary>The change would leave the organization with no administrator.</summary>
     public static readonly Error LastAdministrator = new(

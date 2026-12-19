@@ -65,8 +65,9 @@ try
     }
 
     // Middleware order follows docs/design/phase1.md section 2:
-    //   correlation id -> exception handler -> HTTPS/HSTS -> authentication -> rate limiter
-    //   -> authorization -> API version resolution -> model validation -> controller.
+    //   correlation id -> exception handler -> HTTPS/HSTS -> authentication -> user status
+    //   -> rate limiter -> authorization -> API version resolution -> model validation
+    //   -> controller.
     //
     // Correlation comes first so that everything after it, including the exception handler,
     // logs and returns the same id.
@@ -86,6 +87,11 @@ try
     app.UseHttpsRedirection();
 
     app.UseAuthentication();
+
+    // Immediately after authentication, so a withdrawn user is refused before anything else
+    // reads their claims, and before the rate limiter spends a permit on a request that cannot
+    // succeed. It has to come after authentication because it keys off the token's subject.
+    app.UseMiddleware<UserStatusMiddleware>();
 
     // The rate limiter lands here in M6, between authentication and authorization, so limits
     // can be partitioned by client_id.

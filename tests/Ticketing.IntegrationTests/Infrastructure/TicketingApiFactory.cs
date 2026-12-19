@@ -37,6 +37,15 @@ public sealed class TicketingApiFactory : WebApplicationFactory<Program>
     /// <param name="audience">Override the audience, to test rejection.</param>
     /// <param name="issuer">Override the issuer, to test rejection.</param>
     /// <param name="expires">Override expiry, to test rejection.</param>
+    /// <param name="subject">
+    /// The <c>sub</c> claim. Defaults to a fresh value, so a case that does not care cannot
+    /// collide with another test's user record. Pass one explicitly to match an
+    /// <c>AppUser</c> the test created, which is how the disabled-user checks are driven.
+    /// </param>
+    /// <param name="clientId">
+    /// Issues a machine token instead: <c>azp</c> is set and <c>sub</c> is omitted entirely,
+    /// which is the shape a client-credentials grant produces.
+    /// </param>
     /// <returns>A signed JWT.</returns>
     public static string CreateToken(
         Guid? organizationId = null,
@@ -45,13 +54,23 @@ public sealed class TicketingApiFactory : WebApplicationFactory<Program>
         Guid? channelId = null,
         string? audience = null,
         string? issuer = null,
-        DateTime? expires = null)
+        DateTime? expires = null,
+        string? subject = null,
+        string? clientId = null)
     {
         var claims = new List<Claim>
         {
-            new("sub", Guid.CreateVersion7().ToString()),
-            new("preferred_username", "test-user"),
+            new("preferred_username", clientId ?? "test-user"),
         };
+
+        if (clientId is null)
+        {
+            claims.Add(new Claim("sub", subject ?? Guid.CreateVersion7().ToString()));
+        }
+        else
+        {
+            claims.Add(new Claim("azp", clientId));
+        }
 
         if (organizationId is not null)
         {

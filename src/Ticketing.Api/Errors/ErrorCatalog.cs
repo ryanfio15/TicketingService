@@ -114,6 +114,10 @@ public static class ErrorCatalog
         [AppUserErrors.SubjectTaken.Code] = HttpStatusCode.Conflict,
         [AppUserErrors.LastAdministrator.Code] = HttpStatusCode.Conflict,
 
+        // Authenticated, and the token is sound, but this organization has withdrawn their
+        // access. 403 rather than 401: re-authenticating would succeed and change nothing.
+        [AppUserErrors.Disabled.Code] = HttpStatusCode.Forbidden,
+
         // Absent, or belonging to another tenant. 404 either way so ids cannot be probed.
         [AppUserErrors.NotFound.Code] = HttpStatusCode.NotFound,
         [SlotErrors.NotFound.Code] = HttpStatusCode.NotFound,

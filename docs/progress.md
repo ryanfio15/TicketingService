@@ -9,7 +9,7 @@ Spec: `docs/design/phase1.md`.
 
 *Exit criterion:* a product created, configured and published via the API.
 
-388 tests green (201 unit, 187 integration), `dotnet build -warnaserror` clean,
+396 tests green (201 unit, 195 integration), `dotnet build -warnaserror` clean,
 `dotnet format` clean.
 
 ### Done
@@ -48,12 +48,23 @@ Spec: `docs/design/phase1.md`.
       row's id and a timestamp range. OrgAdmin only: the trail names who performed each action,
       which is more sensitive than the records it describes. Commit `6773119`.
 
-- [x] **Users and roles.** `AppUser` carries what a person may do; identity stays in the OIDC
-      provider. The organization's last active OrgAdmin can neither lose the role nor be
-      disabled. Role changes replace the whole set rather than applying a delta. The canonical
-      role list moved to the domain, with a test that fails the build if it and the API's policy
-      constants drift in either direction. [ADR 0004](design/adr/0004-user-records-and-identity-provider-boundary.md).
+- [x] **Users and roles.** `AppUser` is the organization's record of a provisioned person;
+      identity and role grants stay in the OIDC provider. The organization's last active OrgAdmin
+      can neither lose the role nor be disabled. Role changes replace the whole set rather than
+      applying a delta. The canonical role list moved to the domain, with a test that fails the
+      build if it and the API's policy constants drift in either direction.
+      [ADR 0004](design/adr/0004-user-records-and-identity-provider-boundary.md).
       Commit `d9ba338`.
+
+- [x] **Disabling a user is enforced.** `UserStatusMiddleware` checks the caller's recorded
+      status immediately after authentication, so a withdrawn user is refused on their very next
+      request with a 403 carrying `APP_USER_DISABLED`, rather than when their token happens to
+      expire. Amends ADR 0004, which had deferred this to M4 on the mistaken premise that it
+      needed Redis: the check is one seek on an index this milestone already created, and reading
+      SQL per request is stricter than the spec's 60-second window, not weaker. Machine tokens
+      and anonymous endpoints are exempt, and withdrawal is scoped per organization. Also
+      corrects ADR 0004's decision 1, which was headed "the API owns authorization" — the
+      provider asserts roles, and the record is a deny list, not an allow list.
 
 ### M1 Done
 
@@ -144,9 +155,17 @@ Deferred deliberately, each with the milestone that picks it up:
   from the product's default at M3, which keeps capacity in one place and invariant 1 intact.
 - **Bulk slot generation as a worker job** (spec §12.4). Synchronous and capped at 2,000 slots
   per request until the worker exists in M4.
-- **Keycloak admin integration** for inviting users and revoking sessions, reading `AppUser`
-  status during authorization, and the 60-second status cache — all M4
-  ([ADR 0004](design/adr/0004-user-records-and-identity-provider-boundary.md)).
+- **Keycloak admin integration** for inviting users and revoking sessions — M4
+  ([ADR 0004](design/adr/0004-user-records-and-identity-provider-boundary.md)). Reading `AppUser`
+  status during authorization was on this list and has been pulled forward into M2; the
+  60-second status cache stays deferred, now as a performance measure rather than a correctness
+  one.
+- **Role assignments can drift from the provider** (ADR 0004, limitation 7). Policies read the
+  token's role claims, so `PUT /users/{id}/roles` records what was approved but does not change
+  what the person can do until Keycloak's roles change too. No test can detect this — the
+  authoritative set lives in another system. The fix is write-through plus a reconciler in M4,
+  when the admin adapter exists. **This is a known gap, not a tidy-up:** an operator can change
+  roles today and see no effect.
 - **Venue assignments on `AppUser`**, which gate staff scanning scope, land with redemption
   enforcement in M5.
 - **`slot.changed` notifications** when a sold slot moves: needs the outbox, so M4.
@@ -190,6 +209,9 @@ Recorded here when small; as an ADR in `docs/design/adr/` when they shape the ar
 | 2026-12-18 | Fast loop is `dotnet test tests/Ticketing.UnitTests`, not `--filter Category=Unit` | The filter runs against every test project; `Ticketing.IntegrationTests` matches nothing and exits 8 ("zero tests ran"), failing the run with 0 failed tests. Project-scoping keeps MTP's no-tests-ran guard intact. |
 | 2026-12-19 | Integration tests were writing to the developer's database | `AddInfrastructure` read the connection string at registration time, so `WebApplicationFactory`'s override was ignored and 14 venues plus 17 audit rows leaked into the dev database. Same root cause already recorded above for JWT and health-check options. Fixed by resolving it from DI; every suite run since leaves the dev tables at zero. |
 | 2026-12-19 | Ticket type base price is nullable | Spec §12.6 refuses to publish a product with an unpriced ticket type, which only means something if an unpriced one is representable. Storing zero for "not priced yet" would make free admission and unfinished configuration indistinguishable. |
+| 2026-12-19 | Disabled-user enforcement pulled forward from M4 into M2 | ADR 0004 deferred it on the premise that it needed the 60-second cache and therefore Redis. Wrong premise: it is one seek on the unique `(OrganizationId, Subject)` index M2 already created, and per-request SQL is stricter than a 60-second window. Leaving it would have shipped a `disable` endpoint that answers 200 while changing nothing — the same defect the ADR refused for invites. |
+| 2026-12-19 | Recorded user status is a deny list, not an allow list | Keycloak asserts roles, so a token whose subject has no local record still authorizes on its claims. The alternative — no record means no access — would lock out every machine token and every person provisioned in the provider but not yet here. `UserAccessStatus` has three states so `NoRecord` can never collapse into `Active`. |
+| 2026-12-19 | Authenticated requests now touch SQL on every endpoint | A consequence of the status check, accepted deliberately. `AuthenticationTests` needed a database as a result. Better paid now than retrofitted into M3's tuned hot paths. |
 | 2026-12-19 | Money on the wire is a string amount, never a JSON number | JSON numbers are IEEE 754 doubles in most clients, and 25.10 does not survive that round trip exactly. `MoneyDto` parses invariant-culture only, so `1,50` is refused rather than read as 150. |
 | 2026-12-19 | Recurrence expands per local date, not by adding 24 hours | A run crossing a DST boundary must keep its local start time. Adding fixed 24-hour steps shifts a 09:00 opening to 08:00 or 10:00 for half the year. |
 | 2026-12-19 | Bulk slot create is all or nothing, with a unique index on (Org, Product, StartsAt) | Re-running a rule would otherwise double every slot in the range. An operator resubmitting gets a 409 rather than a silently duplicated run. |
@@ -302,11 +324,13 @@ From spec §14, still unresolved.
 
 Raised during M2, for the maintainer:
 
-- **An unauthenticated request returns a bodyless 401.** `GET` with no token answers
-  `HTTP/1.1 401` with `Content-Length: 0` — the stock `JwtBearer` challenge, with no problem
-  details body. CLAUDE.md's API conventions require RFC 9457 with `code` and `traceId` on
-  errors, so the two disagree. Flagged rather than changed, because deciding whether a
-  challenge counts as an error response is the maintainer's call. Every *authorized-but-*
-  *forbidden* and every business error does carry the problem-details body.
+- **The framework's own 401 and 403 are bodyless.** `GET` with no token answers `HTTP/1.1 401`
+  with `Content-Length: 0` — the stock `JwtBearer` challenge — and a valid token with the wrong
+  role answers a bodyless 403 from the authorization middleware. CLAUDE.md's API conventions
+  require RFC 9457 with `code` and `traceId` on errors, so the two disagree. Flagged rather than
+  changed, because deciding whether a challenge counts as an error response is the maintainer's
+  call. Every business error does carry the body, and so does the disabled-user 403, which
+  `UserStatusMiddleware` writes itself for exactly this reason. Closing the gap generally means
+  an `IAuthorizationMiddlewareResultHandler`, which is a small change whenever it is wanted.
 - **The clustering rationale in CLAUDE.md and spec §3** is still misleading for SQL Server, as
   recorded under ADR 0001 below. Unchanged unilaterally: CLAUDE.md is the maintainer's document.

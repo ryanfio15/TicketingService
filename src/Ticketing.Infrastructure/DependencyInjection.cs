@@ -71,6 +71,7 @@ public static class DependencyInjection
         services.AddScoped<ITicketTypeRepository, TicketTypeRepository>();
         services.AddScoped<ISlotRepository, SlotRepository>();
         services.AddScoped<IAppUserRepository, AppUserRepository>();
+        services.AddScoped<IUserStatusReader, EfUserStatusReader>();
 
         // Application services are plain classes called directly by controllers; there is no
         // mediator indirection (CLAUDE.md).

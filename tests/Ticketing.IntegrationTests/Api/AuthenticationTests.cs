@@ -5,12 +5,31 @@ using Ticketing.IntegrationTests.Infrastructure;
 
 namespace Ticketing.IntegrationTests.Api;
 
+/// <summary>
+/// Token validation on the real pipeline.
+/// </summary>
+/// <remarks>
+/// Needs the database even though none of these cases reads a domain table: every authorized
+/// endpoint now checks the caller's recorded access status, so an authenticated request touches
+/// SQL (<c>UserStatusMiddleware</c>, ADR 0004).
+/// </remarks>
+[Collection(DatabaseCollection.Name)]
 [Trait("Category", "Integration")]
-public sealed class AuthenticationTests : IClassFixture<TicketingApiFactory>
+public sealed class AuthenticationTests : IAsyncLifetime
 {
     private readonly TicketingApiFactory _factory;
 
-    public AuthenticationTests(TicketingApiFactory factory) => _factory = factory;
+    public AuthenticationTests(DatabaseFixture fixture)
+    {
+        ArgumentNullException.ThrowIfNull(fixture);
+
+        _factory = new TicketingApiFactory();
+        _factory.ConfigurationOverrides["ConnectionStrings:Ticketing"] = fixture.ConnectionString;
+    }
+
+    public ValueTask InitializeAsync() => ValueTask.CompletedTask;
+
+    public async ValueTask DisposeAsync() => await _factory.DisposeAsync();
 
     private HttpClient CreateClient(string? token)
     {

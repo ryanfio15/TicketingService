@@ -12,9 +12,15 @@ namespace Ticketing.Api.Controllers;
 /// </summary>
 /// <param name="users">User use cases.</param>
 /// <remarks>
-/// These endpoints manage **authorization**: what a person may do inside this organization.
-/// Identities themselves live in the OIDC provider, and no credential is stored here. See
-/// ADR 0004 for the boundary and for what is deferred to M4.
+/// These endpoints manage this organization's **record** of a person: that they were provisioned
+/// here, the roles they were approved for, and whether their access has been withdrawn.
+/// Identities and role grants themselves live in the OIDC provider, and no credential is stored
+/// here.
+///
+/// One consequence is worth knowing before using these endpoints: because authorization reads
+/// the token's role claims, changing roles here records what was approved but does not change
+/// what the person can do until the provider's roles change too. Disabling, by contrast, takes
+/// effect immediately. See ADR 0004 for the boundary, the reasoning and what is deferred to M4.
 /// </remarks>
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/users")]
@@ -204,9 +210,13 @@ public sealed class UsersController(AppUserService users) : TicketingControllerB
     /// <returns>The disabled user.</returns>
     /// <remarks>
     /// Sets the record to Disabled, which is the authoritative statement that this person may no
-    /// longer act. Two things are deferred to M4 and documented in ADR 0004: revoking their
-    /// sessions at the identity provider, and consulting this status during authorization, which
-    /// is what will stop an access token issued before the change.
+    /// longer act, and takes effect on their very next request: every authorized endpoint checks
+    /// this status, so an access token issued before the change stops working immediately rather
+    /// than when it expires.
+    ///
+    /// What remains deferred to M4 is revoking their sessions at the identity provider, so a
+    /// disabled person can still obtain a fresh token there — which this API will also refuse
+    /// (ADR 0004).
     ///
     /// The organization's last active administrator cannot be disabled.
     /// </remarks>
