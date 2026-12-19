@@ -19,6 +19,10 @@ public sealed record HoldPlacement(Guid HoldId, int Remaining);
 /// <param name="Capacity">Units that exist.</param>
 /// <param name="Held">Units inside an active hold.</param>
 /// <param name="Sold">Units sold.</param>
+/// <param name="AllowsSharedFallback">
+/// Whether this channel's sales may fall back to the shared pool once the allotment is spent.
+/// </param>
+/// <param name="ReleaseAt">When unsold allotment units return to the shared pool, if ever.</param>
 /// <remarks>
 /// A snapshot rather than the <see cref="InventoryPool"/> aggregate, so that nothing read on a
 /// hot path can be mutated and saved. Handing back a tracked entity whose counters look editable
@@ -30,10 +34,32 @@ public sealed record PoolSnapshot(
     Guid? ChannelId,
     int Capacity,
     int Held,
-    int Sold)
+    int Sold,
+    bool AllowsSharedFallback = false,
+    DateTimeOffset? ReleaseAt = null)
 {
     /// <summary>Units a buyer could still take, as at the moment of reading. Advisory.</summary>
     public int Available => Capacity - Held - Sold;
+}
+
+/// <summary>Outcome of setting a channel allotment.</summary>
+/// <param name="AllotmentApplied">
+/// Whether the allotment row accepted the new size. False means the channel has already committed
+/// more units than the requested size.
+/// </param>
+/// <param name="SharedApplied">
+/// Whether the shared pool accepted the matching change. False means it did not have that many
+/// uncommitted units to give.
+/// </param>
+/// <remarks>
+/// Both are true or nothing was written: the two sides move in one transaction, because an
+/// allotment that grew without the shared pool shrinking would invent capacity out of nothing.
+/// The two flags exist only so the caller can say <em>which</em> side refused.
+/// </remarks>
+public sealed record AllotmentChange(bool AllotmentApplied, bool SharedApplied)
+{
+    /// <summary>Whether the allotment was set.</summary>
+    public bool Applied => AllotmentApplied && SharedApplied;
 }
 
 /// <summary>A hold's identifying details, for cache eviction and diagnostics.</summary>
@@ -199,6 +225,46 @@ public interface IInventoryRepository
     /// guarded statement, where it cannot be raced.
     /// </remarks>
     Task<HoldSnapshot?> FindHoldAsync(Guid holdId, CancellationToken cancellationToken);
+
+    /// <summary>Reserves some of a slot's units for one channel.</summary>
+    /// <param name="poolId">Id to use if the allotment row has to be created.</param>
+    /// <param name="slotId">The slot.</param>
+    /// <param name="channelId">The channel the units are reserved for.</param>
+    /// <param name="units">How many units the channel should have in total.</param>
+    /// <param name="allowsSharedFallback">
+    /// Whether sales through this channel may draw from the shared pool once the allotment runs
+    /// out.
+    /// </param>
+    /// <param name="releaseAt">When unsold units return to the shared pool, or null to keep them.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The outcome, saying which side refused when it did not apply.</returns>
+    /// <remarks>
+    /// Allotted units are carved out of the shared pool rather than added to it, so reserving
+    /// units for a partner never changes the slot's total capacity. Both sides move in one
+    /// transaction.
+    /// </remarks>
+    Task<AllotmentChange> SetAllotmentAsync(
+        Guid poolId,
+        Guid slotId,
+        Guid channelId,
+        int units,
+        bool allowsSharedFallback,
+        DateTimeOffset? releaseAt,
+        CancellationToken cancellationToken);
+
+    /// <summary>Returns unsold allotment units to their shared pools.</summary>
+    /// <param name="asOf">Allotments whose release time has passed are released.</param>
+    /// <param name="batchSize">Most allotments to release in one pass.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>How many allotments this pass released.</returns>
+    /// <remarks>
+    /// Only the unsold remainder moves, so a release never takes units from a basket a buyer is
+    /// part-way through. Cross-tenant, like the expiry sweep.
+    /// </remarks>
+    Task<int> ReleaseDueAllotmentsAsync(
+        DateTimeOffset asOf,
+        int batchSize,
+        CancellationToken cancellationToken);
 
     /// <summary>Changes a pool's capacity, refusing to drop it below what is committed.</summary>
     /// <param name="poolId">The pool to resize.</param>

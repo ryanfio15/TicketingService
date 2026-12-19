@@ -262,6 +262,162 @@ internal sealed class InventoryRepository(
             WHERE  Id = @PoolId AND OrganizationId = @OrganizationId;
         """;
 
+    /// <summary>
+    /// Moves capacity between a slot's shared pool and one channel's allotment.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Allotted units are <em>carved out of</em> the shared pool, not added alongside it, so the
+    /// slot's total capacity is unchanged by reserving some of it for a partner. Treating an
+    /// allotment as additional capacity would be the easiest possible way to oversell a venue:
+    /// every partner allotment would quietly raise the building's occupancy.
+    /// </para>
+    /// <para>
+    /// The delta can go either way. A larger allotment takes uncommitted units from shared; a
+    /// smaller one gives them back. Both sides are conditional in the same transaction, so the
+    /// pair can never half-apply and leak or invent units:
+    /// </para>
+    /// <list type="bullet">
+    /// <item><description>Shared must keep <c>Held + Sold</c> within its new capacity.</description></item>
+    /// <item><description>The allotment must stay at or above what the channel already committed.</description></item>
+    /// </list>
+    /// <para>
+    /// If either side fails its condition, nothing is written and the result reports which.
+    /// </para>
+    /// </remarks>
+    private const string SetAllotmentSql = """
+        SET NOCOUNT ON;
+        SET XACT_ABORT ON;
+
+        DECLARE @SharedOk bit = 0;
+        DECLARE @AllotmentOk bit = 0;
+
+        BEGIN TRANSACTION;
+
+        -- The current size is read *inside* the transaction, under UPDLOCK and HOLDLOCK, and the
+        -- delta is computed from it here rather than by the client.
+        --
+        -- This is load-bearing. An earlier version read the size on the client and passed a
+        -- precomputed delta: two concurrent resizes of the same allotment then both read the same
+        -- starting size, both wrote their own absolute capacity, and both subtracted their own
+        -- delta from the shared pool -- debiting it twice for one change and losing units from the
+        -- slot's total. A conservation test caught it.
+        --
+        -- UPDLOCK serialises concurrent editors of the same allotment; HOLDLOCK takes a range lock
+        -- so that two callers creating the same allotment at once cannot both find it absent.
+        DECLARE @Current int;
+
+        SELECT @Current = Capacity
+        FROM   InventoryPools WITH (UPDLOCK, HOLDLOCK)
+        WHERE  OrganizationId = @OrganizationId
+          AND  SlotId = @SlotId
+          AND  ChannelId = @ChannelId;
+
+        DECLARE @Delta int = @Units - ISNULL(@Current, 0);
+
+        IF @Current IS NULL
+        BEGIN
+            INSERT INTO InventoryPools
+                (Id, OrganizationId, SlotId, ChannelId, Capacity, Held, Sold,
+                 AllowsSharedFallback, ReleaseAt)
+            VALUES
+                (@PoolId, @OrganizationId, @SlotId, @ChannelId, @Units, 0, 0,
+                 @AllowsSharedFallback, @ReleaseAt);
+
+            SET @AllotmentOk = 1;
+        END
+        ELSE
+        BEGIN
+            -- The new size must still cover whatever the channel has already taken.
+            UPDATE InventoryPools
+            SET    Capacity = @Units,
+                   AllowsSharedFallback = @AllowsSharedFallback,
+                   ReleaseAt = @ReleaseAt
+            WHERE  OrganizationId = @OrganizationId
+              AND  SlotId = @SlotId
+              AND  ChannelId = @ChannelId
+              AND  @Units >= Held + Sold;
+
+            IF @@ROWCOUNT = 1
+            BEGIN
+                SET @AllotmentOk = 1;
+            END
+        END
+
+        -- Then the shared pool, by the difference. Positive delta means the allotment grew.
+        IF @AllotmentOk = 1
+        BEGIN
+            UPDATE InventoryPools
+            SET    Capacity = Capacity - @Delta
+            WHERE  OrganizationId = @OrganizationId
+              AND  SlotId = @SlotId
+              AND  ChannelId IS NULL
+              AND  Capacity - @Delta >= Held + Sold;
+
+            IF @@ROWCOUNT = 1
+            BEGIN
+                SET @SharedOk = 1;
+            END
+        END
+
+        IF @AllotmentOk = 1 AND @SharedOk = 1
+            COMMIT TRANSACTION;
+        ELSE
+            ROLLBACK TRANSACTION;
+
+        SELECT @AllotmentOk AS AllotmentApplied, @SharedOk AS SharedApplied;
+        """;
+
+    /// <summary>
+    /// Returns unsold allotment units to the shared pool at their release time.
+    /// </summary>
+    /// <remarks>
+    /// Only the unsold remainder moves: whatever the channel has held or sold stays theirs, so a
+    /// release never pulls units out from under a basket someone is part-way through. Capacity on
+    /// the allotment drops to exactly what it has committed, which also stops it taking more.
+    ///
+    /// Cross-tenant, like the expiry sweep, and for the same reason: a release time is not
+    /// anybody's request.
+    /// </remarks>
+    private const string ReleaseAllotmentsSql = """
+        SET NOCOUNT ON;
+        SET XACT_ABORT ON;
+
+        DECLARE @Released TABLE (
+            SlotId uniqueidentifier NOT NULL,
+            OrganizationId uniqueidentifier NOT NULL,
+            Units int NOT NULL);
+
+        BEGIN TRANSACTION;
+
+        UPDATE TOP (@BatchSize) InventoryPools
+        SET    Capacity = Held + Sold,
+               ReleaseAt = NULL
+        OUTPUT inserted.SlotId, inserted.OrganizationId,
+               deleted.Capacity - deleted.Held - deleted.Sold
+               INTO @Released (SlotId, OrganizationId, Units)
+        WHERE  ChannelId IS NOT NULL
+          AND  ReleaseAt IS NOT NULL
+          AND  ReleaseAt <= @AsOf
+          AND  Capacity > Held + Sold;
+
+        IF EXISTS (SELECT 1 FROM @Released)
+        BEGIN
+            UPDATE p
+            SET    Capacity = p.Capacity + r.Units
+            FROM   InventoryPools p
+                   INNER JOIN (SELECT SlotId, OrganizationId, SUM(Units) AS Units
+                               FROM   @Released
+                               GROUP BY SlotId, OrganizationId) r
+                     ON r.SlotId = p.SlotId AND r.OrganizationId = p.OrganizationId
+            WHERE  p.ChannelId IS NULL;
+        END
+
+        COMMIT TRANSACTION;
+
+        SELECT COUNT(*) FROM @Released;
+        """;
+
     private const string FindHoldSql = """
         SELECT Id AS HoldId, SlotId, PoolId, Quantity, Status
         FROM   Holds
@@ -270,7 +426,8 @@ internal sealed class InventoryRepository(
         """;
 
     private const string FindPoolSql = """
-        SELECT Id AS PoolId, SlotId, ChannelId, Capacity, Held, Sold
+        SELECT Id AS PoolId, SlotId, ChannelId, Capacity, Held, Sold,
+               AllowsSharedFallback, ReleaseAt
         FROM   InventoryPools
         WHERE  OrganizationId = @OrganizationId
           AND  SlotId = @SlotId
@@ -389,6 +546,53 @@ internal sealed class InventoryRepository(
         return await connection.ExecuteScalarAsync<int>(
             new CommandDefinition(
                 ExpireHoldsSql,
+                new { AsOf = asOf, BatchSize = batchSize },
+                cancellationToken: cancellationToken)).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<AllotmentChange> SetAllotmentAsync(
+        Guid poolId,
+        Guid slotId,
+        Guid channelId,
+        int units,
+        bool allowsSharedFallback,
+        DateTimeOffset? releaseAt,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await connections.OpenAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        var result = await connection.QuerySingleAsync<AllotmentChange>(
+            new CommandDefinition(
+                SetAllotmentSql,
+                new
+                {
+                    PoolId = poolId,
+                    OrganizationId = tenantContext.OrganizationId,
+                    SlotId = slotId,
+                    ChannelId = channelId,
+                    Units = units,
+                    AllowsSharedFallback = allowsSharedFallback,
+                    ReleaseAt = releaseAt,
+                },
+                cancellationToken: cancellationToken)).ConfigureAwait(false);
+
+        return result;
+    }
+
+    /// <inheritdoc />
+    public async Task<int> ReleaseDueAllotmentsAsync(
+        DateTimeOffset asOf,
+        int batchSize,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await connections.OpenAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        return await connection.ExecuteScalarAsync<int>(
+            new CommandDefinition(
+                ReleaseAllotmentsSql,
                 new { AsOf = asOf, BatchSize = batchSize },
                 cancellationToken: cancellationToken)).ConfigureAwait(false);
     }

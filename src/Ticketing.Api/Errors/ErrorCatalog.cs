@@ -136,6 +136,9 @@ public static class ErrorCatalog
         // units are what stand in the way, and the same request may succeed later.
         [InventoryErrors.NotOnSale.Code] = HttpStatusCode.Conflict,
         [InventoryErrors.CapacityBelowCommitted.Code] = HttpStatusCode.Conflict,
+        [InventoryErrors.AllotmentExceedsShared.Code] = HttpStatusCode.Conflict,
+        [InventoryErrors.AllotmentBelowCommitted.Code] = HttpStatusCode.Conflict,
+        [InventoryErrors.AllotmentSettingsOnSharedPool.Code] = HttpStatusCode.UnprocessableEntity,
 
         // The caller asked for a quantity this ticket type does not allow. They must change it.
         [InventoryErrors.QuantityOutsideTicketTypeLimits.Code] = HttpStatusCode.UnprocessableEntity,

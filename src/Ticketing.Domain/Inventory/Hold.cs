@@ -247,6 +247,21 @@ public static class InventoryErrors
         "INVENTORY_CAPACITY_BELOW_COMMITTED",
         "Capacity cannot be lower than the units already held or sold for this slot.");
 
+    /// <summary>Fallback or a release time was configured on the shared pool.</summary>
+    public static readonly Error AllotmentSettingsOnSharedPool = new(
+        "INVENTORY_ALLOTMENT_SETTINGS_ON_SHARED_POOL",
+        "Shared fallback and release time apply only to a channel's allotment.");
+
+    /// <summary>The shared pool did not have enough uncommitted units to allot.</summary>
+    public static readonly Error AllotmentExceedsShared = new(
+        "INVENTORY_ALLOTMENT_EXCEEDS_SHARED",
+        "The shared pool does not have that many uncommitted units to reserve for a channel.");
+
+    /// <summary>Reducing an allotment below what the channel already committed.</summary>
+    public static readonly Error AllotmentBelowCommitted = new(
+        "INVENTORY_ALLOTMENT_BELOW_COMMITTED",
+        "An allotment cannot be reduced below the units that channel has already held or sold.");
+
     /// <summary>No pool exists for that slot and channel.</summary>
     public static readonly Error PoolNotFound = new(
         "INVENTORY_POOL_NOT_FOUND",

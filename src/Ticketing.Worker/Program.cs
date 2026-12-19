@@ -29,7 +29,14 @@ builder.Services.AddSingleton<ITenantContext, NoTenantContext>();
 builder.Services.AddSingleton<ICurrentActor, WorkerActor>();
 builder.Services.AddInfrastructure(builder.Configuration);
 
+builder.Services
+    .AddOptions<AllotmentReleaseOptions>()
+    .Bind(builder.Configuration.GetSection(AllotmentReleaseOptions.SectionName))
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+
 builder.Services.AddHostedService<HoldExpirySweep>();
+builder.Services.AddHostedService<AllotmentReleaseJob>();
 
 var host = builder.Build();
 

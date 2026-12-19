@@ -88,4 +88,50 @@ public sealed class InventoryController(InventoryService inventory) : TicketingC
 
         return result.IsFailure ? Problem(result.Error) : Ok(result.Value);
     }
+
+    /// <summary>Reserves some of a slot's units for one channel.</summary>
+    /// <param name="slotId">The slot.</param>
+    /// <param name="request">The channel, size, fallback rule and release time.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The allotment as it now stands.</returns>
+    /// <remarks>
+    /// Allotted units are carved out of the slot's shared pool, so reserving units for a partner
+    /// never changes the slot's total capacity. Setting `units` to 0 gives the units back.
+    ///
+    /// `allowsSharedFallback` decides what the allotment means commercially: false is a hard cap
+    /// on what the channel may sell, true is a guaranteed minimum it may exceed by drawing on the
+    /// shared pool.
+    ///
+    /// **The channel id is not yet validated.** Channels arrive in M6, so this may name a channel
+    /// that does not exist. Nothing issues tokens carrying a `channel_id` until then, so no caller
+    /// can reach such an allotment (spec section 6).
+    /// </remarks>
+    /// <response code="200">The allotment.</response>
+    /// <response code="401">No token was supplied, or it failed validation.</response>
+    /// <response code="403">The caller lacks the ProductManager role.</response>
+    /// <response code="404">No such slot in the caller's organization, or it has no pool.</response>
+    /// <response code="409">
+    /// The shared pool has too few uncommitted units, or the channel has already committed more
+    /// than the requested size.
+    /// </response>
+    /// <response code="422">The request was well formed but broke a business rule.</response>
+    [HttpPut("slots/{slotId:guid}/allotments")]
+    [Authorize(Policy = Policies.ProductManager)]
+    [ProducesResponseType(typeof(AllotmentResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<ActionResult<AllotmentResponse>> SetAllotment(
+        Guid slotId,
+        [FromBody] SetAllotmentRequest request,
+        CancellationToken cancellationToken)
+    {
+        var result = await inventory
+            .SetAllotmentAsync(slotId, request, cancellationToken)
+            .ConfigureAwait(false);
+
+        return result.IsFailure ? Problem(result.Error) : Ok(result.Value);
+    }
 }

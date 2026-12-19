@@ -31,12 +31,16 @@ public sealed class InventoryPool : Entity
         Guid organizationId,
         Guid slotId,
         Guid? channelId,
-        int capacity) : base(id)
+        int capacity,
+        bool allowsSharedFallback,
+        DateTimeOffset? releaseAt) : base(id)
     {
         OrganizationId = organizationId;
         SlotId = slotId;
         ChannelId = channelId;
         Capacity = capacity;
+        AllowsSharedFallback = allowsSharedFallback;
+        ReleaseAt = releaseAt;
         Held = 0;
         Sold = 0;
     }
@@ -70,6 +74,29 @@ public sealed class InventoryPool : Entity
     /// <summary>Units sold.</summary>
     public int Sold { get; private set; }
 
+    /// <summary>
+    /// Whether a sale through this channel may fall back to the slot's shared pool once this
+    /// allotment is exhausted (spec section 6).
+    /// </summary>
+    /// <remarks>
+    /// Always false on the shared pool, which has nothing to fall back to. The distinction is a
+    /// commercial one, not a technical one: an allotment without fallback is a hard cap on what a
+    /// partner may sell, and one with fallback is a guaranteed minimum they can exceed.
+    /// </remarks>
+    public bool AllowsSharedFallback { get; private set; }
+
+    /// <summary>
+    /// When unsold units return to the shared pool, or null to hold them until the slot runs.
+    /// </summary>
+    /// <remarks>
+    /// Typically some hours before the slot, so units a partner never sold can still be sold
+    /// directly. Only meaningful on a channel pool.
+    /// </remarks>
+    public DateTimeOffset? ReleaseAt { get; private set; }
+
+    /// <summary>Whether this is a channel's dedicated allotment rather than the shared pool.</summary>
+    public bool IsAllotment => ChannelId is not null;
+
     /// <summary>Units a buyer could still take.</summary>
     /// <remarks>
     /// Advisory whenever it is read outside the hold statement. By the time a caller acts on this
@@ -94,7 +121,9 @@ public sealed class InventoryPool : Entity
         Guid organizationId,
         Guid slotId,
         int capacity,
-        Guid? channelId = null)
+        Guid? channelId = null,
+        bool allowsSharedFallback = false,
+        DateTimeOffset? releaseAt = null)
     {
         if (organizationId == Guid.Empty)
         {
@@ -111,7 +140,21 @@ public sealed class InventoryPool : Entity
             return Result<InventoryPool>.Failure(InventoryErrors.CapacityNegative);
         }
 
-        return Result<InventoryPool>.Success(
-            new InventoryPool(NewId(), organizationId, slotId, channelId, capacity));
+        if (channelId is null && (allowsSharedFallback || releaseAt is not null))
+        {
+            // The shared pool has nothing to fall back to and nowhere to release units to.
+            // Accepting these silently would leave a row whose configuration implies behaviour
+            // that can never happen.
+            return Result<InventoryPool>.Failure(InventoryErrors.AllotmentSettingsOnSharedPool);
+        }
+
+        return Result<InventoryPool>.Success(new InventoryPool(
+            NewId(),
+            organizationId,
+            slotId,
+            channelId,
+            capacity,
+            allowsSharedFallback,
+            releaseAt?.ToUniversalTime()));
     }
 }

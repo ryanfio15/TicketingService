@@ -95,13 +95,10 @@ public sealed class InventoryService(
             return Result<HoldResponse>.Failure(InventoryErrors.QuantityOutsideTicketTypeLimits);
         }
 
-        // Channels arrive in M6, so every hold draws from the shared pool for now. The lookup is
-        // for the pool's id, not its counters: the counters it reports are already stale.
-        var pool = await inventory
-            .FindPoolAsync(slotId, channelId: null, cancellationToken)
-            .ConfigureAwait(false);
-
-        if (pool is null)
+        // Which pools this caller may draw from, in order. The channel comes from the token, never
+        // the request (invariant 7), so a client cannot sell from a partner's allotment by asking.
+        var pools = await ResolvePoolsAsync(slotId, cancellationToken).ConfigureAwait(false);
+        if (pools.Count == 0)
         {
             return Result<HoldResponse>.Failure(InventoryErrors.PoolNotFound);
         }
@@ -115,27 +112,43 @@ public sealed class InventoryService(
 
         var holdMinutes = product?.HoldMinutes ?? Product.DefaultHoldMinutes;
 
-        var hold = Hold.Place(
-            tenantContext.OrganizationId,
-            pool.PoolId,
-            slotId,
-            request.TicketTypeId,
-            request.Quantity,
-            now,
-            now.AddMinutes(holdMinutes));
+        // Try each pool in turn: the channel's own allotment first, then the shared pool if the
+        // allotment permits fallback. One statement per pool, each atomic -- never a read of both
+        // followed by a decision, which is the shape that oversells.
+        HoldPlacement? placement = null;
+        Hold? placed = null;
 
-        if (hold.IsFailure)
+        foreach (var candidate in pools)
         {
-            return Result<HoldResponse>.Failure(hold.Error);
+            var hold = Hold.Place(
+                tenantContext.OrganizationId,
+                candidate,
+                slotId,
+                request.TicketTypeId,
+                request.Quantity,
+                now,
+                now.AddMinutes(holdMinutes));
+
+            if (hold.IsFailure)
+            {
+                return Result<HoldResponse>.Failure(hold.Error);
+            }
+
+            placement = await inventory
+                .PlaceHoldAsync(hold.Value, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (placement is not null)
+            {
+                placed = hold.Value;
+                break;
+            }
         }
 
-        var placement = await inventory
-            .PlaceHoldAsync(hold.Value, cancellationToken)
-            .ConfigureAwait(false);
-
-        if (placement is null)
+        if (placement is null || placed is null)
         {
-            // The expected answer when someone else got there first, not an exception.
+            // Every pool refused. The expected answer when someone else got there first, or when
+            // an allotment is exhausted and has no fallback -- not an exception.
             return Result<HoldResponse>.Failure(InventoryErrors.Insufficient);
         }
 
@@ -150,8 +163,48 @@ public sealed class InventoryService(
             request.TicketTypeId,
             request.Quantity,
             HoldStatus.Active,
-            hold.Value.ExpiresAt,
+            placed.ExpiresAt,
             placement.Remaining));
+    }
+
+    /// <summary>
+    /// The pools this caller may draw from, in the order they should be tried.
+    /// </summary>
+    /// <remarks>
+    /// Spec section 6: "A sale draws from the channel's own pool first, then from the shared pool
+    /// if the allotment allows fallback." A caller with no channel -- direct sales, the box office
+    /// -- sees only the shared pool and can never reach a partner's reserved units.
+    ///
+    /// A channel with no allotment on this slot falls through to shared. That is the common case:
+    /// most channels sell most slots without any units reserved for them, and requiring an
+    /// allotment row per channel per slot would mean thousands of rows saying "no special
+    /// arrangement".
+    /// </remarks>
+    private async Task<IReadOnlyList<Guid>> ResolvePoolsAsync(
+        Guid slotId,
+        CancellationToken cancellationToken)
+    {
+        var shared = await inventory
+            .FindPoolAsync(slotId, channelId: null, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (tenantContext.ChannelId is not { } channelId)
+        {
+            return shared is null ? [] : [shared.PoolId];
+        }
+
+        var allotment = await inventory
+            .FindPoolAsync(slotId, channelId, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (allotment is null)
+        {
+            return shared is null ? [] : [shared.PoolId];
+        }
+
+        return allotment.AllowsSharedFallback && shared is not null
+            ? [allotment.PoolId, shared.PoolId]
+            : [allotment.PoolId];
     }
 
     /// <summary>Gives up a hold, returning its units.</summary>
@@ -301,6 +354,92 @@ public sealed class InventoryService(
             change.Held,
             change.Sold,
             change.Available));
+    }
+
+    /// <summary>Reserves some of a slot's units for one channel.</summary>
+    /// <param name="slotId">The slot.</param>
+    /// <param name="request">The channel, size, fallback rule and release time.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The allotment, or the reason it was refused.</returns>
+    /// <remarks>
+    /// <para>
+    /// Units are carved out of the shared pool, so an allotment never changes the slot's total
+    /// capacity. Both sides move in one transaction.
+    /// </para>
+    /// <para>
+    /// <strong>The channel is not validated against a channel record, because there is no channel
+    /// table until M6.</strong> An allotment can therefore name a channel that does not exist
+    /// yet, which is a dangling reference that only matters once channels are real: until then
+    /// nothing issues tokens carrying a <c>channel_id</c>, so no caller can reach the allotment.
+    /// When <c>ChannelsController</c> lands, this gains a existence check and the column gains a
+    /// foreign key. Recorded rather than worked around, because inventing a channels table two
+    /// milestones early would be the larger mistake.
+    /// </para>
+    /// </remarks>
+    public async Task<Result<AllotmentResponse>> SetAllotmentAsync(
+        Guid slotId,
+        SetAllotmentRequest request,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        if (request.ChannelId == Guid.Empty)
+        {
+            return Result<AllotmentResponse>.Failure(InventoryErrors.AllotmentSettingsOnSharedPool);
+        }
+
+        var slot = await slots.GetAsync(slotId, cancellationToken).ConfigureAwait(false);
+        if (slot is null)
+        {
+            return Result<AllotmentResponse>.Failure(SlotErrors.NotFound);
+        }
+
+        var shared = await inventory
+            .FindPoolAsync(slotId, channelId: null, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (shared is null)
+        {
+            return Result<AllotmentResponse>.Failure(InventoryErrors.PoolNotFound);
+        }
+
+        var change = await inventory
+            .SetAllotmentAsync(
+                Guid.CreateVersion7(),
+                slotId,
+                request.ChannelId,
+                request.Units,
+                request.AllowsSharedFallback,
+                request.ReleaseAt,
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        if (!change.Applied)
+        {
+            // Which side refused is the difference between "that channel has already sold more
+            // than that" and "the slot has not got that many units spare".
+            return Result<AllotmentResponse>.Failure(change.AllotmentApplied
+                ? InventoryErrors.AllotmentExceedsShared
+                : InventoryErrors.AllotmentBelowCommitted);
+        }
+
+        await availability.EvictAsync(slotId, cancellationToken).ConfigureAwait(false);
+
+        var allotment = await inventory
+            .FindPoolAsync(slotId, request.ChannelId, cancellationToken)
+            .ConfigureAwait(false);
+
+        return allotment is null
+            ? Result<AllotmentResponse>.Failure(InventoryErrors.PoolNotFound)
+            : Result<AllotmentResponse>.Success(new AllotmentResponse(
+                slotId,
+                request.ChannelId,
+                allotment.Capacity,
+                allotment.Held,
+                allotment.Sold,
+                allotment.Available,
+                allotment.AllowsSharedFallback,
+                allotment.ReleaseAt));
     }
 
     /// <summary>Reads a slot's advisory availability.</summary>
