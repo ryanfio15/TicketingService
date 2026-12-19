@@ -1,6 +1,10 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Claims;
+using System.Text;
 using System.Text.Json;
+using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.IdentityModel.Tokens;
 using Ticketing.IntegrationTests.Infrastructure;
 
 namespace Ticketing.IntegrationTests.Api;
@@ -76,6 +80,69 @@ public sealed class AuthenticationTests : IAsyncLifetime
         root.GetProperty("organizationId").GetGuid().ShouldBe(org);
         root.GetProperty("roles").EnumerateArray().Select(e => e.GetString()).ShouldContain("OrgAdmin");
         root.GetProperty("scopes").EnumerateArray().Select(e => e.GetString()).ShouldContain("orders:write");
+    }
+
+    [Fact]
+    public async Task RoleProtectedEndpoint_WithRolesClaimToken_IsAuthorized()
+    {
+        // The claim name the API reads for roles must be the one Keycloak actually emits:
+        // its realm-roles mapper writes a flat "roles" array, and MapInboundClaims is off, so
+        // nothing rewrites it. When this was ClaimTypes.Role instead, a genuine Keycloak token
+        // authenticated fine and then got 403 from every role policy in the API.
+        var token = TicketingApiFactory.CreateToken(
+            organizationId: Guid.CreateVersion7(),
+            roles: ["OrgAdmin"]);
+
+        using var client = CreateClient(token);
+        using var response = await client.GetAsync(
+            new Uri("/api/v1/venues", UriKind.Relative), TestContext.Current.CancellationToken);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task RoleProtectedEndpoint_WithLegacyRoleClaimTypeToken_Returns403()
+    {
+        // The other half of the contract, and the part that pins it: a token carrying roles
+        // under the WS-Federation ClaimTypes.Role URI grants nothing. Without this case,
+        // changing RoleClaimType back would leave the suite green, because every other test
+        // mints whatever shape the factory happens to produce.
+        var token = CreateTokenWithRoleClaimType(ClaimTypes.Role, "OrgAdmin");
+
+        using var client = CreateClient(token);
+        using var response = await client.GetAsync(
+            new Uri("/api/v1/venues", UriKind.Relative), TestContext.Current.CancellationToken);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+    }
+
+    /// <summary>
+    /// Mints a token whose role claims use an arbitrary claim name. Deliberately local to this
+    /// test rather than an option on <see cref="TicketingApiFactory.CreateToken"/>: the factory
+    /// should only be able to produce the shape a real caller presents.
+    /// </summary>
+    private static string CreateTokenWithRoleClaimType(string roleClaimType, params string[] roles)
+    {
+        var claims = new List<Claim>
+        {
+            new("preferred_username", "test-user"),
+            new("sub", Guid.CreateVersion7().ToString()),
+            new("org_id", Guid.CreateVersion7().ToString()),
+        };
+
+        claims.AddRange(roles.Select(role => new Claim(roleClaimType, role)));
+
+        var key = new SymmetricSecurityKey(
+            Encoding.UTF8.GetBytes(TicketingApiFactory.SigningKey));
+
+        return new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
+        {
+            Issuer = TicketingApiFactory.Issuer,
+            Audience = TicketingApiFactory.Audience,
+            Subject = new ClaimsIdentity(claims),
+            Expires = DateTime.UtcNow.AddMinutes(15),
+            SigningCredentials = new SigningCredentials(key, SecurityAlgorithms.HmacSha256),
+        });
     }
 
     [Fact]
