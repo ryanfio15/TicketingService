@@ -1,4 +1,5 @@
 using Ticketing.Application.Abstractions;
+using Ticketing.Application.Catalog.Products;
 using Ticketing.Application.Catalog.Slots;
 using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Common;
@@ -9,11 +10,13 @@ namespace Ticketing.Application.Inventory;
 /// <summary>Placing and reading holds on a slot's inventory (spec section 6).</summary>
 /// <param name="inventory">The conditional-SQL inventory repository.</param>
 /// <param name="slots">Slot persistence, to confirm the slot exists before holding against it.</param>
+/// <param name="products">Product persistence, for the product's configured hold duration.</param>
 /// <param name="tenantContext">The organization the caller acts for.</param>
 /// <param name="timeProvider">The clock, for the hold's expiry.</param>
 public sealed class InventoryService(
     IInventoryRepository inventory,
     ISlotRepository slots,
+    IProductRepository products,
     ITenantContext tenantContext,
     TimeProvider timeProvider)
 {
@@ -62,6 +65,15 @@ public sealed class InventoryService(
             return Result<HoldResponse>.Failure(InventoryErrors.PoolNotFound);
         }
 
+        // The owning product decides how long the hold lasts (spec section 6). A product that has
+        // vanished between the slot and here would be a referential fault, so fall back to the
+        // default rather than refusing a sale over it.
+        var product = await products
+            .GetAsync(slot.ProductId, cancellationToken)
+            .ConfigureAwait(false);
+
+        var holdMinutes = product?.HoldMinutes ?? Product.DefaultHoldMinutes;
+
         var now = timeProvider.GetUtcNow();
 
         var hold = Hold.Place(
@@ -71,7 +83,7 @@ public sealed class InventoryService(
             request.TicketTypeId,
             request.Quantity,
             now,
-            now.AddMinutes(Hold.DefaultHoldMinutes));
+            now.AddMinutes(holdMinutes));
 
         if (hold.IsFailure)
         {
@@ -93,6 +105,62 @@ public sealed class InventoryService(
                 HoldStatus.Active,
                 hold.Value.ExpiresAt,
                 placement.Remaining));
+    }
+
+    /// <summary>Gives up a hold, returning its units.</summary>
+    /// <param name="holdId">The hold to release.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>Success whether or not this call was the one that released it.</returns>
+    /// <remarks>
+    /// Deliberately succeeds when the hold was already gone. Removing a cart item that the sweep
+    /// expired a second earlier is not a client error, and reporting one would make every
+    /// well-behaved client handle a failure that means "the thing you wanted is already true".
+    /// </remarks>
+    public async Task<Result> ReleaseHoldAsync(Guid holdId, CancellationToken cancellationToken)
+    {
+        await inventory.ReleaseHoldAsync(holdId, cancellationToken).ConfigureAwait(false);
+
+        return Result.Success();
+    }
+
+    /// <summary>Turns a hold into a sale.</summary>
+    /// <param name="holdId">The hold to convert.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>
+    /// Success, or <see cref="InventoryErrors.HoldNotConvertible"/> when it had lapsed or was no
+    /// longer active.
+    /// </returns>
+    /// <remarks>
+    /// Unlike release, failure here matters: the caller is about to take money, and must not be
+    /// told a sale succeeded when the units are gone. Called by checkout in M4.
+    /// </remarks>
+    public async Task<Result> ConvertHoldAsync(Guid holdId, CancellationToken cancellationToken)
+    {
+        var converted = await inventory
+            .ConvertHoldAsync(holdId, timeProvider.GetUtcNow(), cancellationToken)
+            .ConfigureAwait(false);
+
+        return converted ? Result.Success() : Result.Failure(InventoryErrors.HoldNotConvertible);
+    }
+
+    /// <summary>Extends a hold once, to cover the payment step.</summary>
+    /// <param name="holdId">The hold to extend.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>
+    /// Success, or <see cref="InventoryErrors.HoldNotExtendable"/> when it had lapsed, was not
+    /// active, or had already been extended.
+    /// </returns>
+    public async Task<Result> ExtendHoldForCheckoutAsync(
+        Guid holdId,
+        CancellationToken cancellationToken)
+    {
+        var now = timeProvider.GetUtcNow();
+
+        var extended = await inventory
+            .ExtendHoldAsync(holdId, now.AddMinutes(Hold.CheckoutHoldMinutes), now, cancellationToken)
+            .ConfigureAwait(false);
+
+        return extended ? Result.Success() : Result.Failure(InventoryErrors.HoldNotExtendable);
     }
 
     /// <summary>Reads a slot's advisory availability.</summary>

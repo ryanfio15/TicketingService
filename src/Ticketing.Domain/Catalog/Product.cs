@@ -37,6 +37,18 @@ public enum ProductStatus
 /// </summary>
 public sealed class Product : AggregateRoot
 {
+    /// <summary>Hold duration a product gets when none is specified, in minutes.</summary>
+    /// <remarks>Spec section 6: "Default hold time is 10 minutes, configurable per product."</remarks>
+    public const int DefaultHoldMinutes = 10;
+
+    /// <summary>Longest hold a product may configure, in minutes.</summary>
+    /// <remarks>
+    /// A ceiling exists because a hold is inventory withheld from everyone else. An hour-long
+    /// hold on a popular slot is indistinguishable from a denial-of-service, and the buyer who
+    /// abandoned their basket forty minutes ago is not coming back.
+    /// </remarks>
+    public const int MaxHoldMinutes = 60;
+
     private Product(
         Guid id,
         Guid organizationId,
@@ -44,7 +56,8 @@ public sealed class Product : AggregateRoot
         string name,
         ProductKind kind,
         string? description,
-        int defaultSlotCapacity) : base(id)
+        int defaultSlotCapacity,
+        int holdMinutes) : base(id)
     {
         OrganizationId = organizationId;
         VenueId = venueId;
@@ -52,6 +65,7 @@ public sealed class Product : AggregateRoot
         Kind = kind;
         Description = description;
         DefaultSlotCapacity = defaultSlotCapacity;
+        HoldMinutes = holdMinutes;
         Status = ProductStatus.Draft;
     }
 
@@ -79,6 +93,16 @@ public sealed class Product : AggregateRoot
     /// </summary>
     public int DefaultSlotCapacity { get; private set; }
 
+    /// <summary>
+    /// How long a hold on this product's inventory lasts before it lapses, in minutes.
+    /// </summary>
+    /// <remarks>
+    /// Spec section 6 makes this per-product because the right answer depends on what is being
+    /// sold: a timed museum admission can afford ten minutes, while a high-demand on-sale wants
+    /// the units back faster, and a reservation with a long form to fill in wants longer.
+    /// </remarks>
+    public int HoldMinutes { get; private set; }
+
     /// <summary>Current lifecycle state.</summary>
     public ProductStatus Status { get; private set; }
 
@@ -89,6 +113,10 @@ public sealed class Product : AggregateRoot
     /// <param name="kind">What kind of product this is.</param>
     /// <param name="description">Optional description, at most 2000 characters.</param>
     /// <param name="defaultSlotCapacity">Default capacity per slot. Must be greater than zero.</param>
+    /// <param name="holdMinutes">
+    /// How long a hold lasts, from 1 to <see cref="MaxHoldMinutes"/>. Defaults to
+    /// <see cref="DefaultHoldMinutes"/>.
+    /// </param>
     /// <returns>The product, or a validation error.</returns>
     public static Result<Product> Create(
         Guid organizationId,
@@ -96,7 +124,8 @@ public sealed class Product : AggregateRoot
         string? name,
         ProductKind kind,
         string? description,
-        int defaultSlotCapacity)
+        int defaultSlotCapacity,
+        int holdMinutes = DefaultHoldMinutes)
     {
         if (organizationId == Guid.Empty)
         {
@@ -130,6 +159,11 @@ public sealed class Product : AggregateRoot
             return Result<Product>.Failure(ProductErrors.CapacityInvalid);
         }
 
+        if (holdMinutes is < 1 or > MaxHoldMinutes)
+        {
+            return Result<Product>.Failure(ProductErrors.HoldMinutesInvalid);
+        }
+
         return Result<Product>.Success(new Product(
             NewId(),
             organizationId,
@@ -137,7 +171,8 @@ public sealed class Product : AggregateRoot
             trimmedName,
             kind,
             string.IsNullOrEmpty(trimmedDescription) ? null : trimmedDescription,
-            defaultSlotCapacity));
+            defaultSlotCapacity,
+            holdMinutes));
     }
 
     /// <summary>Edits the product's descriptive fields and default capacity.</summary>
@@ -150,7 +185,11 @@ public sealed class Product : AggregateRoot
     /// still resolve, and changing its name would silently rewrite what past buyers were sold.
     /// Changing the default capacity never alters slots that already exist.
     /// </remarks>
-    public Result Update(string? name, string? description, int defaultSlotCapacity)
+    public Result Update(
+        string? name,
+        string? description,
+        int defaultSlotCapacity,
+        int holdMinutes = DefaultHoldMinutes)
     {
         if (Status == ProductStatus.Archived)
         {
@@ -174,9 +213,18 @@ public sealed class Product : AggregateRoot
             return Result.Failure(ProductErrors.CapacityInvalid);
         }
 
+        if (holdMinutes is < 1 or > MaxHoldMinutes)
+        {
+            return Result.Failure(ProductErrors.HoldMinutesInvalid);
+        }
+
         Name = trimmedName;
         Description = string.IsNullOrEmpty(trimmedDescription) ? null : trimmedDescription;
         DefaultSlotCapacity = defaultSlotCapacity;
+
+        // Only affects holds placed from now on. Shortening it must not retroactively expire a
+        // hold a buyer is part-way through paying for.
+        HoldMinutes = holdMinutes;
 
         return Result.Success();
     }
@@ -292,6 +340,11 @@ public static class ProductErrors
     public static readonly Error CapacityInvalid = new(
         "PRODUCT_CAPACITY_INVALID",
         "Product default slot capacity must be greater than zero.");
+
+    /// <summary>The configured hold duration was outside the allowed range.</summary>
+    public static readonly Error HoldMinutesInvalid = new(
+        "PRODUCT_HOLD_MINUTES_INVALID",
+        "Hold duration must be between 1 and 60 minutes.");
 
     /// <summary>No product with that id exists in the caller's organization.</summary>
     public static readonly Error NotFound = new(

@@ -88,4 +88,73 @@ public interface IInventoryRepository
         Guid slotId,
         Guid? channelId,
         CancellationToken cancellationToken);
+
+    /// <summary>Gives up a hold and returns its units to the pool.</summary>
+    /// <param name="holdId">The hold to release.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>
+    /// True when this call released it. False when it was not active — already released, already
+    /// converted, already expired, or not this organization's.
+    /// </returns>
+    /// <remarks>
+    /// Idempotent from the caller's point of view, and safe to race. The update is guarded by
+    /// <c>WHERE Status = 'Active'</c>, so of two concurrent releases exactly one returns true and
+    /// the units come back exactly once. Returning false is normal, not an error: a cart item
+    /// removed just as the sweep expired it is the ordinary case.
+    /// </remarks>
+    Task<bool> ReleaseHoldAsync(Guid holdId, CancellationToken cancellationToken);
+
+    /// <summary>Turns a hold into a sale, moving its units from held to sold.</summary>
+    /// <param name="holdId">The hold to convert.</param>
+    /// <param name="asOf">
+    /// The moment to judge expiry against. Checked inside the statement, so a hold that lapsed
+    /// between the caller's check and this call cannot convert.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>True when this call converted it; false when it was not active, or had lapsed.</returns>
+    /// <remarks>
+    /// The expiry is re-tested here rather than trusted from the caller, because spec section 6
+    /// requires that "a slow sweep never lets an expired hold convert". The sweep runs every 15
+    /// seconds, so between it and the request there is always a window in which a lapsed hold is
+    /// still <c>Active</c> in the table.
+    /// </remarks>
+    Task<bool> ConvertHoldAsync(
+        Guid holdId,
+        DateTimeOffset asOf,
+        CancellationToken cancellationToken);
+
+    /// <summary>Extends a hold once, to cover the payment step.</summary>
+    /// <param name="holdId">The hold to extend.</param>
+    /// <param name="expiresAt">The new expiry.</param>
+    /// <param name="asOf">The moment to judge current expiry against.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>
+    /// True when this call extended it. False when it was not active, had already lapsed, or had
+    /// already been extended.
+    /// </returns>
+    /// <remarks>
+    /// "Once" is enforced in the statement by requiring <c>ExtendedAt IS NULL</c>, not by the
+    /// caller remembering. A client retrying checkout must not be able to extend repeatedly: that
+    /// would let one basket withhold inventory from everyone else indefinitely.
+    /// </remarks>
+    Task<bool> ExtendHoldAsync(
+        Guid holdId,
+        DateTimeOffset expiresAt,
+        DateTimeOffset asOf,
+        CancellationToken cancellationToken);
+
+    /// <summary>Expires a batch of lapsed holds and returns their units.</summary>
+    /// <param name="asOf">Holds that expired at or before this instant are swept.</param>
+    /// <param name="batchSize">Most holds to expire in one pass.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>How many holds this pass expired.</returns>
+    /// <remarks>
+    /// Runs across all tenants, because the worker has no tenant: expiry is not somebody's
+    /// request. It is the one method here that deliberately omits the organization predicate, and
+    /// it is served by the <c>(Status, ExpiresAt)</c> index for that reason (spec section 6).
+    /// </remarks>
+    Task<int> ExpireHoldsAsync(
+        DateTimeOffset asOf,
+        int batchSize,
+        CancellationToken cancellationToken);
 }

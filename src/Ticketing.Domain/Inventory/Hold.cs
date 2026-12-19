@@ -49,6 +49,10 @@ public sealed class Hold : Entity
     /// </remarks>
     public const int DefaultHoldMinutes = 10;
 
+    /// <summary>How long a hold lasts once checkout has extended it, in minutes.</summary>
+    /// <remarks>Spec section 6: starting checkout "extends it once, to 15 minutes".</remarks>
+    public const int CheckoutHoldMinutes = 15;
+
     private Hold(
         Guid id,
         Guid organizationId,
@@ -98,6 +102,16 @@ public sealed class Hold : Entity
 
     /// <summary>When the hold stops protecting its units, in UTC.</summary>
     public DateTimeOffset ExpiresAt { get; private set; }
+
+    /// <summary>When checkout extended this hold, or null if it never has been.</summary>
+    /// <remarks>
+    /// Spec section 6 allows starting checkout to extend a hold "once, to 15 minutes, to cover
+    /// the payment step". Recording when it happened is what makes "once" enforceable: the
+    /// extension statement requires this to be null, so a client that calls checkout repeatedly
+    /// cannot hold inventory indefinitely. Without it, a retry loop becomes an inventory
+    /// denial-of-service that looks like ordinary traffic.
+    /// </remarks>
+    public DateTimeOffset? ExtendedAt { get; private set; }
 
     /// <summary>Places a hold on units already secured by the conditional update.</summary>
     /// <param name="organizationId">Owning tenant. Must not be empty.</param>
@@ -207,6 +221,16 @@ public static class InventoryErrors
     public static readonly Error Insufficient = new(
         "INVENTORY_INSUFFICIENT",
         "Not enough inventory remains for that quantity.");
+
+    /// <summary>The hold could not be converted: not active, or already lapsed.</summary>
+    public static readonly Error HoldNotConvertible = new(
+        "INVENTORY_HOLD_NOT_CONVERTIBLE",
+        "That hold is no longer active, so it cannot be converted into a sale.");
+
+    /// <summary>The hold could not be extended: not active, lapsed, or already extended once.</summary>
+    public static readonly Error HoldNotExtendable = new(
+        "INVENTORY_HOLD_NOT_EXTENDABLE",
+        "That hold cannot be extended: it has lapsed, is no longer active, or has already been extended.");
 
     /// <summary>No pool exists for that slot and channel.</summary>
     public static readonly Error PoolNotFound = new(

@@ -46,7 +46,8 @@ public sealed class ProductService(
             request.Name,
             request.Kind,
             request.Description,
-            request.DefaultSlotCapacity);
+            request.DefaultSlotCapacity,
+            request.HoldMinutes ?? Product.DefaultHoldMinutes);
 
         if (product.IsFailure)
         {
@@ -141,7 +142,13 @@ public sealed class ProductService(
 
         var before = Snapshot(product);
 
-        var update = product.Update(request.Name, request.Description, request.DefaultSlotCapacity);
+        var update = product.Update(
+            request.Name,
+            request.Description,
+            request.DefaultSlotCapacity,
+            // Omitting it keeps the product's current duration rather than silently resetting it
+            // to the default, which a PUT that does not mention the field must never do.
+            request.HoldMinutes ?? product.HoldMinutes);
         if (update.IsFailure)
         {
             return Result<ProductResponse>.Failure(update.Error);
@@ -233,6 +240,7 @@ public sealed class ProductService(
         product.Kind,
         product.Description,
         product.DefaultSlotCapacity,
+        product.HoldMinutes,
         product.Status,
         ETag.Format(product.RowVersion));
 

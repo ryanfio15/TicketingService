@@ -70,6 +70,7 @@ public static class ErrorCatalog
         [ProductErrors.KindInvalid.Code] = HttpStatusCode.UnprocessableEntity,
         [ProductErrors.DescriptionTooLong.Code] = HttpStatusCode.UnprocessableEntity,
         [ProductErrors.CapacityInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [ProductErrors.HoldMinutesInvalid.Code] = HttpStatusCode.UnprocessableEntity,
         [ProductErrors.ArchivedIsReadOnly.Code] = HttpStatusCode.Conflict,
         [ProductErrors.NoTicketTypes.Code] = HttpStatusCode.Conflict,
         [ProductErrors.TicketTypeWithoutPrice.Code] = HttpStatusCode.Conflict,
@@ -125,6 +126,11 @@ public static class ErrorCatalog
         [InventoryErrors.CapacityNegative.Code] = HttpStatusCode.UnprocessableEntity,
         [InventoryErrors.QuantityInvalid.Code] = HttpStatusCode.UnprocessableEntity,
         [InventoryErrors.ExpiryInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+
+        // The hold lapsed, converted or was released before this call. A state conflict: the
+        // caller must start again with a fresh hold, not correct their request.
+        [InventoryErrors.HoldNotConvertible.Code] = HttpStatusCode.Conflict,
+        [InventoryErrors.HoldNotExtendable.Code] = HttpStatusCode.Conflict,
 
         // A slot with no pool is a provisioning fault rather than a client mistake, but 404 is
         // still the honest answer: there is no inventory at that address to act on.

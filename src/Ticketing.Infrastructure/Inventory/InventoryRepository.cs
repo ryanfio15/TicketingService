@@ -74,6 +74,141 @@ internal sealed class InventoryRepository(
         SELECT Remaining FROM @Taken;
         """;
 
+    /// <summary>
+    /// Releases a hold and returns its units, or expires it. Same shape either way.
+    /// </summary>
+    /// <remarks>
+    /// Spec section 6: "Every transition first updates the Hold with WHERE Status = 'Active', and
+    /// only adjusts counters if that update hit one row." That ordering is the whole protection.
+    /// The hold row is the lock: two concurrent releases both try to move it out of Active, one
+    /// loses, and only the winner's OUTPUT reaches the counter update. Adjusting the pool first
+    /// and the hold second would let both callers decrement.
+    ///
+    /// The batched expiry sweep below is the same shape, differing only in the terminal status it
+    /// writes and in selecting many rows rather than one.
+    /// </remarks>
+    private const string ReleaseHoldSql = """
+        SET NOCOUNT ON;
+        SET XACT_ABORT ON;
+
+        DECLARE @Ended TABLE (PoolId uniqueidentifier NOT NULL, Quantity int NOT NULL);
+
+        BEGIN TRANSACTION;
+
+        UPDATE Holds
+        SET    Status = 'Released'
+        OUTPUT inserted.PoolId, inserted.Quantity INTO @Ended (PoolId, Quantity)
+        WHERE  Id = @HoldId
+          AND  OrganizationId = @OrganizationId
+          AND  Status = 'Active';
+
+        IF EXISTS (SELECT 1 FROM @Ended)
+        BEGIN
+            UPDATE p
+            SET    Held = p.Held - e.Quantity
+            FROM   InventoryPools p
+                   INNER JOIN @Ended e ON e.PoolId = p.Id;
+        END
+
+        COMMIT TRANSACTION;
+
+        SELECT COUNT(*) FROM @Ended;
+        """;
+
+    /// <summary>Moves a hold's units from held to sold.</summary>
+    /// <remarks>
+    /// The expiry test lives in the WHERE clause, so a hold that lapsed since the caller looked
+    /// cannot convert (spec section 6). Held and Sold move in the same statement: doing them
+    /// separately would briefly double-count the units and could trip CK_Inventory_Bounds.
+    /// </remarks>
+    private const string ConvertHoldSql = """
+        SET NOCOUNT ON;
+        SET XACT_ABORT ON;
+
+        DECLARE @Converted TABLE (PoolId uniqueidentifier NOT NULL, Quantity int NOT NULL);
+
+        BEGIN TRANSACTION;
+
+        UPDATE Holds
+        SET    Status = 'Converted'
+        OUTPUT inserted.PoolId, inserted.Quantity INTO @Converted (PoolId, Quantity)
+        WHERE  Id = @HoldId
+          AND  OrganizationId = @OrganizationId
+          AND  Status = 'Active'
+          AND  ExpiresAt > @AsOf;
+
+        IF EXISTS (SELECT 1 FROM @Converted)
+        BEGIN
+            UPDATE p
+            SET    Held = p.Held - c.Quantity,
+                   Sold = p.Sold + c.Quantity
+            FROM   InventoryPools p
+                   INNER JOIN @Converted c ON c.PoolId = p.Id;
+        END
+
+        COMMIT TRANSACTION;
+
+        SELECT COUNT(*) FROM @Converted;
+        """;
+
+    /// <summary>Extends a hold once. Touches no counters: the units were already held.</summary>
+    private const string ExtendHoldSql = """
+        SET NOCOUNT ON;
+
+        UPDATE Holds
+        SET    ExpiresAt = @ExpiresAt,
+               ExtendedAt = @AsOf
+        WHERE  Id = @HoldId
+          AND  OrganizationId = @OrganizationId
+          AND  Status = 'Active'
+          AND  ExpiresAt > @AsOf
+          AND  ExtendedAt IS NULL;
+
+        SELECT @@ROWCOUNT;
+        """;
+
+    /// <summary>
+    /// Expires a batch of lapsed holds across every tenant and returns their units.
+    /// </summary>
+    /// <remarks>
+    /// Batched because an outage or a traffic spike can leave tens of thousands of holds lapsed
+    /// at once, and one unbounded UPDATE would hold locks across the whole table while every
+    /// buyer waits. TOP with the (Status, ExpiresAt) index seeks straight to the oldest lapsed
+    /// rows, so repeated passes make progress without rescanning the terminal ones.
+    ///
+    /// Several pools may be touched in one pass, so the counter update aggregates by pool first:
+    /// without the GROUP BY, a join with two holds against the same pool would apply only one of
+    /// them and silently strand the other's units.
+    /// </remarks>
+    private const string ExpireHoldsSql = """
+        SET NOCOUNT ON;
+        SET XACT_ABORT ON;
+
+        DECLARE @Expired TABLE (PoolId uniqueidentifier NOT NULL, Quantity int NOT NULL);
+
+        BEGIN TRANSACTION;
+
+        UPDATE TOP (@BatchSize) Holds
+        SET    Status = 'Expired'
+        OUTPUT inserted.PoolId, inserted.Quantity INTO @Expired (PoolId, Quantity)
+        WHERE  Status = 'Active'
+          AND  ExpiresAt <= @AsOf;
+
+        IF EXISTS (SELECT 1 FROM @Expired)
+        BEGIN
+            UPDATE p
+            SET    Held = p.Held - e.Quantity
+            FROM   InventoryPools p
+                   INNER JOIN (SELECT PoolId, SUM(Quantity) AS Quantity
+                               FROM   @Expired
+                               GROUP BY PoolId) e ON e.PoolId = p.Id;
+        END
+
+        COMMIT TRANSACTION;
+
+        SELECT COUNT(*) FROM @Expired;
+        """;
+
     private const string FindPoolSql = """
         SELECT Id AS PoolId, SlotId, ChannelId, Capacity, Held, Sold
         FROM   InventoryPools
@@ -116,6 +251,89 @@ internal sealed class InventoryRepository(
     }
 
     /// <inheritdoc />
+    public async Task<bool> ReleaseHoldAsync(Guid holdId, CancellationToken cancellationToken)
+    {
+        await using var connection = await connections.OpenAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        var released = await connection.ExecuteScalarAsync<int>(
+            new CommandDefinition(
+                ReleaseHoldSql,
+                new
+                {
+                    HoldId = holdId,
+                    OrganizationId = tenantContext.OrganizationId,
+                },
+                cancellationToken: cancellationToken)).ConfigureAwait(false);
+
+        return released == 1;
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> ConvertHoldAsync(
+        Guid holdId,
+        DateTimeOffset asOf,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await connections.OpenAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        var converted = await connection.ExecuteScalarAsync<int>(
+            new CommandDefinition(
+                ConvertHoldSql,
+                new
+                {
+                    HoldId = holdId,
+                    OrganizationId = tenantContext.OrganizationId,
+                    AsOf = asOf,
+                },
+                cancellationToken: cancellationToken)).ConfigureAwait(false);
+
+        return converted == 1;
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> ExtendHoldAsync(
+        Guid holdId,
+        DateTimeOffset expiresAt,
+        DateTimeOffset asOf,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await connections.OpenAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        var extended = await connection.ExecuteScalarAsync<int>(
+            new CommandDefinition(
+                ExtendHoldSql,
+                new
+                {
+                    HoldId = holdId,
+                    OrganizationId = tenantContext.OrganizationId,
+                    ExpiresAt = expiresAt,
+                    AsOf = asOf,
+                },
+                cancellationToken: cancellationToken)).ConfigureAwait(false);
+
+        return extended == 1;
+    }
+
+    /// <inheritdoc />
+    public async Task<int> ExpireHoldsAsync(
+        DateTimeOffset asOf,
+        int batchSize,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await connections.OpenAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        return await connection.ExecuteScalarAsync<int>(
+            new CommandDefinition(
+                ExpireHoldsSql,
+                new { AsOf = asOf, BatchSize = batchSize },
+                cancellationToken: cancellationToken)).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
     public async Task<PoolSnapshot?> FindPoolAsync(
         Guid slotId,
         Guid? channelId,
@@ -135,4 +353,5 @@ internal sealed class InventoryRepository(
                 },
                 cancellationToken: cancellationToken)).ConfigureAwait(false);
     }
+
 }
