@@ -167,6 +167,12 @@ public static class DependencyInjection
         services.AddScoped<CheckoutService>();
         services.AddScoped<OrderService>();
         services.AddScoped<PaymentWebhookService>();
+        services.AddScoped<OrderReconciler>();
+
+        // Publishing is the worker's job only (invariant 5). Registered here because the worker
+        // shares these registrations, and a singleton because a RabbitMQ connection is expensive
+        // and designed to be long-lived.
+        services.AddSingleton<IEventPublisher, RabbitMqEventPublisher>();
 
         // The payment provider. Selected by configuration so a deployment without Stripe
         // credentials -- every automated test, and local development -- runs on the in-memory
