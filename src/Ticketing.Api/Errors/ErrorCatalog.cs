@@ -162,6 +162,12 @@ public static class ErrorCatalog
         [PricingErrors.RuleInvalid.Code] = HttpStatusCode.UnprocessableEntity,
         [PricingErrors.NegativeTotal.Code] = HttpStatusCode.Conflict,
         [PricingErrors.TicketTypeUnpriced.Code] = HttpStatusCode.Conflict,
+        [PricingErrors.RedemptionIncomplete.Code] = HttpStatusCode.UnprocessableEntity,
+
+        // The code ran out while the buyer was deciding. A state conflict: the request was fine
+        // and the same basket priced without the code will go through.
+        [PricingErrors.PromoCodeExhausted.Code] = HttpStatusCode.Conflict,
+
         [PricingErrors.RuleNotFound.Code] = HttpStatusCode.NotFound,
 
         // Carts, orders and payments (spec section 9).

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Auditing;
+using Ticketing.Application.Catalog.Slots;
 using Ticketing.Application.Common;
 using Ticketing.Application.Inventory;
 using Ticketing.Application.Messaging;
@@ -23,6 +24,9 @@ namespace Ticketing.Application.Orders;
 /// <param name="payments">Payment persistence.</param>
 /// <param name="inventory">Hold verification and extension.</param>
 /// <param name="quotes">Re-pricing at checkout.</param>
+/// <param name="slots">Slot persistence, to resolve the product whose rules applied.</param>
+/// <param name="priceRules">Pricing rules, to find which promo code the quote actually used.</param>
+/// <param name="promoCodes">Promo-code use counts, consumed in the order's transaction.</param>
 /// <param name="gateway">The payment provider.</param>
 /// <param name="outbox">Events published after the commit that produced them.</param>
 /// <param name="unitOfWork">Commit point.</param>
@@ -51,6 +55,9 @@ public sealed class CheckoutService(
     IPaymentRepository payments,
     IInventoryRepository inventory,
     QuoteService quotes,
+    ISlotRepository slots,
+    IPriceRuleRepository priceRules,
+    IPromoCodeStore promoCodes,
     IPaymentGateway gateway,
     IOutbox outbox,
     IUnitOfWork unitOfWork,
@@ -203,6 +210,21 @@ public sealed class CheckoutService(
 
         orders.Add(order.Value);
 
+        // Spec section 7: a code's use count is consumed with the same conditional update as
+        // inventory. Taken here, keyed by the order, so a retried checkout takes one use and not
+        // two -- and refused if the code ran out while the buyer was deciding.
+        var consumed = await TryConsumePromoCodeAsync(cart, order.Value, now, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (!consumed)
+        {
+            // Reported as a price change rather than a new error shape. The buyer's total really
+            // has moved -- the discount is gone -- and PRICE_CHANGED is the contract that already
+            // tells a client to re-read the cart and decide again (spec section 9). The order and
+            // cart changes are abandoned because nothing has been committed yet.
+            return Result<CheckoutResponse>.Failure(OrderErrors.PriceChanged);
+        }
+
         auditLog.Record(
             nameof(Order),
             order.Value.Id.ToString(),
@@ -278,6 +300,64 @@ public sealed class CheckoutService(
         return Result<CheckoutResponse>.Success(
             await DescribeAsync(order.Value, intent.Value.ClientSecret, cancellationToken)
                 .ConfigureAwait(false));
+    }
+
+    /// <summary>
+    /// Takes one use of whichever promotional code the quote applied, if any.
+    /// </summary>
+    /// <remarks>
+    /// The code is read from the rules rather than from the request, so a client cannot consume a
+    /// use for a code the pricing engine did not actually apply. A cart with no code, or one whose
+    /// code has no limits, consumes nothing and succeeds.
+    /// </remarks>
+    private async Task<bool> TryConsumePromoCodeAsync(
+        Cart cart,
+        Order order,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        if (cart.Items.Count == 0)
+        {
+            return true;
+        }
+
+        var slot = await slots.GetAsync(cart.Items.First().SlotId, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (slot is null)
+        {
+            return true;
+        }
+
+        var configured = await priceRules
+            .ListActiveAsync(slot.ProductId, cancellationToken)
+            .ConfigureAwait(false);
+
+        foreach (var rule in configured)
+        {
+            if (rule.PromoCode is null
+                || (rule.TotalUseLimit is null && rule.PerCustomerLimit is null))
+            {
+                continue;
+            }
+
+            var taken = await promoCodes
+                .TryConsumeAsync(
+                    rule.Id,
+                    order.Id,
+                    rule.PromoCode,
+                    cart.CustomerReference,
+                    now,
+                    cancellationToken)
+                .ConfigureAwait(false);
+
+            if (!taken)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>Moves an order's held units to sold.</summary>

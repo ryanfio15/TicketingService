@@ -133,6 +133,32 @@ public sealed class PriceRule : AggregateRoot
     /// <summary>The promotional code that activates this rule, or null if it needs none.</summary>
     public string? PromoCode { get; private set; }
 
+    /// <summary>
+    /// How many times this rule's code may be used in total, or null for unlimited.
+    /// </summary>
+    /// <remarks>
+    /// Spec section 7: "Promo-code use counts are incremented with the same atomic conditional
+    /// update as inventory, so a 100-use code can't be used 101 times." The counter below is
+    /// consumed by exactly that kind of statement, in the order's transaction.
+    /// </remarks>
+    public int? TotalUseLimit { get; private set; }
+
+    /// <summary>How many times one buyer may use it, or null for unlimited.</summary>
+    /// <remarks>
+    /// Counted from the redemption rows rather than from a counter, because "how many times has
+    /// <em>this</em> buyer used it" is a set-membership question and a single integer cannot
+    /// answer it.
+    /// </remarks>
+    public int? PerCustomerLimit { get; private set; }
+
+    /// <summary>How many times the code has been used.</summary>
+    /// <remarks>
+    /// Only ever changed by the conditional update that consumes a use. There is no method here
+    /// to increment it, for the same reason <c>InventoryPool</c> has none: a read-check-write in
+    /// C# would let a 100-use code be used 101 times under concurrency.
+    /// </remarks>
+    public int TotalUses { get; private set; }
+
     /// <summary>Creates a rule.</summary>
     /// <param name="organizationId">Owning tenant. Must not be empty.</param>
     /// <param name="productId">Owning product. Must not be empty.</param>
@@ -206,6 +232,8 @@ public sealed class PriceRule : AggregateRoot
     /// <param name="ticketTypeId">Ticket type, or null for all.</param>
     /// <param name="minimumQuantity">Smallest basket quantity, or null.</param>
     /// <param name="promoCode">Activating promo code, or null.</param>
+    /// <param name="totalUseLimit">Total uses allowed, or null for unlimited.</param>
+    /// <param name="perCustomerLimit">Uses allowed per buyer, or null for unlimited.</param>
     /// <returns>Success, or a validation error.</returns>
     public Result Restrict(
         DateTimeOffset? validFrom = null,
@@ -215,7 +243,9 @@ public sealed class PriceRule : AggregateRoot
         Guid? channelId = null,
         Guid? ticketTypeId = null,
         int? minimumQuantity = null,
-        string? promoCode = null)
+        string? promoCode = null,
+        int? totalUseLimit = null,
+        int? perCustomerLimit = null)
     {
         if (validFrom is { } from && validUntil is { } until && until <= from)
         {
@@ -240,6 +270,20 @@ public sealed class PriceRule : AggregateRoot
             return Result.Failure(PricingErrors.RuleInvalid);
         }
 
+        if (totalUseLimit is < 1 || perCustomerLimit is < 1)
+        {
+            return Result.Failure(PricingErrors.RuleInvalid);
+        }
+
+        if ((totalUseLimit is not null || perCustomerLimit is not null)
+            && string.IsNullOrEmpty(trimmedCode))
+        {
+            // Use limits only mean something for a code. A limit on an unconditional rule would
+            // silently cap how many orders the rule applies to at all, which nobody configuring a
+            // discount intends.
+            return Result.Failure(PricingErrors.RuleInvalid);
+        }
+
         ValidFrom = validFrom?.ToUniversalTime();
         ValidUntil = validUntil?.ToUniversalTime();
         SlotStartsFrom = slotStartsFrom?.ToUniversalTime();
@@ -247,6 +291,8 @@ public sealed class PriceRule : AggregateRoot
         ChannelId = channelId;
         TicketTypeId = ticketTypeId;
         MinimumQuantity = minimumQuantity;
+        TotalUseLimit = totalUseLimit;
+        PerCustomerLimit = perCustomerLimit;
 
         // Uppercased so codes are matched case-insensitively without the engine having to care.
         PromoCode = string.IsNullOrEmpty(trimmedCode) ? null : trimmedCode.ToUpperInvariant();
@@ -303,6 +349,18 @@ public sealed class PriceRule : AggregateRoot
 
         return Result.Success();
     }
+
+    /// <summary>Whether this rule's code still has uses left.</summary>
+    /// <param name="customerUses">How many times this buyer has already used it.</param>
+    /// <returns>True when a quote may still show it.</returns>
+    /// <remarks>
+    /// Advisory, like reading availability. It stops an exhausted code appearing to apply in a
+    /// quote; the conditional update at checkout is the authority, and a buyer may still be told
+    /// at checkout that the code ran out while they were deciding.
+    /// </remarks>
+    public bool HasUsesRemaining(int customerUses) =>
+        (TotalUseLimit is not { } total || TotalUses < total)
+        && (PerCustomerLimit is not { } perCustomer || customerUses < perCustomer);
 
     /// <summary>Turns this configuration into a rule the engine can run.</summary>
     /// <returns>The executable rule.</returns>

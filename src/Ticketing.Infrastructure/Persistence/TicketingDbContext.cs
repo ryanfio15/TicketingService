@@ -59,6 +59,9 @@ public sealed class TicketingDbContext : DbContext
     /// <summary>Administrator-configured pricing rules, per product.</summary>
     public DbSet<PriceRule> PriceRules => Set<PriceRule>();
 
+    /// <summary>Uses of promotional codes, one row per order that used one.</summary>
+    public DbSet<PromoCodeRedemption> PromoCodeRedemptions => Set<PromoCodeRedemption>();
+
     /// <summary>Shopping baskets, each owning the holds protecting its items.</summary>
     public DbSet<Cart> Carts => Set<Cart>();
 
@@ -116,6 +119,7 @@ public sealed class TicketingDbContext : DbContext
         modelBuilder.Entity<InventoryPool>().HasQueryFilter(p => p.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<Hold>().HasQueryFilter(h => h.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<PriceRule>().HasQueryFilter(r => r.OrganizationId == CurrentOrganizationId);
+        modelBuilder.Entity<PromoCodeRedemption>().HasQueryFilter(r => r.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<Cart>().HasQueryFilter(c => c.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<Order>().HasQueryFilter(o => o.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<Payment>().HasQueryFilter(p => p.OrganizationId == CurrentOrganizationId);

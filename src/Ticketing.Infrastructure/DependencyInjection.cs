@@ -153,6 +153,7 @@ public static class DependencyInjection
         // Pricing. The engine is a pure function with no state, so a singleton is right.
         services.AddSingleton<IPricingEngine, PricingEngine>();
         services.AddScoped<IPriceRuleRepository, PriceRuleRepository>();
+        services.AddScoped<IPromoCodeStore, PromoCodeStore>();
         services.AddScoped<PriceRuleService>();
         services.AddScoped<QuoteService>();
 

@@ -830,6 +830,9 @@ namespace Ticketing.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("OrganizationId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<int?>("PerCustomerLimit")
+                        .HasColumnType("int");
+
                     b.Property<int>("Priority")
                         .HasColumnType("int");
 
@@ -859,6 +862,12 @@ namespace Ticketing.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("TicketTypeId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<int?>("TotalUseLimit")
+                        .HasColumnType("int");
+
+                    b.Property<int>("TotalUses")
+                        .HasColumnType("int");
+
                     b.Property<DateTimeOffset?>("ValidFrom")
                         .HasColumnType("datetimeoffset");
 
@@ -876,6 +885,59 @@ namespace Ticketing.Infrastructure.Persistence.Migrations
                     b.HasIndex("OrganizationId", "ProductId", "IsActive");
 
                     b.ToTable("PriceRules", (string)null);
+                });
+
+            modelBuilder.Entity("Ticketing.Domain.Pricing.PromoCodeRedemption", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("CustomerReference")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<Guid>("OrderId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("PriceRuleId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("RedeemedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset?>("ReturnedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<long>("Sequence")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Sequence"));
+
+                    b.HasKey("Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasKey("Id"), false);
+
+                    b.HasIndex("Sequence")
+                        .IsUnique();
+
+                    SqlServerIndexBuilderExtensions.IsClustered(b.HasIndex("Sequence"));
+
+                    b.HasIndex("PriceRuleId", "CustomerReference");
+
+                    b.HasIndex("PriceRuleId", "OrderId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_PromoCodeRedemptions_Rule_Order");
+
+                    b.ToTable("PromoCodeRedemptions", (string)null);
                 });
 
             modelBuilder.Entity("Ticketing.Domain.Venues.Venue", b =>

@@ -20,6 +20,7 @@ namespace Ticketing.Application.Pricing;
 /// <param name="ticketTypes">Ticket type persistence, for base prices.</param>
 /// <param name="venues">Venue persistence, for the tax jurisdiction.</param>
 /// <param name="tax">Stage 7 (ADR 0005).</param>
+/// <param name="promoCodes">Promo-code use counts, read advisorily at quote time.</param>
 /// <param name="tenantContext">The organization and channel the caller acts for.</param>
 /// <param name="timeProvider">The clock the quote is stamped with.</param>
 /// <remarks>
@@ -43,6 +44,7 @@ public sealed class QuoteService(
     ITicketTypeRepository ticketTypes,
     IVenueRepository venues,
     ITaxCalculator tax,
+    IPromoCodeStore promoCodes,
     ITenantContext tenantContext,
     TimeProvider timeProvider)
 {
@@ -80,9 +82,29 @@ public sealed class QuoteService(
 
         var configured = await rules.ListActiveAsync(productId, cancellationToken).ConfigureAwait(false);
 
-        var quote = engine.Calculate(
-            context,
-            [.. configured.Select(rule => rule.ToPriceRule())]);
+        // An exhausted code must not appear to apply. The count is advisory -- it can go stale
+        // between here and checkout, where the conditional consume is the authority -- but
+        // showing a buyer a discount that checkout will then refuse is worse than not showing it.
+        var applicable = new List<IPriceRule>(configured.Count);
+
+        foreach (var rule in configured)
+        {
+            if (rule.PromoCode is not null && (rule.TotalUseLimit is not null || rule.PerCustomerLimit is not null))
+            {
+                var customerUses = await promoCodes
+                    .CountCustomerUsesAsync(rule.Id, request.CustomerReference, cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (!rule.HasUsesRemaining(customerUses))
+                {
+                    continue;
+                }
+            }
+
+            applicable.Add(rule.ToPriceRule());
+        }
+
+        var quote = engine.Calculate(context, applicable);
 
         if (quote.IsFailure)
         {

@@ -84,6 +84,16 @@ public static class PricingErrors
         "PRICING_RULE_INVALID",
         "That pricing rule's configuration is not valid.");
 
+    /// <summary>A redemption was missing a required field.</summary>
+    public static readonly Error RedemptionIncomplete = new(
+        "PRICING_REDEMPTION_INCOMPLETE",
+        "A promo code redemption requires an organization, a rule, an order and a code.");
+
+    /// <summary>The promotional code has no uses left.</summary>
+    public static readonly Error PromoCodeExhausted = new(
+        "PRICING_PROMO_CODE_EXHAUSTED",
+        "That promotional code has no uses left.");
+
     /// <summary>No rule with that id exists on the product.</summary>
     public static readonly Error RuleNotFound = new(
         "PRICING_RULE_NOT_FOUND",
