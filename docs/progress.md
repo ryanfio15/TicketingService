@@ -209,6 +209,7 @@ Recorded here when small; as an ADR in `docs/design/adr/` when they shape the ar
 | 2026-12-18 | Fast loop is `dotnet test tests/Ticketing.UnitTests`, not `--filter Category=Unit` | The filter runs against every test project; `Ticketing.IntegrationTests` matches nothing and exits 8 ("zero tests ran"), failing the run with 0 failed tests. Project-scoping keeps MTP's no-tests-ran guard intact. |
 | 2026-12-19 | Integration tests were writing to the developer's database | `AddInfrastructure` read the connection string at registration time, so `WebApplicationFactory`'s override was ignored and 14 venues plus 17 audit rows leaked into the dev database. Same root cause already recorded above for JWT and health-check options. Fixed by resolving it from DI; every suite run since leaves the dev tables at zero. |
 | 2026-12-19 | Ticket type base price is nullable | Spec §12.6 refuses to publish a product with an unpriced ticket type, which only means something if an unpriced one is representable. Storing zero for "not priced yet" would make free admission and unfinished configuration indistinguishable. |
+| 2026-12-19 | Tax is a tax-service integration, behind `ITaxCalculator` | Maintainer's answer to the spec §14 open question. Contradicts spec §7 ("Phase 1 uses configured rates"), which should be amended. The port boundary is what §7 itself identifies as stable, so the configured-rate adapter stays as fallback and test implementation rather than being discarded. See [ADR 0005](design/adr/0005-tax-calculation-behind-a-port.md). |
 | 2026-12-19 | Disabled-user enforcement pulled forward from M4 into M2 | ADR 0004 deferred it on the premise that it needed the 60-second cache and therefore Redis. Wrong premise: it is one seek on the unique `(OrganizationId, Subject)` index M2 already created, and per-request SQL is stricter than a 60-second window. Leaving it would have shipped a `disable` endpoint that answers 200 while changing nothing — the same defect the ADR refused for invites. |
 | 2026-12-19 | Recorded user status is a deny list, not an allow list | Keycloak asserts roles, so a token whose subject has no local record still authorizes on its claims. The alternative — no record means no access — would lock out every machine token and every person provisioned in the provider but not yet here. `UserAccessStatus` has three states so `NoRecord` can never collapse into `Active`. |
 | 2026-12-19 | Authenticated requests now touch SQL on every endpoint | A consequence of the status check, accepted deliberately. `AuthenticationTests` needed a database as a result. Better paid now than retrofitted into M3's tuned hot paths. |
@@ -319,8 +320,14 @@ the worker is still a placeholder.
 From spec §14, still unresolved.
 
 - **Hosting target** for staging and production (home server, Azure, other). Needed by M6.
-- **Tax handling scope**: flat configured rates vs. a tax-service integration. **Needed by M3**,
-  which is next: pricing stage 7 cannot be built without knowing which it is.
+
+Resolved:
+
+- **Tax handling scope** — answered 2026-12-19: **a tax-service integration**, behind an
+  `ITaxCalculator` port, with the configured-rate adapter kept as the fallback and test
+  implementation. M3 is unblocked.
+  [ADR 0005](design/adr/0005-tax-calculation-behind-a-port.md). Two sub-questions remain and are
+  listed below; neither blocks M3.
 
 Raised during M2, for the maintainer:
 
@@ -334,3 +341,17 @@ Raised during M2, for the maintainer:
   an `IAuthorizationMiddlewareResultHandler`, which is a small change whenever it is wanted.
 - **The clustering rationale in CLAUDE.md and spec §3** is still misleading for SQL Server, as
   recorded under ADR 0001 below. Unchanged unilaterally: CLAUDE.md is the maintainer's document.
+
+Raised by the tax decision, for the maintainer ([ADR 0005](design/adr/0005-tax-calculation-behind-a-port.md)):
+
+- **Spec §7 contradicts the decision.** Stage 7 reads "Phase 1 uses configured rates; a
+  tax-service integration fits behind the same stage later", while §14 presented the same thing
+  as open. The maintainer settled it in favour of the integration, so §7 should be amended.
+  Flagged, not edited: the spec is the maintainer's document.
+- **Which tax provider.** No package is added until this is answered. Avalara, TaxJar and Stripe
+  Tax differ in whether they expect to own the transaction record, which decides whether they can
+  sit behind a pure calculation port at all.
+- **What happens when the tax service is down at checkout** — refuse the sale, fall back to
+  configured rates, or fall back and mark the order for review. Needed before checkout is built
+  in M4, not before M3. Whichever is chosen, the order must record which source produced its tax
+  lines, or a fallback-priced order cannot be found again.
