@@ -57,10 +57,8 @@ internal sealed class ProductRepository(TicketingDbContext context) : IProductRe
 /// Reads publish readiness from the catalog.
 /// </summary>
 /// <remarks>
-/// Ticket type counts are real. Slots arrive in the next M2 slice, so the future slot count is
-/// still zero and <c>POST /products/{id}/publish</c> correctly refuses a fully priced product
-/// with PRODUCT_NOT_SELLABLE_NO_FUTURE_SLOTS rather than publishing something with nothing to
-/// sell. The context is already scoped to the caller's organization by the global query filter.
+/// The context is already scoped to the caller's organization by the global query filter, so
+/// these counts cannot read another tenant's configuration.
 /// </remarks>
 /// <param name="context">The write-side context.</param>
 internal sealed class ProductReadinessReader(TicketingDbContext context) : IProductReadinessReader
@@ -85,11 +83,21 @@ internal sealed class ProductReadinessReader(TicketingDbContext context) : IProd
             .CountAsync(t => t.BasePriceAmount == null, cancellationToken)
             .ConfigureAwait(false);
 
-        _ = asOf;
+        // Only scheduled slots that have not already happened count. A product whose every
+        // occurrence is in the past, or cancelled, has nothing left to sell however complete
+        // the rest of its configuration looks.
+        var futureSlotCount = await context.Slots
+            .AsNoTracking()
+            .CountAsync(
+                s => s.ProductId == productId
+                    && s.Status == SlotStatus.Scheduled
+                    && s.StartsAt > asOf,
+                cancellationToken)
+            .ConfigureAwait(false);
 
         return new ProductReadiness(
             TicketTypeCount: ticketTypeCount,
             EveryTicketTypeHasAPrice: ticketTypeCount > 0 && unpricedCount == 0,
-            FutureSlotCount: 0);
+            FutureSlotCount: futureSlotCount);
     }
 }

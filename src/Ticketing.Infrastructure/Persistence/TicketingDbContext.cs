@@ -37,6 +37,9 @@ public sealed class TicketingDbContext : DbContext
     /// <summary>Admission categories, with base prices, belonging to products.</summary>
     public DbSet<TicketType> TicketTypes => Set<TicketType>();
 
+    /// <summary>Dated occurrences of products.</summary>
+    public DbSet<Slot> Slots => Set<Slot>();
+
     /// <summary>Append-only audit log.</summary>
     public DbSet<AuditEntry> AuditEntries => Set<AuditEntry>();
 
@@ -75,6 +78,7 @@ public sealed class TicketingDbContext : DbContext
         modelBuilder.Entity<Venue>().HasQueryFilter(v => v.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<Product>().HasQueryFilter(p => p.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<TicketType>().HasQueryFilter(t => t.OrganizationId == CurrentOrganizationId);
+        modelBuilder.Entity<Slot>().HasQueryFilter(s => s.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<AuditEntry>().HasQueryFilter(a => a.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<OutboxMessage>().HasQueryFilter(m => m.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<IdempotencyRecord>().HasQueryFilter(r => r.OrganizationId == CurrentOrganizationId);

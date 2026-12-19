@@ -78,7 +78,28 @@ public static class ErrorCatalog
         [TicketTypeErrors.QuantityRangeInvalid.Code] = HttpStatusCode.UnprocessableEntity,
         [TicketTypeErrors.CodeTaken.Code] = HttpStatusCode.Conflict,
 
+        // Slots: the dated occurrences, and the recurrence rules that generate them. An
+        // unusable rule is a malformed request (422); a clash with slots that already exist is
+        // a state conflict (409).
+        [SlotErrors.OrganizationRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [SlotErrors.ProductRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [SlotErrors.TimesInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [SlotErrors.SalesWindowInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [SlotErrors.RecurrenceDatesInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [SlotErrors.RecurrenceTooLong.Code] = HttpStatusCode.UnprocessableEntity,
+        [SlotErrors.RecurrenceTimesInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [SlotErrors.RecurrenceIntervalInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [SlotErrors.DurationInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [SlotErrors.RecurrenceMatchesNothing.Code] = HttpStatusCode.UnprocessableEntity,
+
+        // The caller must split the run, which is a change to the request they sent.
+        [SlotErrors.BatchTooLarge.Code] = HttpStatusCode.UnprocessableEntity,
+
+        [SlotErrors.CancelledIsReadOnly.Code] = HttpStatusCode.Conflict,
+        [SlotErrors.AlreadyExists.Code] = HttpStatusCode.Conflict,
+
         // Absent, or belonging to another tenant. 404 either way so ids cannot be probed.
+        [SlotErrors.NotFound.Code] = HttpStatusCode.NotFound,
         [TicketTypeErrors.NotFound.Code] = HttpStatusCode.NotFound,
         [VenueErrors.NotFound.Code] = HttpStatusCode.NotFound,
         [ProductErrors.NotFound.Code] = HttpStatusCode.NotFound,

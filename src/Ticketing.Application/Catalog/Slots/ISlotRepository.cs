@@ -1,0 +1,51 @@
+using Ticketing.Domain.Catalog;
+
+namespace Ticketing.Application.Catalog.Slots;
+
+/// <summary>Persistence for the <see cref="Slot"/> aggregate.</summary>
+public interface ISlotRepository
+{
+    /// <summary>Stages a batch of new slots for insert.</summary>
+    /// <param name="slots">The slots to add.</param>
+    void AddRange(IEnumerable<Slot> slots);
+
+    /// <summary>Loads a slot for modification.</summary>
+    /// <param name="id">The slot id.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The tracked slot, or null when it does not exist in this organization.</returns>
+    Task<Slot?> GetAsync(Guid id, CancellationToken cancellationToken);
+
+    /// <summary>Reads one page of a product's slots in start order.</summary>
+    /// <param name="productId">The owning product.</param>
+    /// <param name="from">Earliest start to include, or null for no lower bound.</param>
+    /// <param name="to">Latest start to include, exclusive, or null for no upper bound.</param>
+    /// <param name="afterStart">
+    /// Exclusive lower bound from the cursor, as a start instant and id pair, or null to start.
+    /// </param>
+    /// <param name="limit">Maximum rows to return.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>Up to <paramref name="limit"/> slots, ordered by start then id.</returns>
+    Task<IReadOnlyList<Slot>> ListAsync(
+        Guid productId,
+        DateTimeOffset? from,
+        DateTimeOffset? to,
+        (DateTimeOffset StartsAt, Guid Id)? afterStart,
+        int limit,
+        CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Returns which of the given start instants a product already has slots for.
+    /// </summary>
+    /// <param name="productId">The owning product.</param>
+    /// <param name="starts">The candidate start instants.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The subset of <paramref name="starts"/> that already exist.</returns>
+    /// <remarks>
+    /// Used to refuse a bulk create before writing anything, so re-running a recurrence rule
+    /// reports a clear conflict instead of relying on the unique index to abort mid-insert.
+    /// </remarks>
+    Task<IReadOnlyCollection<DateTimeOffset>> ExistingStartsAsync(
+        Guid productId,
+        IReadOnlyCollection<DateTimeOffset> starts,
+        CancellationToken cancellationToken);
+}

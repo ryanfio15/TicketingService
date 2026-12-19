@@ -52,6 +52,61 @@ public static class Cursor
             return Result<Guid?>.Failure(PaginationErrors.CursorInvalid);
         }
     }
+
+    /// <summary>Encodes a timestamp and id pair as a cursor.</summary>
+    /// <param name="timestamp">The last item's ordering timestamp.</param>
+    /// <param name="id">The last item's id, which breaks ties on equal timestamps.</param>
+    /// <returns>An opaque cursor string.</returns>
+    /// <remarks>
+    /// For endpoints ordered by time rather than by id, such as a product's slots. The id is
+    /// carried alongside so a page boundary that falls between two items sharing one timestamp
+    /// neither repeats nor skips either of them.
+    /// </remarks>
+    public static string Encode(DateTimeOffset timestamp, Guid id)
+    {
+        var bytes = new byte[24];
+        BitConverter.TryWriteBytes(bytes.AsSpan(0, 8), timestamp.UtcTicks);
+        id.TryWriteBytes(bytes.AsSpan(8, 16));
+
+        return Base64Url.EncodeToString(bytes);
+    }
+
+    /// <summary>Decodes a cursor back to a timestamp and id pair.</summary>
+    /// <param name="cursor">The cursor supplied by the caller, if any.</param>
+    /// <returns>
+    /// The decoded pair, or a failure when the cursor is malformed. A null or empty cursor is
+    /// not an error: it means "start at the beginning" and yields null.
+    /// </returns>
+    public static Result<(DateTimeOffset Timestamp, Guid Id)?> DecodeTimestamped(string? cursor)
+    {
+        if (string.IsNullOrWhiteSpace(cursor))
+        {
+            return Result<(DateTimeOffset, Guid)?>.Success(null);
+        }
+
+        try
+        {
+            var bytes = Base64Url.DecodeFromChars(cursor);
+            if (bytes.Length != 24)
+            {
+                return Result<(DateTimeOffset, Guid)?>.Failure(PaginationErrors.CursorInvalid);
+            }
+
+            var ticks = BitConverter.ToInt64(bytes, 0);
+            if (ticks < 0 || ticks > DateTimeOffset.MaxValue.UtcTicks)
+            {
+                return Result<(DateTimeOffset, Guid)?>.Failure(PaginationErrors.CursorInvalid);
+            }
+
+            return Result<(DateTimeOffset, Guid)?>.Success((
+                new DateTimeOffset(ticks, TimeSpan.Zero),
+                new Guid(bytes.AsSpan(8, 16))));
+        }
+        catch (FormatException)
+        {
+            return Result<(DateTimeOffset, Guid)?>.Failure(PaginationErrors.CursorInvalid);
+        }
+    }
 }
 
 /// <summary>Error codes raised while paginating.</summary>
