@@ -5,12 +5,58 @@ Spec: `docs/design/phase1.md`.
 
 ## Current milestone
 
+**M4 Orders and payments** — code complete 2026-12-19. One exit criterion met; the second needs
+the maintainer (see below).
+
+574 tests green (234 unit, 340 integration), `dotnet build -warnaserror` clean,
+`dotnet format` clean.
+
+### M4 Done
+
+- [x] **Idempotency store, filter and purge.** `Idempotency-Key` enforced on carts, cart items and
+      checkout. The race between two concurrent retries is resolved by the unique index rejecting
+      the second insert, not a read-then-write. Only 2xx outcomes are stored for replay: replaying
+      a stale 409 would be worse than letting the client try again. In-progress records are purged
+      after 15 minutes so a dead request cannot lock a client out of retrying for a day.
+
+- [x] **Carts.** Each line owns the hold protecting it, and the cart lives as long as its holds.
+      The channel is bound from the token at creation and never changes, so a cart cannot be
+      priced at a partner's net rate and checked out as a direct sale.
+
+- [x] **Orders with the spec section 9 state machine**, and prices frozen onto each line as the
+      JSON the engine produced (invariant 4). Refunds read those figures back rather than
+      recomputing them.
+
+- [x] **The checkout saga.** Holds verified and extended, basket re-priced, order and cart
+      committed together, then the payment intent. Each ordering choice is about which failure is
+      survivable; the reasoning is on `CheckoutService`.
+
+- [x] **Payment gateway port, in-memory fake and Stripe adapter.** No card data crosses the
+      boundary (invariant 6). The fake enforces provider-like idempotency and refuses to
+      over-refund, because those are the behaviours the saga depends on.
+
+- [x] **Outbox and inbox.** Events are staged by the same `SaveChanges` as the change they
+      describe (invariant 5) and published by the worker; webhook deliveries are deduplicated by
+      the provider's event id through a unique index.
+
+- [x] **Webhooks.** Signature-verified and anonymous, because a provider has no token. The status
+      code is the retry instruction: 200 handled or already seen, 500 transient, 400 bad signature
+      and never worth retrying.
+
+- [x] **Reconciler.** Answers "the webhook never arrived" and "the instance crashed mid-step". The
+      only component that treats the provider rather than this database as the source of truth
+      about money. When the provider is unreachable it changes nothing, because guessing either
+      way is worse than another pass.
+
+- [x] **Promo-code use limits.** Closes the gap M3 recorded. Conditional increment in the order's
+      transaction; 200 concurrent orders against a 100-use code grant exactly 100. A void returns
+      the use, a refund does not.
+
+### M3 Done
+
 **M3 Inventory and pricing** — complete 2026-12-19. Exit criterion met.
 
 *Exit criterion:* the 1,000-parallel-holds test passes.
-
-520 tests green (234 unit, 286 integration), `dotnet build -warnaserror` clean,
-`dotnet format` clean.
 
 ### M3 Done
 
@@ -175,6 +221,24 @@ Spec: `docs/design/phase1.md`.
 
 ### Exit criteria
 
+**M4.** An end-to-end purchase in Stripe test mode, and every failure case in spec section 9 with
+a passing test.
+
+- [x] Every spec section 9 failure row has a test: card declined (order stays `PendingPayment`
+      with holds intact), buyer abandons (reconciler expires it and releases the units), payment
+      succeeds after the holds went (refunded automatically, `RefundedUnavailable`, never
+      oversold), webhook never arrives (reconciler applies the real status), client times out on
+      checkout (same key replays the same order; a *different* key still returns the same order,
+      because the cart's own guard is what stops one cart becoming two), and instance crashes
+      mid-step (every step is a committed transaction, and the reconciler finishes it).
+- [ ] **End-to-end purchase in Stripe test mode — needs the maintainer.** It requires real
+      test-mode keys, which this environment does not have and should not be given. The adapter
+      and the configuration switch are written; the steps are in
+      [docs/demos/m4-stripe-test-mode.md](demos/m4-stripe-test-mode.md). The same pipeline is
+      covered end to end by `PurchaseFlowTests` against the in-memory adapter, which CLAUDE.md
+      requires for automated tests, so what the manual run adds is confidence in the adapter and
+      in Stripe's real signature verification — not in the saga.
+
 **M3.** The 1,000-parallel-holds test passes.
 
 - [x] `PlaceHold_With1000ParallelBuyersOn100Units_Grants100AndCountersReconcile` starts all 1,000
@@ -206,9 +270,20 @@ Spec: `docs/design/phase1.md`.
 Known cosmetic issue: the runners annotate every run because `actions/upload-artifact@v5`
 still targets Node.js 20. There is no newer version; it clears when upstream ships one.
 
-### Carried into M4
+### Carried into M5
 
 Deferred deliberately, each with the milestone that picks it up:
+
+- **Ticket issuance** hangs off the `order.confirmed` outbox event (spec section 10). The
+  confirmation path queues the event inside its transaction; nothing consumes it yet.
+- **Refunds, voids and exchanges** (`AfterSaleController`). `Order.Refund` and the promo-code
+  return path exist and are tested, but no endpoint calls them.
+- **Returning a promo-code use on void** is implemented and tested in the store; wiring it to the
+  void endpoint is M5, since that endpoint does not exist yet.
+- **`RequiresTaxReview` has no report yet.** The flag is set and indexed; the reconciliation report
+  that selects on it is M6 (ADR 0005).
+
+### Was carried into M4
 
 - **Pricing rule caching.** Spec section 7 caches a product's rules in memory and Redis, keyed by
   product and rule-set version. Today a quote reads them once from an indexed query. Added when
@@ -266,8 +341,8 @@ Deferred deliberately, each with the milestone that picks it up:
 | M1 Foundation | Complete, merged |
 | M2 Catalog and admin | Complete 2026-12-19. Exit criterion met. |
 | M3 Inventory and pricing | Complete 2026-12-19. Exit criterion met. |
-| M4 Orders and payments | Next |
-| M5 Tickets and after-sale | Not started |
+| M4 Orders and payments | Code complete 2026-12-19. Stripe test-mode run outstanding. |
+| M5 Tickets and after-sale | Next |
 | M6 Channels and readiness | Not started |
 
 ## Decisions made

@@ -1,0 +1,173 @@
+# M4 demo: an end-to-end purchase in Stripe test mode
+
+M4's second exit criterion is "end-to-end purchase in Stripe test mode". **This one has to be run
+by the maintainer**, because it needs real Stripe test keys. The automated suite covers the same
+pipeline against the in-memory adapter, as CLAUDE.md requires — a suite that depends on a third
+party's sandbox fails for reasons that have nothing to do with the code.
+
+Every command here is Windows PowerShell 5.1.
+
+## What is already proven without Stripe
+
+574 automated tests, including `PurchaseFlowTests`, drive cart → hold → checkout → payment →
+webhook → confirmed order over HTTP against real SQL Server. What this demo adds is only the
+adapter: that `StripePaymentGateway` talks to Stripe correctly, and that Stripe's real webhook
+signature verifies. The saga itself is already covered.
+
+## 1. Get test keys
+
+From the Stripe dashboard in **test mode**: the secret key (`sk_test_…`) and, after step 3, the
+webhook signing secret (`whsec_…`).
+
+## 2. Store them as user secrets
+
+Never in `appsettings*.json`, which CLAUDE.md forbids and which would commit them.
+
+```powershell
+cd src\Ticketing.Api
+dotnet user-secrets set "Payments:Provider" "stripe"
+dotnet user-secrets set "Payments:Stripe:SecretKey" "sk_test_REPLACE_ME"
+cd ..\..
+```
+
+## 3. Forward webhooks to the local API
+
+Stripe cannot reach `localhost`, so its CLI tunnels the callbacks.
+
+```powershell
+stripe login
+stripe listen --forward-to http://localhost:5070/api/v1/webhooks/payments/stripe
+```
+
+That prints a signing secret. Store it, then restart the API so it is picked up:
+
+```powershell
+cd src\Ticketing.Api
+dotnet user-secrets set "Payments:Stripe:WebhookSecret" "whsec_REPLACE_ME"
+cd ..\..
+```
+
+## 4. Start the stack
+
+Leave `stripe listen` running in its own window.
+
+```powershell
+docker compose up -d
+dotnet run --project src\Ticketing.Api
+```
+
+## 5. Create something to sell
+
+The seeded organization and a product with a priced ticket type and a slot are needed first. Get a
+token from Keycloak, then drive the catalog endpoints:
+
+```powershell
+$token = (Invoke-RestMethod -Method Post `
+    -Uri "http://localhost:8180/realms/ticketing/protocol/openid-connect/token" `
+    -Body @{
+        grant_type = "password"
+        client_id = "ticketing-admin"
+        username = "admin@example.test"
+        password = "admin"
+    }).access_token
+
+$headers = @{ Authorization = "Bearer $token" }
+
+$venue = Invoke-RestMethod -Method Post -Uri "http://localhost:5070/api/v1/venues" `
+    -Headers $headers -ContentType "application/json" `
+    -Body '{"name":"Demo Theatre","timeZoneId":"America/New_York","maxCapacity":200}'
+
+$product = Invoke-RestMethod -Method Post -Uri "http://localhost:5070/api/v1/products" `
+    -Headers $headers -ContentType "application/json" `
+    -Body (@{ venueId = $venue.id; name = "Demo Show"; kind = "Event"; defaultSlotCapacity = 100 } | ConvertTo-Json)
+
+Invoke-RestMethod -Method Post -Headers $headers -ContentType "application/json" `
+    -Uri "http://localhost:5070/api/v1/products/$($product.id)/ticket-types" `
+    -Body '{"code":"ADULT","name":"Adult","basePrice":{"amount":"25.00","currency":"USD"},"minPerOrder":1,"maxPerOrder":10}'
+
+Invoke-RestMethod -Method Post -Headers $headers -ContentType "application/json" `
+    -Uri "http://localhost:5070/api/v1/products/$($product.id)/slots" `
+    -Body '{"startDate":"2027-06-01","endDate":"2027-06-01","firstStartTime":"19:30","lastStartTime":"19:30","intervalMinutes":0,"durationMinutes":120,"salesCloseMinutesBeforeStart":0}'
+
+Invoke-RestMethod -Method Post -Headers $headers -ContentType "application/json" `
+    -Uri "http://localhost:5070/api/v1/products/$($product.id)/publish"
+
+$slots = Invoke-RestMethod -Headers $headers `
+    -Uri "http://localhost:5070/api/v1/products/$($product.id)/slots"
+$slotId = $slots.items[0].id
+$ticketTypes = Invoke-RestMethod -Headers $headers `
+    -Uri "http://localhost:5070/api/v1/products/$($product.id)/ticket-types"
+$ticketTypeId = $ticketTypes.items[0].id
+```
+
+## 6. Buy something
+
+```powershell
+$cart = Invoke-RestMethod -Method Post -Uri "http://localhost:5070/api/v1/carts" `
+    -Headers ($headers + @{ "Idempotency-Key" = [guid]::NewGuid().ToString() }) `
+    -ContentType "application/json" -Body '{}'
+
+Invoke-RestMethod -Method Post -Uri "http://localhost:5070/api/v1/carts/$($cart.id)/items" `
+    -Headers ($headers + @{ "Idempotency-Key" = [guid]::NewGuid().ToString() }) `
+    -ContentType "application/json" `
+    -Body (@{ slotId = $slotId; ticketTypeId = $ticketTypeId; quantity = 2 } | ConvertTo-Json)
+
+$checkout = Invoke-RestMethod -Method Post `
+    -Uri "http://localhost:5070/api/v1/carts/$($cart.id)/checkout" `
+    -Headers ($headers + @{ "Idempotency-Key" = [guid]::NewGuid().ToString() })
+
+$checkout.order.status        # PendingPayment
+$checkout.clientSecret        # pi_..._secret_...
+```
+
+## 7. Pay the intent
+
+The client secret is what a browser would hand to Stripe's Payment Element. For the demo, confirm
+it with the CLI instead, using Stripe's test card:
+
+```powershell
+$intentId = ($checkout.clientSecret -split "_secret_")[0]
+stripe payment_intents confirm $intentId --payment-method pm_card_visa
+```
+
+`stripe listen` should show `payment_intent.succeeded` being forwarded, and the API should log the
+webhook being applied.
+
+## 8. Check what happened
+
+```powershell
+$order = Invoke-RestMethod -Headers $headers `
+    -Uri "http://localhost:5070/api/v1/orders/$($checkout.order.id)"
+
+$order.status                 # Confirmed
+$order.confirmedAt            # set
+$order.payment.status         # Succeeded
+$order.lines[0].breakdown     # the frozen breakdown, read back not recomputed
+
+Invoke-RestMethod -Headers $headers `
+    -Uri "http://localhost:5070/api/v1/slots/$slotId/availability"
+# sold 2, held 0 -- the holds converted
+```
+
+## What to look for
+
+- **`Confirmed`, not `PendingPayment`.** The webhook arrived, verified, and was applied.
+- **`sold` moved from 0 to 2 and `held` back to 0.** The holds converted rather than being
+  released or left behind.
+- **Replaying the webhook changes nothing.** `stripe events resend <event_id>` should leave `sold`
+  at 2: the inbox deduplicates on Stripe's event id.
+- **A forged webhook is refused.** Posting a body with a wrong `Stripe-Signature` returns 400 and
+  confirms nothing.
+
+## Clearing up
+
+```powershell
+cd src\Ticketing.Api
+dotnet user-secrets remove "Payments:Provider"
+dotnet user-secrets remove "Payments:Stripe:SecretKey"
+dotnet user-secrets remove "Payments:Stripe:WebhookSecret"
+cd ..\..
+```
+
+Removing `Payments:Provider` returns the API to the in-memory adapter, which is what the tests and
+local development use.
