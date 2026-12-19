@@ -31,6 +31,10 @@ internal sealed class CartConfiguration : IEntityTypeConfiguration<Cart>
             items.WithOwner().HasForeignKey("CartId");
             items.HasKey(i => i.Id);
 
+            // The id is assigned in the domain, like every other key here. Without this EF treats
+            // a Guid key as store-generated and plans the write accordingly.
+            items.Property(i => i.Id).ValueGeneratedNever();
+
             items.Property(i => i.SlotId).IsRequired();
             items.Property(i => i.TicketTypeId).IsRequired();
             items.Property(i => i.Quantity).IsRequired();
@@ -79,6 +83,7 @@ internal sealed class OrderConfiguration : IEntityTypeConfiguration<Order>
             lines.ToTable("OrderLines");
             lines.WithOwner().HasForeignKey("OrderId");
             lines.HasKey(l => l.Id);
+            lines.Property(l => l.Id).ValueGeneratedNever();
 
             lines.Property(l => l.SlotId).IsRequired();
             lines.Property(l => l.TicketTypeId).IsRequired();

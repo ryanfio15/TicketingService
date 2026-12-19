@@ -11,6 +11,20 @@
     </PackageReference>
   </ItemGroup>
 
+  <!--
+    The integration tests drive the in-memory payment gateway's settle and sign helpers, which
+    are the seam that stands in for a buyer paying at the provider. Exposing them through
+    InternalsVisibleTo keeps the adapter internal to production code: nothing outside this
+    assembly should be able to mark a payment settled.
+  -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="Ticketing.IntegrationTests" />
+  </ItemGroup>
+
+  <ItemGroup Label="Payments">
+    <PackageReference Include="Stripe.net" />
+  </ItemGroup>
+
   <ItemGroup Label="Cache and messaging">
     <PackageReference Include="StackExchange.Redis" />
     <PackageReference Include="RabbitMQ.Client" />

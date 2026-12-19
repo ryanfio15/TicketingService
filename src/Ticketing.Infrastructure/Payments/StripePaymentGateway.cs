@@ -1,0 +1,227 @@
+using System.Globalization;
+using Microsoft.Extensions.Configuration;
+using Stripe;
+using Ticketing.Application.Payments;
+using Ticketing.Domain.Common;
+using Ticketing.Domain.Orders;
+using Ticketing.Domain.Payments;
+using DomainPaymentStatus = Ticketing.Domain.Payments.PaymentStatus;
+
+namespace Ticketing.Infrastructure.Payments;
+
+/// <summary>
+/// Stripe adapter, in test mode for Phase 1 (docs/design/phase1.md section 9).
+/// </summary>
+/// <param name="configuration">Application configuration, for the keys.</param>
+/// <param name="timeProvider">The clock.</param>
+/// <remarks>
+/// <para>
+/// <strong>No card data passes through here</strong> (CLAUDE.md invariant 6). This creates an
+/// intent and hands back a client secret; the browser collects the card in Stripe's own hosted
+/// fields and posts it straight to Stripe. The API never sees a card number, which is what keeps
+/// PCI scope at SAQ A.
+/// </para>
+/// <para>
+/// Amounts go to Stripe as integer minor units, converted once here at the boundary (spec
+/// section 9). Everything inside the application stays <c>decimal</c>, because a currency's minor
+/// unit is a presentation detail of this provider's API, not a property of money.
+/// </para>
+/// <para>
+/// <strong>Not covered by automated tests.</strong> CLAUDE.md requires the suite to use the fake,
+/// so this adapter is exercised by the manual test-mode run in <c>docs/demos</c>. That is a real
+/// gap and it is deliberate: a CI run that fails because Stripe's sandbox is slow teaches nothing.
+/// </para>
+/// </remarks>
+internal sealed class StripePaymentGateway : IPaymentGateway
+{
+    private readonly string _webhookSecret;
+    private readonly PaymentIntentService _intents;
+    private readonly RefundService _refunds;
+    private readonly TimeProvider _timeProvider;
+
+    public StripePaymentGateway(IConfiguration configuration, TimeProvider timeProvider)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+
+        var secretKey = configuration["Payments:Stripe:SecretKey"]
+            ?? throw new InvalidOperationException(
+                "Payments:Stripe:SecretKey is not configured. Set it with dotnet user-secrets, "
+                + "never in appsettings (CLAUDE.md).");
+
+        _webhookSecret = configuration["Payments:Stripe:WebhookSecret"]
+            ?? throw new InvalidOperationException(
+                "Payments:Stripe:WebhookSecret is not configured. Without it no webhook can be "
+                + "verified, and an unverified webhook would let anyone confirm an order.");
+
+        var client = new StripeClient(secretKey);
+        _intents = new PaymentIntentService(client);
+        _refunds = new RefundService(client);
+        _timeProvider = timeProvider;
+    }
+
+    /// <inheritdoc />
+    public string Provider => "stripe";
+
+    /// <inheritdoc />
+    public async Task<Result<PaymentIntentResult>> CreateIntentAsync(
+        Order order,
+        string idempotencyKey,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(order);
+
+        var currency = Currency.FromCode(order.Currency);
+        if (currency.IsFailure)
+        {
+            return Result<PaymentIntentResult>.Failure(PaymentErrors.Incomplete);
+        }
+
+        try
+        {
+            var intent = await _intents.CreateAsync(
+                new PaymentIntentCreateOptions
+                {
+                    Amount = ToMinorUnits(order.Total, currency.Value),
+                    Currency = order.Currency.ToLowerInvariant(),
+                    // Stripe's own idempotency, keyed by the order, so a retried checkout returns
+                    // the same intent rather than a second one the buyer could also pay.
+                    Metadata = new Dictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        ["order_id"] = order.Id.ToString(),
+                        ["organization_id"] = order.OrganizationId.ToString(),
+                    },
+                    AutomaticPaymentMethods = new PaymentIntentAutomaticPaymentMethodsOptions
+                    {
+                        Enabled = true,
+                    },
+                },
+                new RequestOptions { IdempotencyKey = idempotencyKey },
+                cancellationToken).ConfigureAwait(false);
+
+            return Result<PaymentIntentResult>.Success(new PaymentIntentResult(
+                intent.Id,
+                intent.ClientSecret,
+                ToDomainStatus(intent.Status)));
+        }
+        catch (StripeException)
+        {
+            // Deliberately not surfacing Stripe's message: it can carry request details, and the
+            // caller's correct response is the same whatever it said -- the order stands, the
+            // holds are live, and they may retry.
+            return Result<PaymentIntentResult>.Failure(PaymentErrors.ProviderUnavailable);
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<Result<DomainPaymentStatus>> GetStatusAsync(
+        string providerRef,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var intent = await _intents
+                .GetAsync(providerRef, cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+
+            return Result<DomainPaymentStatus>.Success(ToDomainStatus(intent.Status));
+        }
+        catch (StripeException)
+        {
+            return Result<DomainPaymentStatus>.Failure(PaymentErrors.ProviderUnavailable);
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<Result<RefundResult>> RefundAsync(
+        string providerRef,
+        Money amount,
+        string idempotencyKey,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var refund = await _refunds.CreateAsync(
+                new RefundCreateOptions
+                {
+                    PaymentIntent = providerRef,
+                    Amount = ToMinorUnits(amount.Amount, amount.Currency),
+                },
+                new RequestOptions { IdempotencyKey = idempotencyKey },
+                cancellationToken).ConfigureAwait(false);
+
+            return Result<RefundResult>.Success(new RefundResult(refund.Id, amount));
+        }
+        catch (StripeException)
+        {
+            return Result<RefundResult>.Failure(PaymentErrors.ProviderUnavailable);
+        }
+    }
+
+    /// <inheritdoc />
+    public Result<WebhookEvent> VerifyAndParseWebhook(
+        string body,
+        IReadOnlyDictionary<string, string> headers)
+    {
+        ArgumentNullException.ThrowIfNull(headers);
+
+        if (!headers.TryGetValue("Stripe-Signature", out var signature))
+        {
+            return Result<WebhookEvent>.Failure(PaymentErrors.WebhookSignatureInvalid);
+        }
+
+        try
+        {
+            // Verified against the raw body. Stripe signs the exact bytes, so the controller reads
+            // the stream as text and never lets model binding near it.
+            var stripeEvent = EventUtility.ConstructEvent(body, signature, _webhookSecret);
+
+            if (stripeEvent.Data.Object is not PaymentIntent intent)
+            {
+                // An event about something other than a payment intent. Reported as a no-op
+                // success upstream rather than an error, because Stripe sends many event types
+                // and only some concern this API.
+                return Result<WebhookEvent>.Success(new WebhookEvent(
+                    stripeEvent.Id,
+                    stripeEvent.Type,
+                    string.Empty,
+                    DomainPaymentStatus.Pending,
+                    null));
+            }
+
+            return Result<WebhookEvent>.Success(new WebhookEvent(
+                stripeEvent.Id,
+                stripeEvent.Type,
+                intent.Id,
+                ToDomainStatus(intent.Status),
+                intent.LastPaymentError?.Code));
+        }
+        catch (StripeException)
+        {
+            return Result<WebhookEvent>.Failure(PaymentErrors.WebhookSignatureInvalid);
+        }
+    }
+
+    /// <summary>
+    /// Converts a decimal amount to the integer minor units Stripe expects.
+    /// </summary>
+    /// <remarks>
+    /// Rounded away from zero, matching the pricing engine, so the amount charged is the amount
+    /// quoted. Using the currency's own minor-unit count matters: sending 1000 for ¥1000 is
+    /// correct, while treating it as cents would charge a hundredth of the price.
+    /// </remarks>
+    private static long ToMinorUnits(decimal amount, Currency currency)
+    {
+        var factor = (decimal)Math.Pow(10, currency.MinorUnits);
+
+        return (long)Math.Round(amount * factor, MidpointRounding.AwayFromZero);
+    }
+
+    private static DomainPaymentStatus ToDomainStatus(string stripeStatus) => stripeStatus switch
+    {
+        "succeeded" => DomainPaymentStatus.Succeeded,
+        "canceled" => DomainPaymentStatus.Failed,
+        // Everything else -- requires_payment_method, requires_confirmation, requires_action,
+        // processing -- is a buyer who has not finished yet, not a failure.
+        _ => DomainPaymentStatus.Pending,
+    };
+}

@@ -8,7 +8,9 @@ using Ticketing.Domain.Common;
 using Ticketing.Domain.Idempotency;
 using Ticketing.Domain.Inventory;
 using Ticketing.Domain.Messaging;
+using Ticketing.Domain.Orders;
 using Ticketing.Domain.Organizations;
+using Ticketing.Domain.Payments;
 using Ticketing.Domain.Pricing;
 using Ticketing.Domain.Venues;
 
@@ -161,6 +163,45 @@ public static class ErrorCatalog
         [PricingErrors.NegativeTotal.Code] = HttpStatusCode.Conflict,
         [PricingErrors.TicketTypeUnpriced.Code] = HttpStatusCode.Conflict,
         [PricingErrors.RuleNotFound.Code] = HttpStatusCode.NotFound,
+
+        // Carts, orders and payments (spec section 9).
+        [CartErrors.OrganizationRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [CartErrors.CustomerReferenceInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [CartErrors.Empty.Code] = HttpStatusCode.Conflict,
+        [CartErrors.NotOpen.Code] = HttpStatusCode.Conflict,
+        [CartErrors.TooManyItems.Code] = HttpStatusCode.Conflict,
+        [CartErrors.NotFound.Code] = HttpStatusCode.NotFound,
+        [CartErrors.ItemNotFound.Code] = HttpStatusCode.NotFound,
+
+        [OrderErrors.Incomplete.Code] = HttpStatusCode.UnprocessableEntity,
+        [OrderErrors.NoLines.Code] = HttpStatusCode.UnprocessableEntity,
+        [OrderErrors.TotalNegative.Code] = HttpStatusCode.UnprocessableEntity,
+        [OrderErrors.RefundAmountInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [OrderErrors.NotFound.Code] = HttpStatusCode.NotFound,
+
+        // State conflicts. The request was well formed; the order simply cannot do that now.
+        [OrderErrors.InvalidState.Code] = HttpStatusCode.Conflict,
+        [OrderErrors.RefundExceedsTotal.Code] = HttpStatusCode.Conflict,
+        [OrderErrors.HoldLapsed.Code] = HttpStatusCode.Conflict,
+
+        // Spec section 9 names this one explicitly: checkout returns it with the new quote
+        // instead of silently charging a total the buyer never agreed to.
+        [OrderErrors.PriceChanged.Code] = HttpStatusCode.Conflict,
+
+        [PaymentErrors.Incomplete.Code] = HttpStatusCode.UnprocessableEntity,
+        [PaymentErrors.AmountInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [PaymentErrors.InvalidState.Code] = HttpStatusCode.Conflict,
+        [PaymentErrors.RefundExceedsPayment.Code] = HttpStatusCode.Conflict,
+        [PaymentErrors.NotFound.Code] = HttpStatusCode.NotFound,
+
+        // The provider could not be reached. 503 rather than 500: nothing here is broken, the
+        // dependency is, and the caller should retry rather than report a bug.
+        [PaymentErrors.ProviderUnavailable.Code] = HttpStatusCode.ServiceUnavailable,
+
+        // A webhook whose signature did not verify. 400 and never retryable.
+        [PaymentErrors.WebhookSignatureInvalid.Code] = HttpStatusCode.BadRequest,
+
+        [InboxErrors.Incomplete.Code] = HttpStatusCode.BadRequest,
 
         // Authenticated, and the token is sound, but this organization has withdrawn their
         // access. 403 rather than 401: re-authenticating would succeed and change nothing.

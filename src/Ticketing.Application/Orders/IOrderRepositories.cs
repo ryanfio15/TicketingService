@@ -69,6 +69,19 @@ public interface IOrderRepository
         int limit,
         CancellationToken cancellationToken);
 
+    /// <summary>Loads an order regardless of tenant, for the webhook path.</summary>
+    /// <param name="id">The order id.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The tracked order, or null.</returns>
+    /// <remarks>
+    /// <strong>The second deliberate cross-tenant read in this module</strong>, and it exists for
+    /// the same reason as <see cref="IPaymentRepository.GetByProviderRefAsync"/>: a provider
+    /// webhook authenticates with a signature, so the organization is not known until the payment
+    /// it names has been resolved. The caller must already hold that payment, so the order id is
+    /// not something a client can supply.
+    /// </remarks>
+    Task<Order?> GetCrossTenantAsync(Guid id, CancellationToken cancellationToken);
+
     /// <summary>Finds orders left pending payment too long, across all tenants.</summary>
     /// <param name="pendingSince">Orders created before this are candidates.</param>
     /// <param name="batchSize">Most orders to return.</param>

@@ -1,0 +1,332 @@
+using System.Globalization;
+using System.Text.Json;
+using Ticketing.Application.Abstractions;
+using Ticketing.Application.Auditing;
+using Ticketing.Application.Common;
+using Ticketing.Application.Inventory;
+using Ticketing.Application.Messaging;
+using Ticketing.Application.Payments;
+using Ticketing.Application.Pricing;
+using Ticketing.Domain.Common;
+using Ticketing.Domain.Inventory;
+using Ticketing.Domain.Messaging;
+using Ticketing.Domain.Orders;
+using Ticketing.Domain.Payments;
+
+namespace Ticketing.Application.Orders;
+
+/// <summary>
+/// The checkout saga: cart to order to payment intent (docs/design/phase1.md section 9).
+/// </summary>
+/// <param name="carts">Cart persistence.</param>
+/// <param name="orders">Order persistence.</param>
+/// <param name="payments">Payment persistence.</param>
+/// <param name="inventory">Hold verification and extension.</param>
+/// <param name="quotes">Re-pricing at checkout.</param>
+/// <param name="gateway">The payment provider.</param>
+/// <param name="outbox">Events published after the commit that produced them.</param>
+/// <param name="unitOfWork">Commit point.</param>
+/// <param name="auditLog">Audit trail.</param>
+/// <param name="tenantContext">The organization the caller acts for.</param>
+/// <param name="timeProvider">The clock.</param>
+/// <remarks>
+/// <para>
+/// A saga rather than a transaction, because the payment provider cannot join one. Each step
+/// commits on its own and each failure has a defined compensating step, so nothing is left
+/// half-done (spec section 9).
+/// </para>
+/// <para>
+/// The order of the steps is the design, and each ordering choice is about which failure is
+/// survivable. Holds are verified and extended before the order is written, because an order
+/// whose holds expire seconds later is worse than an extension that happened for an order that
+/// was never created. The payment intent is created after the order commits, because an intent
+/// for an order that does not exist is unreconcilable, whereas an order with no intent is simply
+/// an order the buyer has not paid for yet — which the reconciler and the expiry sweep both know
+/// how to finish.
+/// </para>
+/// </remarks>
+public sealed class CheckoutService(
+    ICartRepository carts,
+    IOrderRepository orders,
+    IPaymentRepository payments,
+    IInventoryRepository inventory,
+    QuoteService quotes,
+    IPaymentGateway gateway,
+    IOutbox outbox,
+    IUnitOfWork unitOfWork,
+    IAuditLog auditLog,
+    ITenantContext tenantContext,
+    TimeProvider timeProvider)
+{
+    /// <summary>Turns a cart into an order and starts its payment.</summary>
+    /// <param name="cartId">The cart to check out.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The order and the provider's client secret, or a conflict.</returns>
+    public async Task<Result<CheckoutResponse>> CheckoutAsync(
+        Guid cartId,
+        CancellationToken cancellationToken)
+    {
+        var cart = await carts.GetAsync(cartId, cancellationToken).ConfigureAwait(false);
+        if (cart is null)
+        {
+            return Result<CheckoutResponse>.Failure(CartErrors.NotFound);
+        }
+
+        // A cart that already became an order answers with that order. A client retrying with a
+        // fresh idempotency key would otherwise check the same held units out twice, and the
+        // honest reply is the order it already has rather than a refusal it cannot act on.
+        if (cart.Status == CartStatus.CheckedOut)
+        {
+            var existing = await orders.GetByCartAsync(cartId, cancellationToken).ConfigureAwait(false);
+
+            return existing is null
+                ? Result<CheckoutResponse>.Failure(CartErrors.NotOpen)
+                : Result<CheckoutResponse>.Success(await DescribeAsync(existing, null, cancellationToken)
+                    .ConfigureAwait(false));
+        }
+
+        if (cart.Status != CartStatus.Open)
+        {
+            return Result<CheckoutResponse>.Failure(CartErrors.NotOpen);
+        }
+
+        if (cart.Items.Count == 0)
+        {
+            return Result<CheckoutResponse>.Failure(CartErrors.Empty);
+        }
+
+        var now = timeProvider.GetUtcNow();
+
+        // Step 1: every hold must still be protecting its units. Checked before anything is
+        // written, because a lapsed hold means the inventory has already gone back on sale and
+        // the buyer must add the items again rather than be sold something nobody is holding.
+        foreach (var item in cart.Items)
+        {
+            var hold = await inventory.FindHoldAsync(item.HoldId, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (hold is null || hold.Status != HoldStatus.Active)
+            {
+                return Result<CheckoutResponse>.Failure(OrderErrors.HoldLapsed);
+            }
+        }
+
+        // Step 2: price the basket again. Spec section 9 refuses rather than silently charging a
+        // new figure, so a rule that expired between adding the items and paying for them is the
+        // buyer's decision to make, not ours.
+        var quote = await quotes
+            .QuoteAsync(
+                new QuoteRequest(
+                    [.. cart.Items.Select(i => new QuoteLineRequest(i.SlotId, i.TicketTypeId, i.Quantity))],
+                    CustomerReference: cart.CustomerReference),
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        if (quote.IsFailure)
+        {
+            return Result<CheckoutResponse>.Failure(quote.Error);
+        }
+
+        var quotedTotal = decimal.Parse(
+            quote.Value.Total.Amount, CultureInfo.InvariantCulture);
+
+        var cartTotal = cart.Items.Sum(i => i.QuotedUnitAmount * i.Quantity);
+
+        if (quotedTotal != cartTotal)
+        {
+            return Result<CheckoutResponse>.Failure(OrderErrors.PriceChanged);
+        }
+
+        // Step 3: extend the holds to cover the payment step. Best effort: an already-extended
+        // hold refuses a second extension by design, and a checkout retried after a lost response
+        // must not fail because the first attempt already did this.
+        foreach (var item in cart.Items)
+        {
+            await inventory
+                .ExtendHoldAsync(
+                    item.HoldId,
+                    now.AddMinutes(Hold.CheckoutHoldMinutes),
+                    now,
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        // Step 4: freeze the prices onto the order (invariant 4) and commit, together with the
+        // cart's transition and the outbox event, in one transaction.
+        var lines = new List<OrderLine>(cart.Items.Count);
+
+        foreach (var item in cart.Items)
+        {
+            var priced = quote.Value.Lines.First(
+                l => l.SlotId == item.SlotId && l.TicketTypeId == item.TicketTypeId);
+
+            var line = OrderLine.Freeze(
+                item.SlotId,
+                item.TicketTypeId,
+                item.HoldId,
+                item.Quantity,
+                decimal.Parse(priced.UnitPrice.Amount, CultureInfo.InvariantCulture),
+                decimal.Parse(priced.LineTotal.Amount, CultureInfo.InvariantCulture),
+                priced.UnitPrice.Currency,
+                JsonSerializer.Serialize(priced.Breakdown, JsonOptions));
+
+            if (line.IsFailure)
+            {
+                return Result<CheckoutResponse>.Failure(line.Error);
+            }
+
+            lines.Add(line.Value);
+        }
+
+        var order = Order.Create(
+            tenantContext.OrganizationId,
+            cart.Id,
+            cart.ChannelId,
+            cart.CustomerReference,
+            quote.Value.Total.Currency,
+            lines,
+            now,
+            // ADR 0005: a fallback-priced order is flagged for a finance review. It is not a
+            // fulfilment hold -- the tickets are issued either way.
+            requiresTaxReview: quote.Value.TaxSource == TaxSource.ConfiguredRateFallback);
+
+        if (order.IsFailure)
+        {
+            return Result<CheckoutResponse>.Failure(order.Error);
+        }
+
+        var checkedOut = cart.CheckOut(order.Value.Id);
+        if (checkedOut.IsFailure)
+        {
+            return Result<CheckoutResponse>.Failure(checkedOut.Error);
+        }
+
+        orders.Add(order.Value);
+
+        auditLog.Record(
+            nameof(Order),
+            order.Value.Id.ToString(),
+            "OrderCreated",
+            after: OrderSnapshot(order.Value));
+
+        // A free order has nothing to pay, so spec section 9 skips the provider entirely and
+        // confirms inside this transaction. Asking a payment provider for a zero-amount intent is
+        // both pointless and, for most providers, an error.
+        var isFree = order.Value.Total == 0m;
+
+        if (isFree)
+        {
+            var confirmed = order.Value.Confirm(now);
+            if (confirmed.IsFailure)
+            {
+                return Result<CheckoutResponse>.Failure(confirmed.Error);
+            }
+
+            outbox.Queue("order.confirmed", OrderEvent(order.Value));
+        }
+        else
+        {
+            outbox.Queue("order.created", OrderEvent(order.Value));
+        }
+
+        await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+        if (isFree)
+        {
+            // Converting the holds happens after the commit for the same reason it does on the
+            // webhook path: it is conditional SQL on its own connection, and an order confirmed
+            // with unconverted holds is recoverable by the reconciler, whereas converted holds
+            // with no order is not.
+            await ConvertHoldsAsync(order.Value, cancellationToken).ConfigureAwait(false);
+
+            return Result<CheckoutResponse>.Success(
+                await DescribeAsync(order.Value, null, cancellationToken).ConfigureAwait(false));
+        }
+
+        // Step 5: ask the provider for an intent, keyed by the order id so a retry returns the
+        // same intent rather than a second one the buyer could also pay (spec section 9).
+        var intent = await gateway
+            .CreateIntentAsync(order.Value, order.Value.Id.ToString(), cancellationToken)
+            .ConfigureAwait(false);
+
+        if (intent.IsFailure)
+        {
+            // The order stands, in PendingPayment, with its holds live. The client can retry
+            // checkout and get the same order, and the expiry sweep tidies up if they do not.
+            // Failing the request without unwinding the order is the right trade: unwinding would
+            // mean releasing inventory the buyer may be about to pay for.
+            return Result<CheckoutResponse>.Failure(intent.Error);
+        }
+
+        var payment = Payment.Start(
+            tenantContext.OrganizationId,
+            order.Value.Id,
+            gateway.Provider,
+            intent.Value.ProviderRef,
+            order.Value.Total,
+            order.Value.Currency,
+            now);
+
+        if (payment.IsFailure)
+        {
+            return Result<CheckoutResponse>.Failure(payment.Error);
+        }
+
+        payments.Add(payment.Value);
+        await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+        return Result<CheckoutResponse>.Success(
+            await DescribeAsync(order.Value, intent.Value.ClientSecret, cancellationToken)
+                .ConfigureAwait(false));
+    }
+
+    /// <summary>Moves an order's held units to sold.</summary>
+    /// <param name="order">The confirmed order.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>True when every hold converted.</returns>
+    /// <remarks>
+    /// Returns false when a hold had already lapsed, which spec section 9's late-payment case
+    /// turns into an automatic refund. Never oversells to keep a payment.
+    /// </remarks>
+    internal async Task<bool> ConvertHoldsAsync(Order order, CancellationToken cancellationToken)
+    {
+        var allConverted = true;
+
+        foreach (var line in order.Lines)
+        {
+            var converted = await inventory
+                .ConvertHoldAsync(line.HoldId, timeProvider.GetUtcNow(), cancellationToken)
+                .ConfigureAwait(false);
+
+            if (!converted)
+            {
+                allConverted = false;
+            }
+        }
+
+        return allConverted;
+    }
+
+    private async Task<CheckoutResponse> DescribeAsync(
+        Order order,
+        string? clientSecret,
+        CancellationToken cancellationToken)
+    {
+        var payment = await payments.GetByOrderAsync(order.Id, cancellationToken)
+            .ConfigureAwait(false);
+
+        return new CheckoutResponse(OrderMapping.ToResponse(order, payment), clientSecret);
+    }
+
+    private static string OrderSnapshot(Order order) =>
+        $$"""
+        {"total":{{order.Total.ToString(CultureInfo.InvariantCulture)}},"currency":"{{order.Currency}}","status":"{{order.Status}}","lines":{{order.Lines.Count}}}
+        """;
+
+    private static string OrderEvent(Order order) =>
+        $$"""
+        {"orderId":"{{order.Id}}","organizationId":"{{order.OrganizationId}}","total":{{order.Total.ToString(CultureInfo.InvariantCulture)}},"currency":"{{order.Currency}}","status":"{{order.Status}}"}
+        """;
+
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+}

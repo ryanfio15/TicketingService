@@ -85,6 +85,10 @@ internal sealed class OrderRepository(TicketingDbContext context) : IOrderReposi
     }
 
     /// <inheritdoc />
+    public Task<Order?> GetCrossTenantAsync(Guid id, CancellationToken cancellationToken) =>
+        context.Orders.IgnoreQueryFilters().FirstOrDefaultAsync(o => o.Id == id, cancellationToken);
+
+    /// <inheritdoc />
     public async Task<IReadOnlyList<Order>> ListStalePendingAsync(
         DateTimeOffset pendingSince,
         int batchSize,

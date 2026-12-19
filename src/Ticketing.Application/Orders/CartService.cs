@@ -1,0 +1,222 @@
+using Ticketing.Application.Abstractions;
+using Ticketing.Application.Common;
+using Ticketing.Application.Inventory;
+using Ticketing.Application.Pricing;
+using Ticketing.Domain.Common;
+using Ticketing.Domain.Orders;
+
+namespace Ticketing.Application.Orders;
+
+/// <summary>
+/// Shopping carts: opening one, and adding or removing the lines that hold inventory
+/// (docs/design/phase1.md section 9).
+/// </summary>
+/// <param name="carts">Cart persistence.</param>
+/// <param name="inventory">Hold placement and release.</param>
+/// <param name="quotes">Pricing, so a line can show a price when it is added.</param>
+/// <param name="unitOfWork">Commit point.</param>
+/// <param name="tenantContext">The organization and channel the caller acts for.</param>
+/// <param name="timeProvider">The clock.</param>
+public sealed class CartService(
+    ICartRepository carts,
+    InventoryService inventory,
+    QuoteService quotes,
+    IUnitOfWork unitOfWork,
+    ITenantContext tenantContext,
+    TimeProvider timeProvider)
+{
+    /// <summary>Opens a cart for the caller.</summary>
+    /// <param name="request">The optional buyer reference.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The empty cart.</returns>
+    public async Task<Result<CartResponse>> CreateAsync(
+        CreateCartRequest request,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var cart = Cart.Open(
+            tenantContext.OrganizationId,
+            // From the token. A cart that could choose its channel could be priced at a partner's
+            // net rate and then checked out as a direct sale.
+            tenantContext.ChannelId,
+            request.CustomerReference,
+            timeProvider.GetUtcNow());
+
+        if (cart.IsFailure)
+        {
+            return Result<CartResponse>.Failure(cart.Error);
+        }
+
+        carts.Add(cart.Value);
+        await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+        return Result<CartResponse>.Success(ToResponse(cart.Value));
+    }
+
+    /// <summary>Reads a cart.</summary>
+    /// <param name="id">The cart id.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The cart, or <see cref="CartErrors.NotFound"/>.</returns>
+    public async Task<Result<CartResponse>> GetAsync(Guid id, CancellationToken cancellationToken)
+    {
+        var cart = await carts.GetAsync(id, cancellationToken).ConfigureAwait(false);
+
+        return cart is null
+            ? Result<CartResponse>.Failure(CartErrors.NotFound)
+            : Result<CartResponse>.Success(ToResponse(cart));
+    }
+
+    /// <summary>Adds a line, placing a hold on the units.</summary>
+    /// <param name="cartId">The cart.</param>
+    /// <param name="request">The slot, ticket type and quantity.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The updated cart, or an inventory, pricing or state error.</returns>
+    /// <remarks>
+    /// <para>
+    /// The hold is placed first and the cart row written second. If the write failed after the
+    /// hold succeeded, the hold is orphaned and the sweep returns its units within fifteen
+    /// seconds — a small, self-healing loss. The other order would be worse: a cart line
+    /// referencing a hold that was never placed looks to every later step like protected
+    /// inventory that nothing is actually protecting.
+    /// </para>
+    /// <para>
+    /// The price is quoted for display only. Checkout prices the whole basket again, so nothing
+    /// downstream trusts the figure stored here.
+    /// </para>
+    /// </remarks>
+    public async Task<Result<CartResponse>> AddItemAsync(
+        Guid cartId,
+        AddCartItemRequest request,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var cart = await carts.GetAsync(cartId, cancellationToken).ConfigureAwait(false);
+        if (cart is null)
+        {
+            return Result<CartResponse>.Failure(CartErrors.NotFound);
+        }
+
+        if (cart.Status != CartStatus.Open)
+        {
+            return Result<CartResponse>.Failure(CartErrors.NotOpen);
+        }
+
+        // Priced before the hold, so a basket that cannot be priced never takes inventory out of
+        // circulation. An unpriced ticket type is a configuration fault, and holding units for it
+        // would withhold them from buyers who could actually be charged.
+        var quote = await quotes
+            .QuoteAsync(
+                new QuoteRequest(
+                    [new QuoteLineRequest(request.SlotId, request.TicketTypeId, request.Quantity)],
+                    CustomerReference: cart.CustomerReference),
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        if (quote.IsFailure)
+        {
+            return Result<CartResponse>.Failure(quote.Error);
+        }
+
+        var hold = await inventory
+            .PlaceHoldAsync(
+                request.SlotId,
+                new PlaceHoldRequest(request.TicketTypeId, request.Quantity),
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        if (hold.IsFailure)
+        {
+            return Result<CartResponse>.Failure(hold.Error);
+        }
+
+        var line = quote.Value.Lines[0];
+
+        var added = cart.AddItem(
+            request.SlotId,
+            request.TicketTypeId,
+            request.Quantity,
+            hold.Value.Id,
+            decimal.Parse(line.UnitPrice.Amount, System.Globalization.CultureInfo.InvariantCulture),
+            line.UnitPrice.Currency);
+
+        if (added.IsFailure)
+        {
+            // The cart refused the line after the units were taken, so give them straight back
+            // rather than leaving the sweep to notice in fifteen seconds.
+            await inventory.ReleaseHoldAsync(hold.Value.Id, cancellationToken).ConfigureAwait(false);
+
+            return Result<CartResponse>.Failure(added.Error);
+        }
+
+        await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+        return Result<CartResponse>.Success(ToResponse(cart));
+    }
+
+    /// <summary>Removes a line, releasing its hold.</summary>
+    /// <param name="cartId">The cart.</param>
+    /// <param name="itemId">The line to remove.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The updated cart, or a not-found or state error.</returns>
+    /// <remarks>
+    /// The row is removed first and the hold released second. A released hold with the line still
+    /// present would show the buyer inventory they no longer have; an orphaned hold the other way
+    /// round costs at most one sweep interval.
+    /// </remarks>
+    public async Task<Result<CartResponse>> RemoveItemAsync(
+        Guid cartId,
+        Guid itemId,
+        CancellationToken cancellationToken)
+    {
+        var cart = await carts.GetAsync(cartId, cancellationToken).ConfigureAwait(false);
+        if (cart is null)
+        {
+            return Result<CartResponse>.Failure(CartErrors.NotFound);
+        }
+
+        var removed = cart.RemoveItem(itemId);
+        if (removed.IsFailure)
+        {
+            return Result<CartResponse>.Failure(removed.Error);
+        }
+
+        await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+        await inventory
+            .ReleaseHoldAsync(removed.Value.HoldId, cancellationToken)
+            .ConfigureAwait(false);
+
+        return Result<CartResponse>.Success(ToResponse(cart));
+    }
+
+    private static CartResponse ToResponse(Cart cart)
+    {
+        var items = cart.Items
+            .Select(item => new CartItemResponse(
+                item.Id,
+                item.SlotId,
+                item.TicketTypeId,
+                item.Quantity,
+                item.HoldId,
+                new MoneyDto(
+                    item.QuotedUnitAmount.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture),
+                    item.QuotedCurrency)))
+            .ToList();
+
+        var currency = cart.Items.Count > 0 ? cart.Items.First().QuotedCurrency : "USD";
+        var total = cart.Items.Sum(item => item.QuotedUnitAmount * item.Quantity);
+
+        return new CartResponse(
+            cart.Id,
+            cart.Status,
+            cart.ChannelId,
+            items,
+            new MoneyDto(
+                total.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture),
+                currency),
+            cart.OrderId,
+            ETag.Format(cart.RowVersion));
+    }
+}

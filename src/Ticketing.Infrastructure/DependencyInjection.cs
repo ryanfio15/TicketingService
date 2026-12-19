@@ -13,6 +13,9 @@ using Ticketing.Application.Catalog.TicketTypes;
 using Ticketing.Application.Catalog.Venues;
 using Ticketing.Application.Idempotency;
 using Ticketing.Application.Inventory;
+using Ticketing.Application.Messaging;
+using Ticketing.Application.Orders;
+using Ticketing.Application.Payments;
 using Ticketing.Application.Pricing;
 using Ticketing.Domain.Pricing;
 using Ticketing.Infrastructure.Admin;
@@ -20,6 +23,9 @@ using Ticketing.Infrastructure.Auditing;
 using Ticketing.Infrastructure.Catalog;
 using Ticketing.Infrastructure.Idempotency;
 using Ticketing.Infrastructure.Inventory;
+using Ticketing.Infrastructure.Messaging;
+using Ticketing.Infrastructure.Orders;
+using Ticketing.Infrastructure.Payments;
 using Ticketing.Infrastructure.Persistence;
 using Ticketing.Infrastructure.Persistence.Seeding;
 using Ticketing.Infrastructure.Pricing;
@@ -149,6 +155,33 @@ public static class DependencyInjection
         services.AddScoped<IPriceRuleRepository, PriceRuleRepository>();
         services.AddScoped<PriceRuleService>();
         services.AddScoped<QuoteService>();
+
+        // Orders and payments (spec section 9).
+        services.AddScoped<ICartRepository, CartRepository>();
+        services.AddScoped<IOrderRepository, OrderRepository>();
+        services.AddScoped<IPaymentRepository, PaymentRepository>();
+        services.AddScoped<IInboxRepository, InboxRepository>();
+        services.AddScoped<IOutbox, EfOutbox>();
+        services.AddScoped<IOutboxReader, EfOutboxReader>();
+        services.AddScoped<CartService>();
+        services.AddScoped<CheckoutService>();
+        services.AddScoped<OrderService>();
+        services.AddScoped<PaymentWebhookService>();
+
+        // The payment provider. Selected by configuration so a deployment without Stripe
+        // credentials -- every automated test, and local development -- runs on the in-memory
+        // adapter rather than failing to start. CLAUDE.md requires the fake for tests: a suite
+        // that depends on a third party's sandbox fails for reasons unrelated to the code.
+        services.AddSingleton<IPaymentGateway>(serviceProvider =>
+        {
+            var provider = serviceProvider.GetRequiredService<IConfiguration>()["Payments:Provider"];
+
+            return string.Equals(provider, "stripe", StringComparison.OrdinalIgnoreCase)
+                ? new StripePaymentGateway(
+                    serviceProvider.GetRequiredService<IConfiguration>(),
+                    serviceProvider.GetRequiredService<TimeProvider>())
+                : new FakePaymentGateway();
+        });
 
         // Stage 7 behind a port (ADR 0005). The configured-rate adapter is the only one today;
         // the tax-service adapter joins it rather than replacing it, once a provider is chosen.
