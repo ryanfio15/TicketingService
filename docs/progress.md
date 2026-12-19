@@ -298,6 +298,7 @@ Recorded here when small; as an ADR in `docs/design/adr/` when they shape the ar
 | 2026-12-18 | Fast loop is `dotnet test tests/Ticketing.UnitTests`, not `--filter Category=Unit` | The filter runs against every test project; `Ticketing.IntegrationTests` matches nothing and exits 8 ("zero tests ran"), failing the run with 0 failed tests. Project-scoping keeps MTP's no-tests-ran guard intact. |
 | 2026-12-19 | Integration tests were writing to the developer's database | `AddInfrastructure` read the connection string at registration time, so `WebApplicationFactory`'s override was ignored and 14 venues plus 17 audit rows leaked into the dev database. Same root cause already recorded above for JWT and health-check options. Fixed by resolving it from DI; every suite run since leaves the dev tables at zero. |
 | 2026-12-19 | Ticket type base price is nullable | Spec §12.6 refuses to publish a product with an unpriced ticket type, which only means something if an unpriced one is representable. Storing zero for "not priced yet" would make free admission and unfinished configuration indistinguishable. |
+| 2026-12-19 | A tax-service outage falls back to configured rates and flags the order for review | Maintainer's decision. Refusing the sale turns a vendor outage into lost revenue; falling back silently charges a possibly wrong amount with nothing recording it. The order is parked for review, not its inventory: a hold is a ten-minute device with a sweep behind it, so leaving units held would have the sweep reclaim them under a paid order. The hold converts, and the correction is a later adjustment rather than an edit to the frozen breakdown. See [ADR 0005](design/adr/0005-tax-calculation-behind-a-port.md). |
 | 2026-12-19 | A void returns a promo-code use; a refund does not | Maintainer's decision. A void means the sale never really happened, so the campaign should not be charged for it; a refund means the code was used and the buyer changed their mind. Built with the checkout and after-sale paths in M4. |
 | 2026-12-19 | Inventory counters are unreachable from C# | `InventoryPool` has no instance methods and its counters are mapped `PropertySaveBehavior.Ignore`, so EF writes them on insert and never on update. Invariant 1 enforced structurally: a convenience `pool.Hold(2)` would read fine to a reviewer and oversell under contention. |
 | 2026-12-19 | Hold transitions move the hold row first, then the counters | Spec §6's ordering. The hold row is the lock: two concurrent releases both try to leave Active, one loses, and only the winner's `OUTPUT` reaches the pool. Adjusting the pool first would let both decrement and strand units. |
@@ -448,7 +449,7 @@ Raised by the tax decision, for the maintainer ([ADR 0005](design/adr/0005-tax-c
 - **Which tax provider.** No package is added until this is answered. Avalara, TaxJar and Stripe
   Tax differ in whether they expect to own the transaction record, which decides whether they can
   sit behind a pure calculation port at all.
-- **What happens when the tax service is down at checkout** — refuse the sale, fall back to
-  configured rates, or fall back and mark the order for review. Needed before checkout is built
-  in M4, not before M3. Whichever is chosen, the order must record which source produced its tax
-  lines, or a fallback-priced order cannot be found again.
+- **Whether a flagged order still issues its tickets.** Follows from the outage policy below.
+  Withholding tickets means a tax-service outage during a busy on-sale parks every order in review
+  and nobody gets a ticket, turning a vendor's outage into a customer-facing one. Recommendation:
+  issue the tickets and flag for finance review only. Needed before M5 builds issuance.

@@ -1,6 +1,7 @@
 # ADR 0005: Tax calculation behind a port, with a tax service as the Phase 1 target
 
-- **Status:** Proposed — approach decided, provider and failure policy still open
+- **Status:** Proposed — approach and failure policy decided; provider still open
+- **Amended:** 2026-12-19 — decision 4 settled (fall back, flag for review)
 - **Date:** 2026-12-19
 - **Milestone:** M3 (pricing stage 7)
 - **Spec:** `docs/design/phase1.md` sections 7 and 14
@@ -49,19 +50,38 @@ and the result is persisted. A quote may show a tax estimate from the same port,
 not a promise and the checkout call is the one that counts. A later rate change must never
 retroactively alter a completed order's breakdown.
 
-### 4. A tax-service outage must not silently change what a customer is charged
+### 4. A tax-service outage falls back to configured rates and flags the order for review
 
-This is the decision with real consequences and it is **not yet made**. An external call in the
-checkout path has three possible policies:
+**Decided 2026-12-19.** When the tax service is unreachable, checkout prices the order from the
+configured rates, records `TaxSource.ConfiguredRateFallback` on it, and parks the order in a
+review state rather than completing it. The alternatives — refusing the sale outright, or falling
+back silently — were rejected: the first turns a vendor outage into lost revenue, the second
+charges a possibly wrong amount with nothing recording that it needs checking.
 
-- **Refuse the sale.** Correct tax or no sale. Costs revenue during an outage.
-- **Fall back to configured rates.** Keeps selling; risks charging a wrong amount that then has
-  to be reconciled, and the customer has already been charged.
-- **Fall back, and mark the order for review.** Keeps selling and makes the exposure visible.
+The adapter is wrapped in `Microsoft.Extensions.Http.Resilience` with a timeout and circuit
+breaker, so an unreachable service fails fast rather than holding the checkout open.
 
-The adapter will be wrapped in `Microsoft.Extensions.Http.Resilience` with a timeout and circuit
-breaker regardless, and whichever policy is chosen must record on the order **which** source
-produced the tax lines, so reconciliation can find orders priced from a fallback.
+Two consequences follow that the implementation has to handle explicitly.
+
+**The inventory hold cannot be what holds the order.** A hold is a ten-minute device with a sweep
+behind it that expires lapsed holds every fifteen seconds across all tenants (spec section 6).
+Review is a human-timescale activity. Leaving the units in a hold would have the sweep reclaim
+them while the buyer's payment stood, producing a paid order with no inventory — the worst
+available outcome. So the hold converts normally, moving the units from `Held` to `Sold`, and what
+is "on hold" is the **order's progress**, not its inventory. The units are genuinely gone, which is
+correct: the seat is sold whatever the tax figure turns out to be.
+
+**The charged amount may be wrong, so there must be a correction path.** The buyer is charged at
+the fallback rate. If review finds the true rate differs, the difference is settled by an
+adjustment — a supplementary charge or a partial refund against the frozen breakdown — never by
+editing the order's stored tax, which invariant 4 forbids.
+
+**Open, and consequential:** whether a flagged order still issues its tickets. Withholding them
+means a tax-service outage during a busy on-sale parks every order in review and no buyer gets a
+ticket, which converts a vendor's outage into a customer-facing one — the failure mode this
+codebase deliberately avoided for the Redis availability cache. The recommendation is to issue
+tickets and flag the order for *finance* review only, since a tax discrepancy is a compliance
+matter rather than a fulfilment one. Confirm before M5 builds issuance.
 
 ### 5. The provider is not chosen yet, and no package is added until it is
 
@@ -78,10 +98,14 @@ changes when the adapter lands.
 **Bad.** Phase 1 now carries an outbound dependency in the checkout path that the spec's
 architecture section did not plan for, with the latency and failure-mode cost that implies.
 Checkout gains a failure case that spec section 9 does not enumerate, so section 9's test matrix
-grows. Tax lines must carry their provenance, which is an extra column and an extra report.
+grows. Tax lines must carry their provenance, which is an extra column and an extra report. The
+review state and its correction path are new order machinery that exists solely to absorb a
+vendor's bad day, and an outage during a busy on-sale will park a large number of orders at once
+— so the review queue has to be something an operator can clear in bulk, not one at a time.
 
 **Open, for the maintainer:**
 
-1. Which provider (decision 5).
-2. The outage policy (decision 4) — needed before checkout is built in M4, not before M3.
+1. Which provider (decision 5). No package is added until this is answered.
+2. Whether a flagged order still issues its tickets (decision 4). Needed before M5 builds
+   issuance, not before M4 builds checkout.
 3. Spec section 7's "Phase 1 uses configured rates" should be amended to match this decision.
