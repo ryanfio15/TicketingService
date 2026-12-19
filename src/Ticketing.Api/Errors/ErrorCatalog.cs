@@ -1,4 +1,5 @@
 using System.Net;
+using Ticketing.Application.Auditing;
 using Ticketing.Application.Common;
 using Ticketing.Domain.Auditing;
 using Ticketing.Domain.Catalog;
@@ -45,6 +46,9 @@ public static class ErrorCatalog
 
         // Pagination: the client sent a cursor this API did not issue.
         [PaginationErrors.CursorInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+
+        // Audit queries: an entity id without the entity type it belongs to.
+        [AuditQueryErrors.EntityRequiredWithId.Code] = HttpStatusCode.UnprocessableEntity,
 
         // Money on the wire: the amount was not a plain invariant-culture decimal string.
         [MoneyFormatErrors.AmountInvalid.Code] = HttpStatusCode.UnprocessableEntity,

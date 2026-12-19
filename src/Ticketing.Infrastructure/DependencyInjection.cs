@@ -3,6 +3,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Ticketing.Application.Abstractions;
+using Ticketing.Application.Auditing;
 using Ticketing.Application.Catalog.Products;
 using Ticketing.Application.Catalog.Slots;
 using Ticketing.Application.Catalog.TicketTypes;
@@ -61,6 +62,7 @@ public static class DependencyInjection
 
         services.AddScoped<IUnitOfWork, EfUnitOfWork>();
         services.AddScoped<IAuditLog, EfAuditLog>();
+        services.AddScoped<IAuditQuery, EfAuditQuery>();
         services.AddScoped<IVenueRepository, VenueRepository>();
         services.AddScoped<IProductRepository, ProductRepository>();
         services.AddScoped<IProductReadinessReader, ProductReadinessReader>();
@@ -73,6 +75,7 @@ public static class DependencyInjection
         services.AddScoped<ProductService>();
         services.AddScoped<TicketTypeService>();
         services.AddScoped<SlotService>();
+        services.AddScoped<AuditService>();
 
         return services;
     }
