@@ -5,12 +5,59 @@ Spec: `docs/design/phase1.md`.
 
 ## Current milestone
 
+**M3 Inventory and pricing** — complete 2026-12-19. Exit criterion met.
+
+*Exit criterion:* the 1,000-parallel-holds test passes.
+
+520 tests green (234 unit, 286 integration), `dotnet build -warnaserror` clean,
+`dotnet format` clean.
+
+### M3 Done
+
+- [x] **Inventory pools and atomic hold placement.** Invariant 1's enforcement point: one
+      conditional `UPDATE ... OUTPUT` that checks and writes in a single statement, with the hold
+      row inserted in the same server-side transaction so the pool lock never spans a network hop.
+      `InventoryPool` exposes no instance methods at all, asserted by a reflection test, and the
+      mapping sets the counters to `PropertySaveBehavior.Ignore` so EF cannot write them on
+      update. `CK_Inventory_Bounds` is proven by attempting an oversell through raw SQL.
+      Commit `f4ea5a5`.
+
+- [x] **Hold lifecycle.** Release, convert and extend, each guarded by `WHERE Status = 'Active'`.
+      The hold row is the lock, not the pool: every transition moves the hold out of Active first
+      and adjusts counters only from that update's `OUTPUT`, so of two concurrent callers exactly
+      one reaches the counters. Conversion re-tests expiry in SQL, and extension is capped at once
+      by `ExtendedAt IS NULL`. Hold duration is per product, with a 60-minute ceiling.
+      Commit `09a355e`.
+
+- [x] **Expiry sweep.** Worker job, 15 seconds, batches of 500, served by the
+      `(Status, ExpiresAt)` index. A tick drains up to 20 batches so a post-outage backlog clears
+      in minutes rather than hours. The worker declares `NoTenantContext`, so every EF query filter
+      fails closed and the one deliberately cross-tenant statement says so in its own SQL.
+      Commit `14f39d1`.
+
+- [x] **Capacity rules and the availability cache.** Lowering capacity is refused rather than
+      partially applied, and reports how many units are committed. The audit row is written inside
+      the capacity statement's own transaction (invariant 9). Sales windows and per-order quantity
+      limits are checked before the hold statement. Availability is cached in Redis for 2 seconds
+      and evicted on every inventory change, degrading to a database read when Redis is
+      unreachable. Commit `944ca17`.
+
+- [x] **Channel allotments.** Dedicated pools per channel, drawn before the shared pool and
+      falling back to it only when permitted. Allotted units are carved out of shared rather than
+      added alongside it, so no sequence of allotment edits changes a slot's total capacity.
+      Unsold units return at a configured release time. Commit `2671de7`.
+
+- [x] **Pricing engine, price rules and quotes.** A pure function in the domain: stages in fixed
+      order, priority within a stage, non-stackable stopping only its own stage, rounding to the
+      minor unit at every step. Tax runs outside the engine because ADR 0005 made stage 7 a
+      possible network call. Rules are configuration interpreted at quote time, so a price change
+      needs no deployment. `POST /quotes` holds no inventory. Commit `3779302`.
+
+### M2 Done
+
 **M2 Catalog and admin** — complete 2026-12-19. Exit criterion met.
 
 *Exit criterion:* a product created, configured and published via the API.
-
-396 tests green (201 unit, 195 integration), `dotnet build -warnaserror` clean,
-`dotnet format` clean.
 
 ### Done
 
@@ -128,6 +175,18 @@ Spec: `docs/design/phase1.md`.
 
 ### Exit criteria
 
+**M3.** The 1,000-parallel-holds test passes.
+
+- [x] `PlaceHold_With1000ParallelBuyersOn100Units_Grants100AndCountersReconcile` starts all 1,000
+      attempts before awaiting any, against real SQL Server. Exactly 100 succeed, `Held` lands on
+      100, and the 100 granted hold ids match the 100 live rows exactly. A multi-unit variant
+      covers the awkward case: 3-unit baskets against 100 units means 33 succeed and one unit is
+      left permanently unsellable, which is where an off-by-one in the `>=` would surface.
+- [x] Every other inventory race has its own test: concurrent release (exactly one wins),
+      convert-versus-release (exactly one applies), concurrent sweepers (each hold expired once),
+      capacity lowering against live buyers, and concurrent allotment resizing (total capacity
+      conserved).
+
 **M2.** A product created, configured and published via the API.
 
 - [x] `ProductLifecycle_CreateConfigureThenPublish_Succeeds` drives venue → product → ticket
@@ -147,14 +206,24 @@ Spec: `docs/design/phase1.md`.
 Known cosmetic issue: the runners annotate every run because `actions/upload-artifact@v5`
 still targets Node.js 20. There is no newer version; it clears when upstream ships one.
 
-### Carried into M3
+### Carried into M4
 
 Deferred deliberately, each with the milestone that picks it up:
 
-- **Inventory pools per slot.** Slots carry no capacity of their own; `InventoryPool` takes it
-  from the product's default at M3, which keeps capacity in one place and invariant 1 intact.
+- **Pricing rule caching.** Spec section 7 caches a product's rules in memory and Redis, keyed by
+  product and rule-set version. Today a quote reads them once from an indexed query. Added when
+  quote volume justifies it; the port is already narrow enough to decorate.
+- **Promo-code use limits.** Spec section 7 wants total-use and per-customer caps incremented with
+  the same atomic conditional update as inventory. The rule's promo code gates whether it applies,
+  but nothing counts uses yet, so a 100-use code is currently unlimited. **This is a known gap, not
+  a nicety:** it needs the order pipeline in M4 to have something to count against, and the
+  counting must be a conditional update rather than a read-then-write.
+- **Per-customer hold limits.** Checked before the hold statement per spec section 6, but they need
+  a customer identity, which arrives with carts in M4.
+- **`POST /carts/{id}/items`**, which is where hold placement becomes a public endpoint. M3 keeps
+  it behind the application service rather than publishing surface M4 supersedes.
 - **Bulk slot generation as a worker job** (spec §12.4). Synchronous and capped at 2,000 slots
-  per request until the worker exists in M4.
+  per request. The worker now exists, so this is a straightforward M4 move.
 - **Keycloak admin integration** for inviting users and revoking sessions — M4
   ([ADR 0004](design/adr/0004-user-records-and-identity-provider-boundary.md)). Reading `AppUser`
   status during authorization was on this list and has been pulled forward into M2; the
@@ -176,8 +245,8 @@ Deferred deliberately, each with the milestone that picks it up:
 | --- | --- |
 | M1 Foundation | Complete, merged |
 | M2 Catalog and admin | Complete 2026-12-19. Exit criterion met. |
-| M3 Inventory and pricing | Next |
-| M4 Orders and payments | Not started |
+| M3 Inventory and pricing | Complete 2026-12-19. Exit criterion met. |
+| M4 Orders and payments | Next |
 | M5 Tickets and after-sale | Not started |
 | M6 Channels and readiness | Not started |
 
@@ -209,6 +278,13 @@ Recorded here when small; as an ADR in `docs/design/adr/` when they shape the ar
 | 2026-12-18 | Fast loop is `dotnet test tests/Ticketing.UnitTests`, not `--filter Category=Unit` | The filter runs against every test project; `Ticketing.IntegrationTests` matches nothing and exits 8 ("zero tests ran"), failing the run with 0 failed tests. Project-scoping keeps MTP's no-tests-ran guard intact. |
 | 2026-12-19 | Integration tests were writing to the developer's database | `AddInfrastructure` read the connection string at registration time, so `WebApplicationFactory`'s override was ignored and 14 venues plus 17 audit rows leaked into the dev database. Same root cause already recorded above for JWT and health-check options. Fixed by resolving it from DI; every suite run since leaves the dev tables at zero. |
 | 2026-12-19 | Ticket type base price is nullable | Spec §12.6 refuses to publish a product with an unpriced ticket type, which only means something if an unpriced one is representable. Storing zero for "not priced yet" would make free admission and unfinished configuration indistinguishable. |
+| 2026-12-19 | Inventory counters are unreachable from C# | `InventoryPool` has no instance methods and its counters are mapped `PropertySaveBehavior.Ignore`, so EF writes them on insert and never on update. Invariant 1 enforced structurally: a convenience `pool.Hold(2)` would read fine to a reviewer and oversell under contention. |
+| 2026-12-19 | Hold transitions move the hold row first, then the counters | Spec §6's ordering. The hold row is the lock: two concurrent releases both try to leave Active, one loses, and only the winner's `OUTPUT` reaches the pool. Adjusting the pool first would let both decrement and strand units. |
+| 2026-12-19 | Allotments carve units out of the shared pool | Treating an allotment as extra capacity would let every partner block quietly raise a building's occupancy. A conservation test asserts a slot's total across concurrent resizing. |
+| 2026-12-19 | Allotment deltas are computed server-side under `UPDLOCK, HOLDLOCK` | A client-computed delta let two concurrent resizes of one allotment both debit the shared pool, losing units from the total. Found by the conservation test; the original code comment claimed the opposite. |
+| 2026-12-19 | Tax runs outside the pricing engine | ADR 0005 makes stage 7 a possible network call. Putting it inside would make the engine async or place I/O in something that has to stay deterministic for checkout re-pricing and refunds. |
+| 2026-12-19 | Integration tests run against a named database, not `master` | Production never runs on `master`, and `ALTER DATABASE ... SET READ_COMMITTED_SNAPSHOT` is illegal there, so spec §6's required setting was being skipped with no error. The fixture now creates and migrates `TicketingTests`. |
+| 2026-12-19 | Validation attributes go on record parameters, not `[property:]` | .NET 10 validation throws `InvalidOperationException` at request time for a record whose metadata targets the generated property. `SetCapacityRequest` and `SetAllotmentRequest` shipped with this and would have returned 500 on first HTTP use; the slices' tests drove the service, not the endpoint. |
 | 2026-12-19 | Tax is a tax-service integration, behind `ITaxCalculator` | Maintainer's answer to the spec §14 open question. Contradicts spec §7 ("Phase 1 uses configured rates"), which should be amended. The port boundary is what §7 itself identifies as stable, so the configured-rate adapter stays as fallback and test implementation rather than being discarded. See [ADR 0005](design/adr/0005-tax-calculation-behind-a-port.md). |
 | 2026-12-19 | Disabled-user enforcement pulled forward from M4 into M2 | ADR 0004 deferred it on the premise that it needed the 60-second cache and therefore Redis. Wrong premise: it is one seek on the unique `(OrganizationId, Subject)` index M2 already created, and per-request SQL is stricter than a 60-second window. Leaving it would have shipped a `disable` endpoint that answers 200 while changing nothing — the same defect the ADR refused for invites. |
 | 2026-12-19 | Recorded user status is a deny list, not an allow list | Keycloak asserts roles, so a token whose subject has no local record still authorizes on its claims. The alternative — no record means no access — would lock out every machine token and every person provisioned in the provider but not yet here. `UserAccessStatus` has three states so `NoRecord` can never collapse into `Active`. |

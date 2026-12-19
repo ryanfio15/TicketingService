@@ -213,7 +213,7 @@ Breaking any of these is a critical bug. Each must have a test that proves it.
   migration. *Exit:* authenticated endpoint works from `/docs`; CI green.
 - [x] **M2 Catalog and admin:** venues, products, bulk slots, ticket types, publish rules,
   users and roles, audit log. *Exit:* product created, configured and published via API.
-- [ ] **M3 Inventory and pricing:** pools, holds, expiry sweep, allotments, capacity rules,
+- [x] **M3 Inventory and pricing:** pools, holds, expiry sweep, allotments, capacity rules,
   pricing engine, quotes. *Exit:* 1,000-parallel-holds test passes.
 - [ ] **M4 Orders and payments:** carts, checkout saga, idempotency store, outbox/inbox,
   Stripe adapter + fake, webhooks, reconciler. *Exit:* end-to-end purchase in Stripe test
