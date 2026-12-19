@@ -63,6 +63,15 @@ jobs:
       # Testcontainers starts real SQL Server and Redis. The SQL Server image needs a minute
       # to become healthy on a standard runner, which is why one fixture is shared across the
       # whole collection rather than started per test class.
+      # Raised because the suite builds one API host per test and each host watches its JSON
+      # configuration files for edits. The test assembly also disables that watching, which is the
+      # real fix; this is the belt to its braces, so a future host that opts back in does not fail
+      # the run with an error that looks nothing like its cause.
+      - name: Raise the inotify instance limit
+        run: |
+          echo "fs.inotify.max_user_instances=8192" | sudo tee -a /etc/sysctl.conf
+          sudo sysctl -p
+
       - name: Integration tests
         run: >
           dotnet test tests/Ticketing.IntegrationTests/Ticketing.IntegrationTests.csproj

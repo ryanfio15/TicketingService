@@ -19,6 +19,30 @@ namespace Ticketing.IntegrationTests.Infrastructure;
 /// </summary>
 public sealed class TicketingApiFactory : WebApplicationFactory<Program>
 {
+    /// <summary>
+    /// Turns off configuration hot-reload for every host this assembly builds.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Not a tuning knob — without it the suite exhausts the operating system's inotify instances
+    /// and a host fails to start partway through the run. xUnit constructs a test class once per
+    /// test method, so each test that owns a factory builds its own host, and
+    /// <c>WebApplication.CreateBuilder</c> registers a <c>FileSystemWatcher</c> per JSON
+    /// configuration source to watch for edits. Several hundred hosts means over a thousand
+    /// watchers, and Linux runners cap inotify instances at 1,280 by default.
+    /// </para>
+    /// <para>
+    /// It failed on CI and not locally because Windows has no equivalent limit, which is worth
+    /// remembering: the integration suite's resource use is invisible on the development machine.
+    /// </para>
+    /// <para>
+    /// Set in a static constructor so it lands before the first host is built. Nothing in these
+    /// tests edits a settings file mid-run, so reloading was never doing anything for them.
+    /// </para>
+    /// </remarks>
+    static TicketingApiFactory() =>
+        Environment.SetEnvironmentVariable("DOTNET_hostBuilder__reloadConfigOnChange", "false");
+
     /// <summary>Signing key used only by this factory. Must be at least 256 bits for HS256.</summary>
     public const string SigningKey = "integration-test-signing-key-which-is-long-enough-for-hs256";
 
