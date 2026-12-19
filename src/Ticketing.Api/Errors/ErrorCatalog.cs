@@ -46,6 +46,9 @@ public static class ErrorCatalog
         // Pagination: the client sent a cursor this API did not issue.
         [PaginationErrors.CursorInvalid.Code] = HttpStatusCode.UnprocessableEntity,
 
+        // Money on the wire: the amount was not a plain invariant-culture decimal string.
+        [MoneyFormatErrors.AmountInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+
         // Conflicts with current state. The client should retry or show the user.
         [IdempotencyErrors.InProgress.Code] = HttpStatusCode.Conflict,
         [IdempotencyErrors.AlreadyCompleted.Code] = HttpStatusCode.Conflict,
@@ -66,7 +69,17 @@ public static class ErrorCatalog
         [ProductErrors.TicketTypeWithoutPrice.Code] = HttpStatusCode.Conflict,
         [ProductErrors.NoFutureSlots.Code] = HttpStatusCode.Conflict,
 
+        // Ticket types: the admission categories and their base prices.
+        [TicketTypeErrors.OrganizationRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [TicketTypeErrors.ProductRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [TicketTypeErrors.CodeInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [TicketTypeErrors.NameRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [TicketTypeErrors.PriceNegative.Code] = HttpStatusCode.UnprocessableEntity,
+        [TicketTypeErrors.QuantityRangeInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [TicketTypeErrors.CodeTaken.Code] = HttpStatusCode.Conflict,
+
         // Absent, or belonging to another tenant. 404 either way so ids cannot be probed.
+        [TicketTypeErrors.NotFound.Code] = HttpStatusCode.NotFound,
         [VenueErrors.NotFound.Code] = HttpStatusCode.NotFound,
         [ProductErrors.NotFound.Code] = HttpStatusCode.NotFound,
         [ProductErrors.VenueNotFound.Code] = HttpStatusCode.NotFound,

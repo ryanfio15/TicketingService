@@ -81,8 +81,8 @@ public sealed class ProductsEndpointTests : IAsyncLifetime
     [Fact]
     public async Task Publish_WithNoTicketTypes_Returns409NamingTheUnmetRule()
     {
-        // The M2 publish gate (spec 12.6). Ticket types and slots arrive later in the
-        // milestone, so today every product correctly fails on the first rule.
+        // The M2 publish gate (spec 12.6), first rule. A product with no ticket types at all
+        // fails here; TicketTypesEndpointTests covers the rules past this one.
         var org = Guid.CreateVersion7();
         using var client = CreateClient(org);
         var venue = await CreateVenueAsync(client, "Unsellable Venue");

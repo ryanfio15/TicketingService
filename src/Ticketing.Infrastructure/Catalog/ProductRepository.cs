@@ -57,30 +57,39 @@ internal sealed class ProductRepository(TicketingDbContext context) : IProductRe
 /// Reads publish readiness from the catalog.
 /// </summary>
 /// <remarks>
-/// Ticket types and slots arrive later in M2. Until their tables exist this reports a product as
-/// having none, which makes <c>POST /products/{id}/publish</c> correctly refuse with
-/// PRODUCT_NOT_SELLABLE_NO_TICKET_TYPES rather than publishing something unsellable. The
-/// counts become real when those slices land, with no change needed here beyond the queries.
+/// Ticket type counts are real. Slots arrive in the next M2 slice, so the future slot count is
+/// still zero and <c>POST /products/{id}/publish</c> correctly refuses a fully priced product
+/// with PRODUCT_NOT_SELLABLE_NO_FUTURE_SLOTS rather than publishing something with nothing to
+/// sell. The context is already scoped to the caller's organization by the global query filter.
 /// </remarks>
 /// <param name="context">The write-side context.</param>
 internal sealed class ProductReadinessReader(TicketingDbContext context) : IProductReadinessReader
 {
     /// <inheritdoc />
-    public Task<ProductReadiness> GetAsync(
+    public async Task<ProductReadiness> GetAsync(
         Guid productId,
         DateTimeOffset asOf,
         CancellationToken cancellationToken)
     {
-        // Referenced so the signature stays honest about what this will query; the context is
-        // already scoped to the caller's organization by the global filter.
-        _ = context;
-        _ = productId;
-        _ = asOf;
-        _ = cancellationToken;
+        // Only active ticket types count. A product whose every category has been withdrawn
+        // from sale has nothing a buyer could choose, so it is not sellable.
+        var active = context.TicketTypes
+            .AsNoTracking()
+            .Where(t => t.ProductId == productId && t.IsActive);
 
-        return Task.FromResult(new ProductReadiness(
-            TicketTypeCount: 0,
-            EveryTicketTypeHasAPrice: false,
-            FutureSlotCount: 0));
+        var ticketTypeCount = await active.CountAsync(cancellationToken).ConfigureAwait(false);
+
+        // Counted rather than fetched: "every one has a price" is the absence of any unpriced
+        // one, and an empty set must not read as satisfied when there are no ticket types.
+        var unpricedCount = await active
+            .CountAsync(t => t.BasePriceAmount == null, cancellationToken)
+            .ConfigureAwait(false);
+
+        _ = asOf;
+
+        return new ProductReadiness(
+            TicketTypeCount: ticketTypeCount,
+            EveryTicketTypeHasAPrice: ticketTypeCount > 0 && unpricedCount == 0,
+            FutureSlotCount: 0);
     }
 }
