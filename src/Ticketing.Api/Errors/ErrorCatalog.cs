@@ -12,6 +12,7 @@ using Ticketing.Domain.Orders;
 using Ticketing.Domain.Organizations;
 using Ticketing.Domain.Payments;
 using Ticketing.Domain.Pricing;
+using Ticketing.Domain.Tickets;
 using Ticketing.Domain.Venues;
 
 namespace Ticketing.Api.Errors;
@@ -206,6 +207,26 @@ public static class ErrorCatalog
 
         // A webhook whose signature did not verify. 400 and never retryable.
         [PaymentErrors.WebhookSignatureInvalid.Code] = HttpStatusCode.BadRequest,
+
+        // Tickets (spec sections 10 and 11). Issuance validation is 422; everything that means
+        // "this ticket cannot do that now" is a state conflict.
+        [TicketErrors.OrganizationRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [TicketErrors.OrderRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [TicketErrors.SlotRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [TicketErrors.TicketTypeRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [TicketErrors.ValidityWindowInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [TicketErrors.MaxRedemptionsInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [TicketErrors.VoidReasonRequired.Code] = HttpStatusCode.UnprocessableEntity,
+
+        // Note that a scan never reaches these. Spec section 10 makes rejection a normal
+        // outcome, so POST /redemptions answers 200 with a result rather than an error body —
+        // these statuses apply when the same rule is broken through an after-sale endpoint.
+        [TicketErrors.CodeMalformed.Code] = HttpStatusCode.UnprocessableEntity,
+        [TicketErrors.NotVoidable.Code] = HttpStatusCode.Conflict,
+        [TicketErrors.NotRefundable.Code] = HttpStatusCode.Conflict,
+        [TicketErrors.NotExchangeable.Code] = HttpStatusCode.Conflict,
+        [TicketErrors.NotReissuable.Code] = HttpStatusCode.Conflict,
+        [TicketErrors.AlreadyRedeemed.Code] = HttpStatusCode.Conflict,
 
         [InboxErrors.Incomplete.Code] = HttpStatusCode.BadRequest,
 
