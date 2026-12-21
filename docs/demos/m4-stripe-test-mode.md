@@ -61,12 +61,27 @@ cd ..\..
 
 ## 4. Start the stack
 
-Leave `stripe listen` running in its own window.
+Three processes, each in its own window, all three running for the whole demo: `stripe listen`
+from step 3, the API, and **the worker**.
 
 ```powershell
 docker compose up -d
 dotnet run --project src\Ticketing.Api
 ```
+
+```powershell
+dotnet run --project src\Ticketing.Worker
+```
+
+**The worker is not optional.** Hold expiry, outbox dispatch and the order reconciler all live
+there, so without it: `order.created` sits in `OutboxMessages` forever with `DispatchedAt` null,
+lapsed holds are never reclaimed (so `held` keeps counting units nobody is buying), and nothing
+recovers an order whose webhook went missing. The API alone can take a payment and confirm an
+order, which is what makes the omission easy to miss — everything looks fine until you check the
+tables.
+
+A restart of either process is safe at any point: every step is a committed transaction, and the
+reconciler finishes whatever was in flight.
 
 ## 5. Create something to sell
 
@@ -172,6 +187,13 @@ command shorter.
 
 `stripe listen` should show `payment_intent.succeeded` being forwarded, and the API should log the
 webhook being applied.
+
+**Do this promptly.** Checkout extends the hold to `Hold.CheckoutHoldMinutes` (15 minutes), and
+conversion guards on `ExpiresAt > @AsOf` (`InventoryRepository.cs:139`). Confirm after that window
+and the payment succeeds at Stripe while the units are gone, which takes the late-payment path:
+the order is refunded automatically rather than oversold. Correct behaviour, and worth seeing
+once, but it is not the happy path this step is demonstrating. If the hold has lapsed, start a
+fresh cart at step 6 — the catalog from step 5 is reusable.
 
 ## 8. Check what happened
 
