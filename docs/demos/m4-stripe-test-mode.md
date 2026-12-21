@@ -161,8 +161,8 @@ $checkout.clientSecret        # pi_..._secret_...
 
 Statuses come back as **numbers**, for the same reason `kind` goes out as one. `OrderStatus`:
 1 `PendingPayment`, 2 `Confirmed`, 3 `PartiallyRefunded`, 4 `Refunded`, 5 `Cancelled`,
-6 `Expired`. `PaymentStatus`: 1 `Pending`, 2 `Succeeded`, 3 `Failed`, 4 `Refunded`,
-5 `PartiallyRefunded`.
+6 `Expired`, 7 `RefundedUnavailable` (paid, but the units were gone — the late-payment path).
+`PaymentStatus`: 1 `Pending`, 2 `Succeeded`, 3 `Failed`, 4 `Refunded`, 5 `PartiallyRefunded`.
 
 ## 7. Pay the intent
 
