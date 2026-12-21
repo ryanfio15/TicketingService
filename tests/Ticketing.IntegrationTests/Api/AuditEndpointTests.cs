@@ -39,7 +39,7 @@ public sealed class AuditEndpointTests : IAsyncLifetime
 
         var product = await CreateProductAsync(admin);
 
-        var page = await admin.GetFromJsonAsync<Page<AuditEntryResponse>>(
+        var page = await admin.GetTicketingJsonAsync<Page<AuditEntryResponse>>(
             $"/api/v1/audit?entity=Product&entityId={product.Id}",
             TestContext.Current.CancellationToken);
 
@@ -66,7 +66,7 @@ public sealed class AuditEndpointTests : IAsyncLifetime
         await admin.PostAsync(
             $"/api/v1/products/{product.Id}/archive", null, TestContext.Current.CancellationToken);
 
-        var page = await admin.GetFromJsonAsync<Page<AuditEntryResponse>>(
+        var page = await admin.GetTicketingJsonAsync<Page<AuditEntryResponse>>(
             $"/api/v1/audit?entity=Product&entityId={product.Id}",
             TestContext.Current.CancellationToken);
 
@@ -95,7 +95,7 @@ public sealed class AuditEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.UnprocessableEntity);
 
-        var problem = await response.Content.ReadFromJsonAsync<ProblemDocument>(
+        var problem = await response.Content.ReadTicketingJsonAsync<ProblemDocument>(
             TestContext.Current.CancellationToken);
 
         problem!.Code.ShouldBe("AUDIT_ENTITY_REQUIRED_WITH_ID");
@@ -111,7 +111,7 @@ public sealed class AuditEndpointTests : IAsyncLifetime
 
         using var stranger = CreateClient(Guid.CreateVersion7(), Roles.OrgAdmin);
 
-        var page = await stranger.GetFromJsonAsync<Page<AuditEntryResponse>>(
+        var page = await stranger.GetTicketingJsonAsync<Page<AuditEntryResponse>>(
             $"/api/v1/audit?entity=Product&entityId={product.Id}",
             TestContext.Current.CancellationToken);
 
@@ -139,7 +139,7 @@ public sealed class AuditEndpointTests : IAsyncLifetime
 
         await CreateProductAsync(admin);
 
-        var venues = await admin.GetFromJsonAsync<Page<AuditEntryResponse>>(
+        var venues = await admin.GetTicketingJsonAsync<Page<AuditEntryResponse>>(
             "/api/v1/audit?entity=Venue", TestContext.Current.CancellationToken);
 
         venues!.Items.ShouldNotBeEmpty();
@@ -166,7 +166,7 @@ public sealed class AuditEndpointTests : IAsyncLifetime
             var url = "/api/v1/audit?limit=2"
                 + (cursor is null ? string.Empty : $"&cursor={Uri.EscapeDataString(cursor)}");
 
-            var page = await admin.GetFromJsonAsync<Page<AuditEntryResponse>>(
+            var page = await admin.GetTicketingJsonAsync<Page<AuditEntryResponse>>(
                 url, TestContext.Current.CancellationToken);
 
             seen.AddRange(page!.Items.Select(e => e.Id));
@@ -187,7 +187,7 @@ public sealed class AuditEndpointTests : IAsyncLifetime
 
         venue.StatusCode.ShouldBe(HttpStatusCode.Created);
 
-        var venueId = (await venue.Content.ReadFromJsonAsync<VenueResponse>(
+        var venueId = (await venue.Content.ReadTicketingJsonAsync<VenueResponse>(
             TestContext.Current.CancellationToken))!.Id;
 
         var response = await client.PostAsJsonAsync(
@@ -197,7 +197,7 @@ public sealed class AuditEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.Created);
 
-        return (await response.Content.ReadFromJsonAsync<ProductResponse>(
+        return (await response.Content.ReadTicketingJsonAsync<ProductResponse>(
             TestContext.Current.CancellationToken))!;
     }
 

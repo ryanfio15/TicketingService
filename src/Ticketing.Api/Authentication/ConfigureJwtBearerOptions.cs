@@ -1,4 +1,3 @@
-using System.Security.Claims;
 using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Extensions.Options;
@@ -57,7 +56,14 @@ internal sealed class ConfigureJwtBearerOptions(
             ClockSkew = TimeSpan.FromSeconds(30),
 
             NameClaimType = "preferred_username",
-            RoleClaimType = ClaimTypes.Role,
+
+            // Keycloak's realm-roles mapper writes a flat "roles" array (see the
+            // realm-roles-as-roles-claim mapper in docker/keycloak/ticketing-realm.json).
+            // With MapInboundClaims off nothing rewrites it, so this must name the claim the
+            // token actually carries. Naming ClaimTypes.Role instead made every role policy
+            // look for a claim no Keycloak token contains: authentication succeeded and every
+            // role-protected endpoint answered 403.
+            RoleClaimType = "roles",
         };
 
         if (!string.IsNullOrEmpty(settings.TestSigningKey)

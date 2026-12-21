@@ -1,7 +1,13 @@
 <Project Sdk="Microsoft.NET.Sdk.Worker">
 
   <PropertyGroup>
-    <UserSecretsId>dotnet-Ticketing.Worker-f2529843-fd3c-4051-866e-8437ed7ccc2a</UserSecretsId>
+    <!--
+      Deliberately the same id as Ticketing.Api. The two hosts are one deployment unit and read
+      the same Payments:* configuration, so `dotnet user-secrets set` in either project must
+      reach both. With separate ids the worker silently fell back to FakePaymentGateway while
+      the API talked to Stripe.
+    -->
+    <UserSecretsId>15f09c35-bfea-47f5-885c-004b4b3e0555</UserSecretsId>
   </PropertyGroup>
 
   <ItemGroup>

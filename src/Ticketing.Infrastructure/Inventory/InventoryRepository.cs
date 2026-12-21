@@ -468,7 +468,10 @@ internal sealed class InventoryRepository(
     }
 
     /// <inheritdoc />
-    public async Task<bool> ReleaseHoldAsync(Guid holdId, CancellationToken cancellationToken)
+    public async Task<bool> ReleaseHoldAsync(
+        Guid holdId,
+        Guid organizationId,
+        CancellationToken cancellationToken)
     {
         await using var connection = await connections.OpenAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -479,7 +482,7 @@ internal sealed class InventoryRepository(
                 new
                 {
                     HoldId = holdId,
-                    OrganizationId = tenantContext.OrganizationId,
+                    OrganizationId = organizationId,
                 },
                 cancellationToken: cancellationToken)).ConfigureAwait(false);
 
@@ -489,6 +492,7 @@ internal sealed class InventoryRepository(
     /// <inheritdoc />
     public async Task<bool> ConvertHoldAsync(
         Guid holdId,
+        Guid organizationId,
         DateTimeOffset asOf,
         CancellationToken cancellationToken)
     {
@@ -501,7 +505,7 @@ internal sealed class InventoryRepository(
                 new
                 {
                     HoldId = holdId,
-                    OrganizationId = tenantContext.OrganizationId,
+                    OrganizationId = organizationId,
                     AsOf = asOf,
                 },
                 cancellationToken: cancellationToken)).ConfigureAwait(false);

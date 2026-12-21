@@ -111,7 +111,15 @@ internal sealed class PaymentRepository(TicketingDbContext context) : IPaymentRe
 
     /// <inheritdoc />
     public Task<Payment?> GetByOrderAsync(Guid orderId, CancellationToken cancellationToken) =>
-        context.Payments.FirstOrDefaultAsync(p => p.OrderId == orderId, cancellationToken);
+        context.Payments
+            // Cross-tenant deliberately, like GetByProviderRefAsync. The reconciler runs in the
+            // worker, which has no request and therefore no tenant, so the filter resolves to
+            // Guid.Empty and matches nothing. Without this a payment that plainly exists read as
+            // null, the reconciler took that as "checkout never got an intent", and expired a
+            // paid order: money kept, seats released, no refund. The order id comes from the
+            // worker's own stale-order scan, never from a client.
+            .IgnoreQueryFilters()
+            .FirstOrDefaultAsync(p => p.OrderId == orderId, cancellationToken);
 
     /// <inheritdoc />
     public Task<Payment?> GetByProviderRefAsync(

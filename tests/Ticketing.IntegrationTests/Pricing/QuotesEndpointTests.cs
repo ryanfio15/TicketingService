@@ -57,7 +57,7 @@ public sealed class QuotesEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
 
-        var quote = await response.Content.ReadFromJsonAsync<QuoteResponse>(Token);
+        var quote = await response.Content.ReadTicketingJsonAsync<QuoteResponse>(Token);
 
         // The seeded venue is in a taxed jurisdiction, so even a rule-free quote has two
         // components: 25.00 base, plus 8.875% = 2.21875 rounded away from zero to 2.22.
@@ -151,7 +151,7 @@ public sealed class QuotesEndpointTests : IAsyncLifetime
             new QuoteRequest([new QuoteLineRequest(_slotId, _adultId, 1)], PromoCode: "save10"),
             Token);
 
-        var quote = await withCode.Content.ReadFromJsonAsync<QuoteResponse>(Token);
+        var quote = await withCode.Content.ReadTicketingJsonAsync<QuoteResponse>(Token);
 
         quote!.Lines.Single().Breakdown.ShouldContain(c => c.Label == "SAVE10");
     }
@@ -196,7 +196,7 @@ public sealed class QuotesEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.UnprocessableEntity);
 
-        var problem = await response.Content.ReadFromJsonAsync<ProblemDocument>(Token);
+        var problem = await response.Content.ReadTicketingJsonAsync<ProblemDocument>(Token);
         problem!.Code.ShouldBe("PRICING_BASKET_EMPTY");
     }
 
@@ -228,9 +228,9 @@ public sealed class QuotesEndpointTests : IAsyncLifetime
             Token);
 
         created.StatusCode.ShouldBe(HttpStatusCode.Created);
-        var rule = await created.Content.ReadFromJsonAsync<PriceRuleResponse>(Token);
+        var rule = await created.Content.ReadTicketingJsonAsync<PriceRuleResponse>(Token);
 
-        var listed = await admin.GetFromJsonAsync<List<PriceRuleResponse>>(
+        var listed = await admin.GetTicketingJsonAsync<List<PriceRuleResponse>>(
             $"/api/v1/products/{_productId}/price-rules", Token);
         listed!.ShouldContain(r => r.Id == rule!.Id);
 
@@ -287,7 +287,7 @@ public sealed class QuotesEndpointTests : IAsyncLifetime
             new CreatePriceRuleRequest("Audited", PricingStage.Fees, PriceRuleKind.Percentage, 5m),
             Token);
 
-        var rule = await created.Content.ReadFromJsonAsync<PriceRuleResponse>(Token);
+        var rule = await created.Content.ReadTicketingJsonAsync<PriceRuleResponse>(Token);
 
         await using var context = _fixture.CreateContext(Tenant());
         var audit = await context.AuditEntries
@@ -324,7 +324,7 @@ public sealed class QuotesEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
 
-        return (await response.Content.ReadFromJsonAsync<QuoteResponse>(Token))!;
+        return (await response.Content.ReadTicketingJsonAsync<QuoteResponse>(Token))!;
     }
 
     private async Task ClearJurisdictionAsync()

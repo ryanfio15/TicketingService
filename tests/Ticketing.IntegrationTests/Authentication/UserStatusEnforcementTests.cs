@@ -57,7 +57,7 @@ public sealed class UserStatusEnforcementTests : IAsyncLifetime
 
         after.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
 
-        var problem = await after.Content.ReadFromJsonAsync<ProblemDocument>(
+        var problem = await after.Content.ReadTicketingJsonAsync<ProblemDocument>(
             TestContext.Current.CancellationToken);
 
         problem!.Code.ShouldBe("APP_USER_DISABLED");
@@ -90,7 +90,7 @@ public sealed class UserStatusEnforcementTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
 
-        var problem = await response.Content.ReadFromJsonAsync<ProblemDocument>(
+        var problem = await response.Content.ReadTicketingJsonAsync<ProblemDocument>(
             TestContext.Current.CancellationToken);
 
         // Distinguishable from an ordinary role refusal, which carries no code at all. An
@@ -211,7 +211,7 @@ public sealed class UserStatusEnforcementTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.Created);
 
-        var user = await response.Content.ReadFromJsonAsync<AppUserResponse>(
+        var user = await response.Content.ReadTicketingJsonAsync<AppUserResponse>(
             TestContext.Current.CancellationToken);
 
         return user!.Id;

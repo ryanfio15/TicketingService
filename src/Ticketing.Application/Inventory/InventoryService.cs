@@ -220,7 +220,9 @@ public sealed class InventoryService(
     {
         var hold = await inventory.FindHoldAsync(holdId, cancellationToken).ConfigureAwait(false);
 
-        await inventory.ReleaseHoldAsync(holdId, cancellationToken).ConfigureAwait(false);
+        await inventory
+            .ReleaseHoldAsync(holdId, tenantContext.OrganizationId, cancellationToken)
+            .ConfigureAwait(false);
 
         if (hold is not null)
         {
@@ -246,7 +248,11 @@ public sealed class InventoryService(
         var hold = await inventory.FindHoldAsync(holdId, cancellationToken).ConfigureAwait(false);
 
         var converted = await inventory
-            .ConvertHoldAsync(holdId, timeProvider.GetUtcNow(), cancellationToken)
+            .ConvertHoldAsync(
+                holdId,
+                tenantContext.OrganizationId,
+                timeProvider.GetUtcNow(),
+                cancellationToken)
             .ConfigureAwait(false);
 
         if (converted && hold is not null)

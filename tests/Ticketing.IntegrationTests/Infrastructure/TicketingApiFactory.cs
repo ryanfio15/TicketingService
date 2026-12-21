@@ -125,7 +125,10 @@ public sealed class TicketingApiFactory : WebApplicationFactory<Program>
 
         foreach (var role in roles ?? [])
         {
-            claims.Add(new Claim(ClaimTypes.Role, role));
+            // "roles", not ClaimTypes.Role: this must be the shape Keycloak's realm-roles
+            // mapper produces, or the suite proves authorization works against a token no
+            // real caller ever presents.
+            claims.Add(new Claim("roles", role));
         }
 
         if (scopes is not null)

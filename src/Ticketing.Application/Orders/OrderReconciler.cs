@@ -157,7 +157,8 @@ public sealed class OrderReconciler(
         var converted = true;
         foreach (var line in order.Lines)
         {
-            if (!await inventory.ConvertHoldAsync(line.HoldId, now, cancellationToken)
+            if (!await inventory
+                    .ConvertHoldAsync(line.HoldId, order.OrganizationId, now, cancellationToken)
                     .ConfigureAwait(false))
             {
                 converted = false;
@@ -202,7 +203,9 @@ public sealed class OrderReconciler(
         // instead of at the end of their window.
         foreach (var line in order.Lines)
         {
-            await inventory.ReleaseHoldAsync(line.HoldId, cancellationToken).ConfigureAwait(false);
+            await inventory
+                .ReleaseHoldAsync(line.HoldId, order.OrganizationId, cancellationToken)
+                .ConfigureAwait(false);
         }
 
         var expired = order.Expire();

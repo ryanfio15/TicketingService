@@ -45,7 +45,7 @@ public sealed class VenuesEndpointTests : IAsyncLifetime
         response.Headers.Location.ShouldNotBeNull();
         response.Headers.ETag.ShouldNotBeNull();
 
-        var venue = await response.Content.ReadFromJsonAsync<VenueResponse>(
+        var venue = await response.Content.ReadTicketingJsonAsync<VenueResponse>(
             TestContext.Current.CancellationToken);
 
         venue.ShouldNotBeNull();
@@ -97,7 +97,7 @@ public sealed class VenuesEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.UnprocessableEntity);
 
-        var problem = await response.Content.ReadFromJsonAsync<ProblemDocument>(
+        var problem = await response.Content.ReadTicketingJsonAsync<ProblemDocument>(
             TestContext.Current.CancellationToken);
 
         problem.ShouldNotBeNull();
@@ -133,7 +133,7 @@ public sealed class VenuesEndpointTests : IAsyncLifetime
             new CreateVenueRequest("Private Venue", "UTC", 50),
             TestContext.Current.CancellationToken);
 
-        var venue = await created.Content.ReadFromJsonAsync<VenueResponse>(
+        var venue = await created.Content.ReadTicketingJsonAsync<VenueResponse>(
             TestContext.Current.CancellationToken);
 
         using var strangerClient = CreateClient(stranger, Roles.ProductManager);
@@ -155,7 +155,7 @@ public sealed class VenuesEndpointTests : IAsyncLifetime
             new CreateVenueRequest("Before Rename", "UTC", 100),
             TestContext.Current.CancellationToken);
 
-        var venue = await created.Content.ReadFromJsonAsync<VenueResponse>(
+        var venue = await created.Content.ReadTicketingJsonAsync<VenueResponse>(
             TestContext.Current.CancellationToken);
 
         using var update = new HttpRequestMessage(HttpMethod.Put, $"/api/v1/venues/{venue!.Id}")
@@ -168,7 +168,7 @@ public sealed class VenuesEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
 
-        var updated = await response.Content.ReadFromJsonAsync<VenueResponse>(
+        var updated = await response.Content.ReadTicketingJsonAsync<VenueResponse>(
             TestContext.Current.CancellationToken);
 
         updated.ShouldNotBeNull();
@@ -190,7 +190,7 @@ public sealed class VenuesEndpointTests : IAsyncLifetime
             new CreateVenueRequest("Needs If-Match", "UTC", 100),
             TestContext.Current.CancellationToken);
 
-        var venue = await created.Content.ReadFromJsonAsync<VenueResponse>(
+        var venue = await created.Content.ReadTicketingJsonAsync<VenueResponse>(
             TestContext.Current.CancellationToken);
 
         var response = await client.PutAsJsonAsync(
@@ -200,7 +200,7 @@ public sealed class VenuesEndpointTests : IAsyncLifetime
 
         ((int)response.StatusCode).ShouldBe(428);
 
-        var problem = await response.Content.ReadFromJsonAsync<ProblemDocument>(
+        var problem = await response.Content.ReadTicketingJsonAsync<ProblemDocument>(
             TestContext.Current.CancellationToken);
 
         problem!.Code.ShouldBe("IF_MATCH_REQUIRED");
@@ -217,7 +217,7 @@ public sealed class VenuesEndpointTests : IAsyncLifetime
             new CreateVenueRequest("Contested Venue", "UTC", 100),
             TestContext.Current.CancellationToken);
 
-        var venue = await created.Content.ReadFromJsonAsync<VenueResponse>(
+        var venue = await created.Content.ReadTicketingJsonAsync<VenueResponse>(
             TestContext.Current.CancellationToken);
 
         // First editor wins.
@@ -240,7 +240,7 @@ public sealed class VenuesEndpointTests : IAsyncLifetime
         response.StatusCode.ShouldBe(HttpStatusCode.PreconditionFailed);
 
         // The losing write must not have applied.
-        var current = await client.GetFromJsonAsync<VenueResponse>(
+        var current = await client.GetTicketingJsonAsync<VenueResponse>(
             $"/api/v1/venues/{venue.Id}",
             TestContext.Current.CancellationToken);
 
@@ -271,7 +271,7 @@ public sealed class VenuesEndpointTests : IAsyncLifetime
                 ? "/api/v1/venues?limit=2"
                 : $"/api/v1/venues?limit=2&cursor={Uri.EscapeDataString(cursor)}";
 
-            var page = await client.GetFromJsonAsync<Page<VenueResponse>>(
+            var page = await client.GetTicketingJsonAsync<Page<VenueResponse>>(
                 url,
                 TestContext.Current.CancellationToken);
 
@@ -312,7 +312,7 @@ public sealed class VenuesEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.UnprocessableEntity);
 
-        var problem = await response.Content.ReadFromJsonAsync<ProblemDocument>(
+        var problem = await response.Content.ReadTicketingJsonAsync<ProblemDocument>(
             TestContext.Current.CancellationToken);
 
         problem!.Code.ShouldBe("PAGINATION_CURSOR_INVALID");
@@ -330,7 +330,7 @@ public sealed class VenuesEndpointTests : IAsyncLifetime
             new CreateVenueRequest("Audited Venue", "UTC", 42),
             TestContext.Current.CancellationToken);
 
-        var venue = await created.Content.ReadFromJsonAsync<VenueResponse>(
+        var venue = await created.Content.ReadTicketingJsonAsync<VenueResponse>(
             TestContext.Current.CancellationToken);
 
         await using var context = _fixture.CreateContext(
@@ -360,7 +360,7 @@ public sealed class VenuesEndpointTests : IAsyncLifetime
             new CreateVenueRequest("Capacity Before", "UTC", 100),
             TestContext.Current.CancellationToken);
 
-        var venue = await created.Content.ReadFromJsonAsync<VenueResponse>(
+        var venue = await created.Content.ReadTicketingJsonAsync<VenueResponse>(
             TestContext.Current.CancellationToken);
 
         using var update = new HttpRequestMessage(HttpMethod.Put, $"/api/v1/venues/{venue!.Id}")

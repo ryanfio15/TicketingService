@@ -27,8 +27,10 @@ public sealed class WhoAmIController(ITenantContext tenantContext) : ControllerB
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public ActionResult<WhoAmIResponse> Get()
     {
-        var roles = User.FindAll(ClaimTypes.Role)
-            .Concat(User.FindAll("roles"))
+        // One claim name only. Reading both "roles" and ClaimTypes.Role used to make this
+        // endpoint report roles that the authorization policies could not see, which is how
+        // the role-claim mismatch stayed hidden until a real Keycloak token hit a policy.
+        var roles = User.FindAll("roles")
             .Select(c => c.Value)
             .Distinct(StringComparer.Ordinal)
             .OrderBy(r => r, StringComparer.Ordinal)

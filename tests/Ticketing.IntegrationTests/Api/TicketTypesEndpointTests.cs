@@ -43,7 +43,7 @@ public sealed class TicketTypesEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.Created);
 
-        var ticketType = await response.Content.ReadFromJsonAsync<TicketTypeResponse>(
+        var ticketType = await response.Content.ReadTicketingJsonAsync<TicketTypeResponse>(
             TestContext.Current.CancellationToken);
 
         ticketType.ShouldNotBeNull();
@@ -69,7 +69,7 @@ public sealed class TicketTypesEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.Created);
 
-        var ticketType = await response.Content.ReadFromJsonAsync<TicketTypeResponse>(
+        var ticketType = await response.Content.ReadTicketingJsonAsync<TicketTypeResponse>(
             TestContext.Current.CancellationToken);
 
         ticketType!.BasePrice.ShouldBeNull();
@@ -92,7 +92,7 @@ public sealed class TicketTypesEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
 
-        var problem = await response.Content.ReadFromJsonAsync<ProblemDocument>(
+        var problem = await response.Content.ReadTicketingJsonAsync<ProblemDocument>(
             TestContext.Current.CancellationToken);
 
         problem!.Code.ShouldBe("TICKET_TYPE_CODE_TAKEN");
@@ -113,7 +113,7 @@ public sealed class TicketTypesEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.UnprocessableEntity);
 
-        var problem = await response.Content.ReadFromJsonAsync<ProblemDocument>(
+        var problem = await response.Content.ReadTicketingJsonAsync<ProblemDocument>(
             TestContext.Current.CancellationToken);
 
         problem!.Code.ShouldBe("MONEY_AMOUNT_INVALID");
@@ -152,7 +152,7 @@ public sealed class TicketTypesEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
 
-        var problem = await response.Content.ReadFromJsonAsync<ProblemDocument>(
+        var problem = await response.Content.ReadTicketingJsonAsync<ProblemDocument>(
             TestContext.Current.CancellationToken);
 
         problem!.Code.ShouldBe("PRODUCT_ARCHIVED");
@@ -178,7 +178,7 @@ public sealed class TicketTypesEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
 
-        var updated = await response.Content.ReadFromJsonAsync<TicketTypeResponse>(
+        var updated = await response.Content.ReadTicketingJsonAsync<TicketTypeResponse>(
             TestContext.Current.CancellationToken);
 
         updated!.BasePrice!.Amount.ShouldBe("32.50");
@@ -247,7 +247,7 @@ public sealed class TicketTypesEndpointTests : IAsyncLifetime
         await CreateTicketTypeAsync(client, productA.Id, "CHILD");
         await CreateTicketTypeAsync(client, productB.Id, "ADULT");
 
-        var page = await client.GetFromJsonAsync<Page<TicketTypeResponse>>(
+        var page = await client.GetTicketingJsonAsync<Page<TicketTypeResponse>>(
             $"/api/v1/products/{productA.Id}/ticket-types",
             TestContext.Current.CancellationToken);
 
@@ -284,13 +284,13 @@ public sealed class TicketTypesEndpointTests : IAsyncLifetime
         first.StatusCode.ShouldBe(HttpStatusCode.OK);
         second.StatusCode.ShouldBe(HttpStatusCode.OK);
 
-        (await second.Content.ReadFromJsonAsync<TicketTypeResponse>(
+        (await second.Content.ReadTicketingJsonAsync<TicketTypeResponse>(
             TestContext.Current.CancellationToken))!.IsActive.ShouldBeFalse();
 
         var reactivated = await client.PostAsync(
             $"{path}/activate", null, TestContext.Current.CancellationToken);
 
-        (await reactivated.Content.ReadFromJsonAsync<TicketTypeResponse>(
+        (await reactivated.Content.ReadTicketingJsonAsync<TicketTypeResponse>(
             TestContext.Current.CancellationToken))!.IsActive.ShouldBeTrue();
     }
 
@@ -310,7 +310,7 @@ public sealed class TicketTypesEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
 
-        var problem = await response.Content.ReadFromJsonAsync<ProblemDocument>(
+        var problem = await response.Content.ReadTicketingJsonAsync<ProblemDocument>(
             TestContext.Current.CancellationToken);
 
         problem!.Code.ShouldBe("PRODUCT_NOT_SELLABLE_NO_FUTURE_SLOTS");
@@ -334,7 +334,7 @@ public sealed class TicketTypesEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
 
-        var problem = await response.Content.ReadFromJsonAsync<ProblemDocument>(
+        var problem = await response.Content.ReadTicketingJsonAsync<ProblemDocument>(
             TestContext.Current.CancellationToken);
 
         problem!.Code.ShouldBe("PRODUCT_NOT_SELLABLE_TICKET_TYPE_WITHOUT_PRICE");
@@ -361,7 +361,7 @@ public sealed class TicketTypesEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
 
-        var problem = await response.Content.ReadFromJsonAsync<ProblemDocument>(
+        var problem = await response.Content.ReadTicketingJsonAsync<ProblemDocument>(
             TestContext.Current.CancellationToken);
 
         problem!.Code.ShouldBe("PRODUCT_NOT_SELLABLE_NO_TICKET_TYPES");
@@ -398,7 +398,7 @@ public sealed class TicketTypesEndpointTests : IAsyncLifetime
 
         venue.StatusCode.ShouldBe(HttpStatusCode.Created);
 
-        var created = (await venue.Content.ReadFromJsonAsync<VenueResponse>(
+        var created = (await venue.Content.ReadTicketingJsonAsync<VenueResponse>(
             TestContext.Current.CancellationToken))!;
 
         var response = await client.PostAsJsonAsync(
@@ -408,7 +408,7 @@ public sealed class TicketTypesEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.Created);
 
-        return (await response.Content.ReadFromJsonAsync<ProductResponse>(
+        return (await response.Content.ReadTicketingJsonAsync<ProductResponse>(
             TestContext.Current.CancellationToken))!;
     }
 
@@ -424,7 +424,7 @@ public sealed class TicketTypesEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.Created);
 
-        return (await response.Content.ReadFromJsonAsync<TicketTypeResponse>(
+        return (await response.Content.ReadTicketingJsonAsync<TicketTypeResponse>(
             TestContext.Current.CancellationToken))!;
     }
 

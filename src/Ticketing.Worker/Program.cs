@@ -11,6 +11,18 @@ using Ticketing.Worker.Orders;
 
 var builder = Host.CreateApplicationBuilder(args);
 
+// Fail here rather than per pass. Every job resolves the connection string lazily, inside the
+// scope it creates for its tick, so a missing one surfaces as an exception on each interval
+// while the host cheerfully reports "Application started" -- the worker looks alive and does
+// nothing. Options validation does not cover connection strings, so this is explicit.
+if (string.IsNullOrWhiteSpace(builder.Configuration.GetConnectionString("Ticketing")))
+{
+    throw new InvalidOperationException(
+        "Connection string 'Ticketing' is not configured. The worker needs the same database as "
+        + "the API: see src/Ticketing.Worker/appsettings.json, or set "
+        + "ConnectionStrings__Ticketing in the environment.");
+}
+
 // CLAUDE.md: never DateTime.UtcNow; everything takes TimeProvider.
 builder.Services.AddSingleton(TimeProvider.System);
 

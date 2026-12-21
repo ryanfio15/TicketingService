@@ -5,11 +5,115 @@ Spec: `docs/design/phase1.md`.
 
 ## Current milestone
 
-**M4 Orders and payments** — code complete 2026-12-19. One exit criterion met; the second needs
-the maintainer (see below).
+**M4 Orders and payments** — **complete 2026-12-21.** Both exit criteria met: every spec section 9
+failure row has a passing test, and an end-to-end purchase ran against live Stripe test mode.
+Getting that second one to pass took fixing three critical defects the suite had declared correct
+(see below). Next: M5 tickets and after-sale.
 
-574 tests green (234 unit, 340 integration), `dotnet build -warnaserror` clean,
+577 tests green (234 unit, 343 integration), `dotnet build -warnaserror` clean,
 `dotnet format` clean.
+
+### Fixed 2026-12-21: three defects found by running the Stripe demo by hand
+
+All three were invisible to 574 passing tests for the same reason: **the test harness configured
+something the real host configures differently**, so the suite proved a property of a
+configuration nobody runs. They were found in the order below, each one uncovered by fixing the
+previous, which is itself the lesson — the first fix moved the failure rather than removing it.
+
+1. **Role claims (`fix(api): authorize on Keycloak's roles claim`).** `RoleClaimType` named
+   `ClaimTypes.Role`; Keycloak emits `roles`. Every role-protected endpoint answered 403 to a
+   valid token. The test factory minted `ClaimTypes.Role` too, and `WhoAmIController` read both
+   names and merged them, so the one endpoint checked by hand in M1 looked healthy.
+
+2. **The worker could not run at all.** `src/Ticketing.Worker/appsettings.json` was still the
+   project template: no connection strings, and a `UserSecretsId` different from the API's, so
+   the Stripe keys set during the demo were invisible to it and `Payments:Provider` fell back to
+   `FakePaymentGateway`. Every job failed every pass while the host reported "Application
+   started", because the connection string resolves inside each tick rather than at startup.
+   Program.cs now refuses to start without it.
+
+3. **The reconciler expired a paid order, and the webhook would have refunded every real
+   payment.** Two separate tenant-scoping defects on the paths that have no tenant:
+   `GetByOrderAsync` enforced the global query filter, so a payment that existed read as null and
+   the reconciler took the "checkout never got an intent" branch; and `ConvertHoldSql` /
+   `ReleaseHoldSql` bound `@OrganizationId` from ambient tenant context, which is `Guid.Empty` in
+   the worker *and* in the anonymous webhook request, so neither statement matched. The
+   organization is now an explicit argument on `ConvertHoldAsync` and `ReleaseHoldAsync`; the SQL
+   keeps its guard, so invariant 1 is unchanged.
+
+   The webhook defect was the serious one: `PurchaseFlowTests.PostWebhookAsync` reused the
+   caller's authenticated client, so the suite's callbacks carried a bearer token with `org_id`.
+   Stripe sends none. In production every successful payment would have failed hold conversion
+   and been refunded as `RefundedUnavailable` with the seats sitting there held for that order.
+   The helper now builds its own anonymous client.
+
+Regression cover added, each written to fail if the fix is reverted: a `ClaimTypes.Role` token is
+refused by a role-protected endpoint; the reconciler is exercised with the tenant cleared to
+`Guid.Empty`, as `NoTenantContext` leaves it; and the cross-tenant release test passes a
+stranger's organization id directly instead of mutating ambient state.
+
+**This pattern needs a rule, not three fixes.** See the open question below.
+
+### Fixed 2026-12-19: role claims from Keycloak were ignored by every role policy
+
+Found while walking the Stripe demo by hand — the first time a real Keycloak token met a
+role-protected endpoint. `ConfigureJwtBearerOptions` set `RoleClaimType = ClaimTypes.Role` with
+`MapInboundClaims` off, but Keycloak's realm-roles mapper emits a flat `roles` array. Every policy
+looked for a claim no real token carries: `GET /api/v1/whoami` answered 200 with
+`"roles":["OrgAdmin"]` while `GET /api/v1/venues` answered 403.
+
+Three things conspired to hide it for four milestones:
+
+1. `TicketingApiFactory.CreateToken` minted `ClaimTypes.Role`, so 340 integration tests agreed
+   with the API about a claim name the identity provider never uses. The suite proved
+   authorization worked against a token shape no caller presents.
+2. `WhoAmIController` read **both** claim names and merged them, so the one endpoint anyone
+   checked by hand in M1 reported roles the policies could not see.
+3. `/whoami` is the only endpoint without a role policy, so M1's exit criterion could pass
+   while every role-gated route was broken.
+
+Fixed by naming the real claim (`RoleClaimType = "roles"`), minting that shape in the test
+factory, and dropping the dual read in `WhoAmIController` — the merge was the camouflage, so
+keeping it would have left the trap armed. `AuthenticationTests` now pins both directions: a
+`roles` token is authorized, and a `ClaimTypes.Role` token gets 403. Without that second case a
+revert stays green. Verified against live Keycloak: `/api/v1/venues` now answers 200.
+
+### Settled 2026-12-21: what a test may substitute — ADR 0007
+
+Three critical defects in one session shared a root cause: a test substituted a **host
+configuration value** — a claim name, a tenant, an authorization header — and so asserted against
+a configuration that no deployment uses. Substituting a *dependency* (`FakeTimeProvider`,
+`FakePaymentGateway`, Testcontainers for SQL) has never had this effect, because the substitute
+answers the same contract the real one does.
+
+The rule is now
+[ADR 0007](design/adr/0007-tests-may-substitute-dependencies-not-host-configuration.md): a test
+may replace a dependency behind a port, never a value the host supplies as configuration. The
+review question is "if this value were wrong in production, would this test still pass?"
+`TenantOverride` survives for tests resolving services outside a request, but any test of a worker
+or webhook entry point must leave it empty. Mechanical enforcement was considered and deferred,
+with reasons, in the ADR.
+
+### Settled 2026-12-21: enums travel as names — ADR 0006
+
+Responses now carry `"status": "Confirmed"` rather than `"status": 2`, via a single
+`JsonStringEnumConverter` registered in `TicketingJson` and shared by the API and the test suite.
+Input accepts names **and** numbers, so the numeric form in the demo document still works.
+
+[ADR 0006](design/adr/0006-enums-on-the-wire-as-names.md) records why this breaking response
+change was made inside v1 rather than deferred to v2: no partner has integrated, the only
+consumers are this repository and the demo, and the window closes the moment a partner token is
+issued. The deciding argument was not readability but renumbering — inserting an enum member
+silently changes the meaning of every number already published.
+
+Two things fell out of it worth knowing:
+
+- `ProductKind` as the string `"Event"` used to be a 400, which is what the demo document sent.
+  Anyone reading the OpenAPI document and writing the obvious client hit that too.
+- Switching the wire shape broke 16 tests, because 21 reads used `client.GetFromJsonAsync` rather
+  than `content.ReadFromJsonAsync` and so still deserialised with framework defaults. They now go
+  through the shared options. Loud failure was the right outcome: per-call options would have let
+  the test client keep its own view of the contract silently.
 
 ### M4 Done
 
@@ -231,13 +335,32 @@ a passing test.
       checkout (same key replays the same order; a *different* key still returns the same order,
       because the cart's own guard is what stops one cart becoming two), and instance crashes
       mid-step (every step is a committed transaction, and the reconciler finishes it).
-- [ ] **End-to-end purchase in Stripe test mode — needs the maintainer.** It requires real
-      test-mode keys, which this environment does not have and should not be given. The adapter
-      and the configuration switch are written; the steps are in
-      [docs/demos/m4-stripe-test-mode.md](demos/m4-stripe-test-mode.md). The same pipeline is
-      covered end to end by `PurchaseFlowTests` against the in-memory adapter, which CLAUDE.md
+- [x] **End-to-end purchase in Stripe test mode — done 2026-12-21.** Run against live Stripe test
+      mode with the API, the worker and `stripe listen` all up: cart → hold → checkout → intent
+      confirmed with `pm_card_visa` → `payment_intent.succeeded` forwarded → order `Confirmed`,
+      payment `Succeeded`, `held` 0 and `sold` 2 on a 100-unit slot. Resending the event left
+      `sold` at 2 with one `InboxMessages` row, proving the inbox deduplicates on Stripe's event
+      id, and a forged `Stripe-Signature` was refused with `400
+      PAYMENT_WEBHOOK_SIGNATURE_INVALID`, confirming nothing.
+
+      **The first attempt failed, and that is the point of having run it.** It exposed three
+      defects the suite could not see (above), including a webhook path that would have refunded
+      every successful payment. The earlier claim that this criterion was merely "unverified
+      paperwork" over a proven saga was wrong: the saga was proven only in a configuration that
+      does not exist in production.
+
+      The automated pipeline is still covered by `PurchaseFlowTests` against the in-memory
+      adapter, which CLAUDE.md
       requires for automated tests, so what the manual run adds is confidence in the adapter and
       in Stripe's real signature verification — not in the saga.
+
+      Two defects in that demo document were found and fixed on 2026-12-19 when the maintainer
+      started the run: it named a Keycloak client (`ticketing-admin`) and user
+      (`admin@example.test`) that do not exist in the realm import, and it sent `ProductKind` as
+      the string `"Event"`, which the API rejects. The token request and the product payload are
+      now verified against the live stack. Steps 1–5 are confirmed as far as authorization and
+      request binding; steps 6–8 remain shape-checked against the DTOs but unexercised, because
+      running them writes to the dev database and needs the Stripe keys anyway.
 
 **M3.** The 1,000-parallel-holds test passes.
 
@@ -341,7 +464,7 @@ Deferred deliberately, each with the milestone that picks it up:
 | M1 Foundation | Complete, merged |
 | M2 Catalog and admin | Complete 2026-12-19. Exit criterion met. |
 | M3 Inventory and pricing | Complete 2026-12-19. Exit criterion met. |
-| M4 Orders and payments | Code complete 2026-12-19. Stripe test-mode run outstanding. |
+| M4 Orders and payments | Complete 2026-12-21. Both exit criteria met; Stripe test-mode purchase verified live. |
 | M5 Tickets and after-sale | Next |
 | M6 Channels and readiness | Not started |
 
