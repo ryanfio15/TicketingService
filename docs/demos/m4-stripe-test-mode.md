@@ -156,8 +156,19 @@ it with the CLI instead, using Stripe's test card:
 
 ```powershell
 $intentId = ($checkout.clientSecret -split "_secret_")[0]
-stripe payment_intents confirm $intentId --payment-method pm_card_visa
+stripe payment_intents confirm $intentId `
+    -d "payment_method=pm_card_visa" `
+    -d "return_url=https://example.com/return"
 ```
+
+`return_url` is required even though `pm_card_visa` never redirects. `StripePaymentGateway`
+creates the intent with `AutomaticPaymentMethods.Enabled = true` and leaves `AllowRedirects` at
+Stripe's default of `always`, so the intent permits methods such as Klarna that send the buyer
+off-site. In production the browser's Payment Element supplies the return URL; the CLI has no page
+to return to, so Stripe refuses the confirm with `invalid_request_error` until one is given. The
+URL is never visited. Do not "fix" this by setting `AllowRedirects = Never` in the adapter — that
+would quietly drop every redirect-based payment method from the real checkout to make a demo
+command shorter.
 
 `stripe listen` should show `payment_intent.succeeded` being forwarded, and the API should log the
 webhook being applied.
