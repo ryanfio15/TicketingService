@@ -192,8 +192,8 @@ public sealed class PurchaseFlowTests : IAsyncLifetime
         var eventId = "evt_" + Guid.CreateVersion7().ToString("N");
         var body = FakePaymentGateway.WebhookBodyFor(providerRef, eventId);
 
-        (await PostWebhookAsync(client, body)).StatusCode.ShouldBe(HttpStatusCode.OK);
-        (await PostWebhookAsync(client, body)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await PostWebhookAsync(body)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await PostWebhookAsync(body)).StatusCode.ShouldBe(HttpStatusCode.OK);
 
         var pool = await ReadPoolAsync();
         pool.Sold.ShouldBe(3, "a redelivered webhook must not sell the units twice");
@@ -264,7 +264,7 @@ public sealed class PurchaseFlowTests : IAsyncLifetime
         FakePaymentGateway.Settle(providerRef);
 
         var body = FakePaymentGateway.WebhookBodyFor(providerRef, "evt_" + Guid.CreateVersion7());
-        (await PostWebhookAsync(client, body)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await PostWebhookAsync(body)).StatusCode.ShouldBe(HttpStatusCode.OK);
 
         var order = await GetOrderAsync(client, checkout.Order.Id);
         order.Status.ShouldBe(OrderStatus.PendingPayment);
@@ -467,15 +467,32 @@ public sealed class PurchaseFlowTests : IAsyncLifetime
         return client.SendAsync(request, Token);
     }
 
-    private static Task<HttpResponseMessage> PostWebhookAsync(HttpClient client, string body)
+    /// <summary>
+    /// Posts a webhook the way a provider does: no bearer token, authenticated only by its
+    /// signature.
+    /// </summary>
+    /// <remarks>
+    /// This deliberately ignores the caller's authenticated client and builds its own. Reusing
+    /// it sent the provider's callback with an Authorization header carrying org_id, so the
+    /// tenant resolved and the hold statements worked — while in production the endpoint is
+    /// anonymous, the tenant is Guid.Empty, and conversion matched nothing. Every real payment
+    /// would have been refunded as unavailable. The webhook must be exercised exactly as
+    /// unauthenticated as it really is.
+    /// </remarks>
+    private async Task<HttpResponseMessage> PostWebhookAsync(string body)
     {
-        var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/webhooks/payments/fake")
+        using var anonymous = _factory.CreateClient();
+
+        using var request = new HttpRequestMessage(
+            HttpMethod.Post,
+            "/api/v1/webhooks/payments/fake")
         {
             Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json"),
         };
+
         request.Headers.Add(FakePaymentGateway.SignatureHeader, FakePaymentGateway.Sign(body));
 
-        return client.SendAsync(request, Token);
+        return await anonymous.SendAsync(request, Token).ConfigureAwait(false);
     }
 
     private async Task SettleAndNotifyAsync(HttpClient client, Guid orderId)
@@ -486,7 +503,7 @@ public sealed class PurchaseFlowTests : IAsyncLifetime
         var body = FakePaymentGateway.WebhookBodyFor(
             providerRef, "evt_" + Guid.CreateVersion7().ToString("N"));
 
-        using var response = await PostWebhookAsync(client, body);
+        using var response = await PostWebhookAsync(body);
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
     }
 

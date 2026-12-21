@@ -41,7 +41,7 @@ public sealed class HoldLifecycleTests : IAsyncLifetime
     {
         var (pool, hold) = await SeedHoldAsync(capacity: 10, quantity: 3);
 
-        (await Repository().ReleaseHoldAsync(hold, Token)).ShouldBeTrue();
+        (await Repository().ReleaseHoldAsync(hold, _tenant.OrganizationId, Token)).ShouldBeTrue();
 
         var after = await ReadPoolAsync(pool);
         after.Held.ShouldBe(0);
@@ -56,8 +56,8 @@ public sealed class HoldLifecycleTests : IAsyncLifetime
         // pool would end up claiming 13 of 10 units available.
         var (pool, hold) = await SeedHoldAsync(capacity: 10, quantity: 3);
 
-        (await Repository().ReleaseHoldAsync(hold, Token)).ShouldBeTrue();
-        (await Repository().ReleaseHoldAsync(hold, Token)).ShouldBeFalse();
+        (await Repository().ReleaseHoldAsync(hold, _tenant.OrganizationId, Token)).ShouldBeTrue();
+        (await Repository().ReleaseHoldAsync(hold, _tenant.OrganizationId, Token)).ShouldBeFalse();
 
         var after = await ReadPoolAsync(pool);
         after.Held.ShouldBe(0);
@@ -71,7 +71,7 @@ public sealed class HoldLifecycleTests : IAsyncLifetime
 
         var attempts = Enumerable
             .Range(0, 20)
-            .Select(_ => Task.Run(async () => await Repository().ReleaseHoldAsync(hold, Token), Token))
+            .Select(_ => Task.Run(async () => await Repository().ReleaseHoldAsync(hold, _tenant.OrganizationId, Token), Token))
             .ToList();
 
         var results = await Task.WhenAll(attempts);
@@ -90,9 +90,9 @@ public sealed class HoldLifecycleTests : IAsyncLifetime
         var (pool, hold) = await SeedHoldAsync(capacity: 10, quantity: 2);
 
         var convert = Task.Run(
-            async () => await Repository().ConvertHoldAsync(hold, DateTimeOffset.UtcNow, Token),
+            async () => await Repository().ConvertHoldAsync(hold, _tenant.OrganizationId, DateTimeOffset.UtcNow, Token),
             Token);
-        var release = Task.Run(async () => await Repository().ReleaseHoldAsync(hold, Token), Token);
+        var release = Task.Run(async () => await Repository().ReleaseHoldAsync(hold, _tenant.OrganizationId, Token), Token);
 
         var converted = await convert;
         var released = await release;
@@ -110,7 +110,7 @@ public sealed class HoldLifecycleTests : IAsyncLifetime
     {
         var (pool, hold) = await SeedHoldAsync(capacity: 10, quantity: 3);
 
-        (await Repository().ConvertHoldAsync(hold, DateTimeOffset.UtcNow, Token)).ShouldBeTrue();
+        (await Repository().ConvertHoldAsync(hold, _tenant.OrganizationId, DateTimeOffset.UtcNow, Token)).ShouldBeTrue();
 
         var after = await ReadPoolAsync(pool);
         after.Held.ShouldBe(0);
@@ -130,7 +130,7 @@ public sealed class HoldLifecycleTests : IAsyncLifetime
         (await ReadHoldStatusAsync(hold)).ShouldBe(HoldStatus.Active);
 
         var converted = await Repository()
-            .ConvertHoldAsync(hold, DateTimeOffset.UtcNow, Token);
+            .ConvertHoldAsync(hold, _tenant.OrganizationId, DateTimeOffset.UtcNow, Token);
 
         converted.ShouldBeFalse();
 
@@ -188,10 +188,10 @@ public sealed class HoldLifecycleTests : IAsyncLifetime
         var (pool, hold) = await SeedHoldAsync(capacity: 10, quantity: 3);
         var owner = _tenant.OrganizationId;
 
-        _tenant.OrganizationId = Guid.CreateVersion7();
-        (await Repository().ReleaseHoldAsync(hold, Token)).ShouldBeFalse();
-
-        _tenant.OrganizationId = owner;
+        // The organization is now an argument rather than ambient state, so this asks the
+        // statement's own guard directly: another tenant's id must not release this hold.
+        var stranger = Guid.CreateVersion7();
+        (await Repository().ReleaseHoldAsync(hold, stranger, Token)).ShouldBeFalse();
         var after = await ReadPoolAsync(pool);
         after.Held.ShouldBe(3);
     }

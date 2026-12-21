@@ -148,6 +148,13 @@ public interface IInventoryRepository
 
     /// <summary>Gives up a hold and returns its units to the pool.</summary>
     /// <param name="holdId">The hold to release.</param>
+    /// <param name="organizationId">
+    /// The tenant that owns the hold, passed explicitly rather than read from the ambient tenant
+    /// context. Two of the three callers — the provider webhook and the worker's reconciler — have
+    /// no request and therefore no tenant, so an ambient read resolves to <c>Guid.Empty</c> and
+    /// this statement silently matches nothing. The caller always has the owning order loaded,
+    /// so it can say which organization it means.
+    /// </param>
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>
     /// True when this call released it. False when it was not active — already released, already
@@ -159,10 +166,20 @@ public interface IInventoryRepository
     /// the units come back exactly once. Returning false is normal, not an error: a cart item
     /// removed just as the sweep expired it is the ordinary case.
     /// </remarks>
-    Task<bool> ReleaseHoldAsync(Guid holdId, CancellationToken cancellationToken);
+    Task<bool> ReleaseHoldAsync(
+        Guid holdId,
+        Guid organizationId,
+        CancellationToken cancellationToken);
 
     /// <summary>Turns a hold into a sale, moving its units from held to sold.</summary>
     /// <param name="holdId">The hold to convert.</param>
+    /// <param name="organizationId">
+    /// The tenant that owns the hold. Explicit for the same reason as on
+    /// <see cref="ReleaseHoldAsync"/>: the webhook and the reconciler have no ambient tenant, and
+    /// an empty one made this statement refuse to convert a hold that was sitting there held for
+    /// the very order being confirmed — which the callers then read as "the units are gone" and
+    /// refunded a good payment.
+    /// </param>
     /// <param name="asOf">
     /// The moment to judge expiry against. Checked inside the statement, so a hold that lapsed
     /// between the caller's check and this call cannot convert.
@@ -177,6 +194,7 @@ public interface IInventoryRepository
     /// </remarks>
     Task<bool> ConvertHoldAsync(
         Guid holdId,
+        Guid organizationId,
         DateTimeOffset asOf,
         CancellationToken cancellationToken);
 

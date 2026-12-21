@@ -164,7 +164,8 @@ public sealed class PaymentWebhookService(
         var converted = true;
         foreach (var line in order.Lines)
         {
-            if (!await inventory.ConvertHoldAsync(line.HoldId, now, cancellationToken)
+            if (!await inventory
+                    .ConvertHoldAsync(line.HoldId, order.OrganizationId, now, cancellationToken)
                     .ConfigureAwait(false))
             {
                 converted = false;

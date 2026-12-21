@@ -375,7 +375,11 @@ public sealed class CheckoutService(
         foreach (var line in order.Lines)
         {
             var converted = await inventory
-                .ConvertHoldAsync(line.HoldId, timeProvider.GetUtcNow(), cancellationToken)
+                .ConvertHoldAsync(
+                    line.HoldId,
+                    order.OrganizationId,
+                    timeProvider.GetUtcNow(),
+                    cancellationToken)
                 .ConfigureAwait(false);
 
             if (!converted)

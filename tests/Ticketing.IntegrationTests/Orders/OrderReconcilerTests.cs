@@ -146,6 +146,48 @@ public sealed class OrderReconcilerTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Reconcile_WithNoTenantAsInTheWorker_StillFindsThePaymentAndConfirms()
+    {
+        // Every other case here runs with a TenantOverride, which is how a test resolving
+        // application services outside a request gets a tenant at all. The real worker has
+        // neither: it registers NoTenantContext, so every global query filter resolves to
+        // Guid.Empty and matches nothing.
+        //
+        // That difference hid a critical defect. The reconciler's payment lookup enforced the
+        // filter, so a payment that existed read as null, which the reconciler takes to mean
+        // checkout never got an intent -- and it expired a *paid* order: money kept at the
+        // provider, seats released, no refund, for every tenant.
+        //
+        // Clearing the tenant before reconciling reproduces the worker's configuration exactly,
+        // so this fails if the IgnoreQueryFilters on GetByOrderAsync is ever removed.
+        var order = await CheckoutAsync(quantity: 2);
+
+        var providerRef = await ProviderRefOf(order.Id);
+        FakePaymentGateway.Settle(providerRef);
+        await AgeOrderAsync(order.Id, TimeSpan.FromMinutes(30));
+
+        _factory.TenantOverride!.OrganizationId = Guid.Empty;
+
+        var result = await ReconcileAsync();
+
+        var counts = $"examined={result.Examined} confirmed={result.Confirmed} "
+            + $"expired={result.Expired} unavailable={result.Unavailable}";
+
+        result.Examined.ShouldBe(1, $"the stale scan must see the order: {counts}");
+        result.Confirmed.ShouldBe(1, $"the worker must resolve the payment without a tenant: {counts}");
+        result.Expired.ShouldBe(0, $"a paid order must never be expired: {counts}");
+
+        _factory.TenantOverride!.OrganizationId = _organizationId;
+
+        var stored = await ReadOrderAsync(order.Id);
+        stored.Status.ShouldBe(OrderStatus.Confirmed);
+
+        var pool = await ReadPoolAsync();
+        pool.Sold.ShouldBe(2);
+        pool.Held.ShouldBe(0);
+    }
+
+    [Fact]
     public async Task Reconcile_LeavesRecentOrdersAlone()
     {
         // The grace period exists so the reconciler does not interrogate the provider about

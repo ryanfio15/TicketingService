@@ -8,8 +8,49 @@ Spec: `docs/design/phase1.md`.
 **M4 Orders and payments** — code complete 2026-12-19. One exit criterion met; the second needs
 the maintainer (see below).
 
-576 tests green (234 unit, 342 integration), `dotnet build -warnaserror` clean,
+577 tests green (234 unit, 343 integration), `dotnet build -warnaserror` clean,
 `dotnet format` clean.
+
+### Fixed 2026-12-21: three defects found by running the Stripe demo by hand
+
+All three were invisible to 574 passing tests for the same reason: **the test harness configured
+something the real host configures differently**, so the suite proved a property of a
+configuration nobody runs. They were found in the order below, each one uncovered by fixing the
+previous, which is itself the lesson — the first fix moved the failure rather than removing it.
+
+1. **Role claims (`fix(api): authorize on Keycloak's roles claim`).** `RoleClaimType` named
+   `ClaimTypes.Role`; Keycloak emits `roles`. Every role-protected endpoint answered 403 to a
+   valid token. The test factory minted `ClaimTypes.Role` too, and `WhoAmIController` read both
+   names and merged them, so the one endpoint checked by hand in M1 looked healthy.
+
+2. **The worker could not run at all.** `src/Ticketing.Worker/appsettings.json` was still the
+   project template: no connection strings, and a `UserSecretsId` different from the API's, so
+   the Stripe keys set during the demo were invisible to it and `Payments:Provider` fell back to
+   `FakePaymentGateway`. Every job failed every pass while the host reported "Application
+   started", because the connection string resolves inside each tick rather than at startup.
+   Program.cs now refuses to start without it.
+
+3. **The reconciler expired a paid order, and the webhook would have refunded every real
+   payment.** Two separate tenant-scoping defects on the paths that have no tenant:
+   `GetByOrderAsync` enforced the global query filter, so a payment that existed read as null and
+   the reconciler took the "checkout never got an intent" branch; and `ConvertHoldSql` /
+   `ReleaseHoldSql` bound `@OrganizationId` from ambient tenant context, which is `Guid.Empty` in
+   the worker *and* in the anonymous webhook request, so neither statement matched. The
+   organization is now an explicit argument on `ConvertHoldAsync` and `ReleaseHoldAsync`; the SQL
+   keeps its guard, so invariant 1 is unchanged.
+
+   The webhook defect was the serious one: `PurchaseFlowTests.PostWebhookAsync` reused the
+   caller's authenticated client, so the suite's callbacks carried a bearer token with `org_id`.
+   Stripe sends none. In production every successful payment would have failed hold conversion
+   and been refunded as `RefundedUnavailable` with the seats sitting there held for that order.
+   The helper now builds its own anonymous client.
+
+Regression cover added, each written to fail if the fix is reverted: a `ClaimTypes.Role` token is
+refused by a role-protected endpoint; the reconciler is exercised with the tenant cleared to
+`Guid.Empty`, as `NoTenantContext` leaves it; and the cross-tenant release test passes a
+stranger's organization id directly instead of mutating ambient state.
+
+**This pattern needs a rule, not three fixes.** See the open question below.
 
 ### Fixed 2026-12-19: role claims from Keycloak were ignored by every role policy
 
@@ -34,6 +75,23 @@ factory, and dropping the dual read in `WhoAmIController` — the merge was the 
 keeping it would have left the trap armed. `AuthenticationTests` now pins both directions: a
 `roles` token is authorized, and a `ClaimTypes.Role` token gets 403. Without that second case a
 revert stays green. Verified against live Keycloak: `/api/v1/venues` now answers 200.
+
+### Open: a rule for what a test may substitute
+
+Three critical defects in one session shared a root cause: a test substituted a **host
+configuration value** — a claim name, a tenant, an authorization header — and so asserted against
+a configuration that no deployment uses. Substituting a *dependency* (`FakeTimeProvider`,
+`FakePaymentGateway`, Testcontainers for SQL) never had this effect, because the substitute
+answers the same contract the real one does.
+
+Proposed rule, to be recorded as an ADR before M5 builds redemption on the same inventory path:
+a test may replace a dependency behind a port, but must not replace a value the host supplies as
+configuration. Where a path genuinely has no tenant, no token or no request, the test must run it
+that way. `TenantOverride` stays for tests that resolve application services outside a request,
+but any test of a worker or webhook path must leave it empty.
+
+Needs a decision on whether that is enforceable mechanically (for example, failing a test that
+sets `TenantOverride` while exercising a worker entry point) or stays a review rule.
 
 ### Open: enums are numbers on the wire
 
