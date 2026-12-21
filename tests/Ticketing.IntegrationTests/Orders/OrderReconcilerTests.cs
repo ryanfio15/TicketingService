@@ -67,10 +67,11 @@ public sealed class OrderReconcilerTests : IAsyncLifetime
         // No webhook is posted. The order is simply old.
         await AgeOrderAsync(order.Id, TimeSpan.FromMinutes(30));
 
-        var result = await ReconcileAsync();
+        await ReconcileAsync();
 
-        result.Confirmed.ShouldBe(1);
-
+        // Asserted per order, never on the pass counters: the stale scan is cross-tenant by
+        // design, so Examined/Confirmed/Expired/Unavailable include rows this class's other
+        // tests left behind in the shared database.
         var stored = await ReadOrderAsync(order.Id);
         stored.Status.ShouldBe(OrderStatus.Confirmed);
 
@@ -92,17 +93,14 @@ public sealed class OrderReconcilerTests : IAsyncLifetime
         await AgeOrderAsync(order.Id, TimeSpan.FromMinutes(30));
         await LapseHoldsAsync(order.Id);
 
-        var result = await ReconcileAsync();
+        await ReconcileAsync();
 
         var stored = await ReadOrderAsync(order.Id);
 
         // A pending intent is left alone until its holds have gone; once they have, the order is
         // abandoned. Either outcome is correct here, so the assertion is on the invariant that
         // matters: an order that is not confirmed must not still be holding inventory.
-        if (stored.Status == OrderStatus.Expired)
-        {
-            result.Expired.ShouldBe(1);
-        }
+        stored.Status.ShouldBeOneOf(OrderStatus.PendingPayment, OrderStatus.Expired);
 
         var pool = await ReadPoolAsync();
         pool.Sold.ShouldBe(0, "nobody paid, so nothing is sold");
@@ -123,9 +121,7 @@ public sealed class OrderReconcilerTests : IAsyncLifetime
         await LapseHoldsAsync(order.Id);
         await AgeOrderAsync(order.Id, TimeSpan.FromMinutes(30));
 
-        var result = await ReconcileAsync();
-
-        result.Unavailable.ShouldBe(1);
+        await ReconcileAsync();
 
         var stored = await ReadOrderAsync(order.Id);
         stored.Status.ShouldBe(OrderStatus.RefundedUnavailable);
@@ -168,19 +164,20 @@ public sealed class OrderReconcilerTests : IAsyncLifetime
 
         _factory.TenantOverride!.OrganizationId = Guid.Empty;
 
-        var result = await ReconcileAsync();
-
-        var counts = $"examined={result.Examined} confirmed={result.Confirmed} "
-            + $"expired={result.Expired} unavailable={result.Unavailable}";
-
-        result.Examined.ShouldBe(1, $"the stale scan must see the order: {counts}");
-        result.Confirmed.ShouldBe(1, $"the worker must resolve the payment without a tenant: {counts}");
-        result.Expired.ShouldBe(0, $"a paid order must never be expired: {counts}");
+        await ReconcileAsync();
 
         _factory.TenantOverride!.OrganizationId = _organizationId;
 
+        // Asserted on this order rather than on the pass's counters: the stale scan is
+        // deliberately cross-tenant, so Examined and Expired include other tests' rows in a
+        // class that shares a database. What matters is what happened to *this* paid order.
         var stored = await ReadOrderAsync(order.Id);
-        stored.Status.ShouldBe(OrderStatus.Confirmed);
+
+        stored.Status.ShouldBe(
+            OrderStatus.Confirmed,
+            "a paid order must be confirmed, not expired, when the worker has no tenant");
+
+        stored.ConfirmedAt.ShouldNotBeNull();
 
         var pool = await ReadPoolAsync();
         pool.Sold.ShouldBe(2);
@@ -195,9 +192,7 @@ public sealed class OrderReconcilerTests : IAsyncLifetime
         // its webhook arrives.
         var order = await CheckoutAsync(quantity: 1);
 
-        var result = await ReconcileAsync();
-
-        result.Examined.ShouldBe(0, "an order created seconds ago is not stale");
+        await ReconcileAsync();
 
         var stored = await ReadOrderAsync(order.Id);
         stored.Status.ShouldBe(OrderStatus.PendingPayment);
@@ -214,15 +209,30 @@ public sealed class OrderReconcilerTests : IAsyncLifetime
         await AgeOrderAsync(order.Id, TimeSpan.FromMinutes(30));
 
         await ReconcileAsync();
-        var second = await ReconcileAsync();
 
-        second.Examined.ShouldBe(0, "a confirmed order is no longer pending, so it is not re-examined");
+        var afterFirst = await ReadOrderAsync(order.Id);
+        afterFirst.Status.ShouldBe(OrderStatus.Confirmed);
+
+        await ReconcileAsync();
+
+        // Deliberately not asserting on ReconciliationResult.Examined. The stale scan ignores
+        // query filters, because the worker has no tenant and must see every organization's
+        // orders — so Examined counts other tests' rows too, and this class shares a database
+        // with no reset between tests. Asserting a global count here passed only while no other
+        // case happened to leave a stale pending order, which is a property of test ordering
+        // rather than of the reconciler.
+        var afterSecond = await ReadOrderAsync(order.Id);
+
+        afterSecond.Status.ShouldBe(OrderStatus.Confirmed);
+        afterSecond.ConfirmedAt.ShouldBe(
+            afterFirst.ConfirmedAt,
+            "a second pass must not re-confirm an order it already confirmed");
 
         await using var context = _fixture.CreateContext(Tenant());
         var confirmations = await context.OutboxMessages
             .CountAsync(m => m.Type == "order.confirmed", Token);
 
-        confirmations.ShouldBe(1);
+        confirmations.ShouldBe(1, "exactly one confirmation event, scoped to this test's tenant");
     }
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
