@@ -140,9 +140,14 @@ $checkout = Invoke-RestMethod -Method Post `
     -Uri "http://localhost:5070/api/v1/carts/$($cart.id)/checkout" `
     -Headers ($headers + @{ "Idempotency-Key" = [guid]::NewGuid().ToString() })
 
-$checkout.order.status        # PendingPayment
+$checkout.order.status        # 1 = PendingPayment
 $checkout.clientSecret        # pi_..._secret_...
 ```
+
+Statuses come back as **numbers**, for the same reason `kind` goes out as one. `OrderStatus`:
+1 `PendingPayment`, 2 `Confirmed`, 3 `PartiallyRefunded`, 4 `Refunded`, 5 `Cancelled`,
+6 `Expired`. `PaymentStatus`: 1 `Pending`, 2 `Succeeded`, 3 `Failed`, 4 `Refunded`,
+5 `PartiallyRefunded`.
 
 ## 7. Pay the intent
 
@@ -163,9 +168,9 @@ webhook being applied.
 $order = Invoke-RestMethod -Headers $headers `
     -Uri "http://localhost:5070/api/v1/orders/$($checkout.order.id)"
 
-$order.status                 # Confirmed
+$order.status                 # 2 = Confirmed
 $order.confirmedAt            # set
-$order.payment.status         # Succeeded
+$order.payment.status         # 2 = Succeeded
 $order.lines[0].breakdown     # the frozen breakdown, read back not recomputed
 
 Invoke-RestMethod -Headers $headers `
@@ -175,7 +180,8 @@ Invoke-RestMethod -Headers $headers `
 
 ## What to look for
 
-- **`Confirmed`, not `PendingPayment`.** The webhook arrived, verified, and was applied.
+- **`status` is 2 (`Confirmed`), not 1 (`PendingPayment`).** The webhook arrived, verified, and
+  was applied.
 - **`sold` moved from 0 to 2 and `held` back to 0.** The holds converted rather than being
   released or left behind.
 - **Replaying the webhook changes nothing.** `stripe events resend <event_id>` should leave `sold`
