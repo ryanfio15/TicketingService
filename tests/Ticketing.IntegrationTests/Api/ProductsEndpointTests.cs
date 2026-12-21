@@ -43,7 +43,7 @@ public sealed class ProductsEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.Created);
 
-        var product = await response.Content.ReadFromJsonAsync<ProductResponse>(
+        var product = await response.Content.ReadTicketingJsonAsync<ProductResponse>(
             TestContext.Current.CancellationToken);
 
         product.ShouldNotBeNull();
@@ -72,7 +72,7 @@ public sealed class ProductsEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.NotFound);
 
-        var problem = await response.Content.ReadFromJsonAsync<ProblemDocument>(
+        var problem = await response.Content.ReadTicketingJsonAsync<ProblemDocument>(
             TestContext.Current.CancellationToken);
 
         problem!.Code.ShouldBe("PRODUCT_VENUE_NOT_FOUND");
@@ -95,13 +95,13 @@ public sealed class ProductsEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
 
-        var problem = await response.Content.ReadFromJsonAsync<ProblemDocument>(
+        var problem = await response.Content.ReadTicketingJsonAsync<ProblemDocument>(
             TestContext.Current.CancellationToken);
 
         problem!.Code.ShouldBe("PRODUCT_NOT_SELLABLE_NO_TICKET_TYPES");
 
         // The refusal must not have moved the product.
-        var current = await client.GetFromJsonAsync<ProductResponse>(
+        var current = await client.GetTicketingJsonAsync<ProductResponse>(
             $"/api/v1/products/{product.Id}",
             TestContext.Current.CancellationToken);
 
@@ -123,7 +123,7 @@ public sealed class ProductsEndpointTests : IAsyncLifetime
 
         archived.StatusCode.ShouldBe(HttpStatusCode.OK);
 
-        var archivedProduct = await archived.Content.ReadFromJsonAsync<ProductResponse>(
+        var archivedProduct = await archived.Content.ReadTicketingJsonAsync<ProductResponse>(
             TestContext.Current.CancellationToken);
 
         archivedProduct!.Status.ShouldBe(ProductStatus.Archived);
@@ -138,7 +138,7 @@ public sealed class ProductsEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
 
-        var problem = await response.Content.ReadFromJsonAsync<ProblemDocument>(
+        var problem = await response.Content.ReadTicketingJsonAsync<ProblemDocument>(
             TestContext.Current.CancellationToken);
 
         problem!.Code.ShouldBe("PRODUCT_ARCHIVED");
@@ -192,14 +192,14 @@ public sealed class ProductsEndpointTests : IAsyncLifetime
         await client.PostAsync(
             $"/api/v1/products/{archiveMe.Id}/archive", null, TestContext.Current.CancellationToken);
 
-        var byVenue = await client.GetFromJsonAsync<Page<ProductResponse>>(
+        var byVenue = await client.GetTicketingJsonAsync<Page<ProductResponse>>(
             $"/api/v1/products?venueId={venueA.Id}",
             TestContext.Current.CancellationToken);
 
         byVenue!.Items.Count.ShouldBe(2);
         byVenue.Items.ShouldAllBe(p => p.VenueId == venueA.Id);
 
-        var archived = await client.GetFromJsonAsync<Page<ProductResponse>>(
+        var archived = await client.GetTicketingJsonAsync<Page<ProductResponse>>(
             "/api/v1/products?status=Archived",
             TestContext.Current.CancellationToken);
 
@@ -254,7 +254,7 @@ public sealed class ProductsEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.Created);
 
-        return (await response.Content.ReadFromJsonAsync<VenueResponse>(
+        return (await response.Content.ReadTicketingJsonAsync<VenueResponse>(
             TestContext.Current.CancellationToken))!;
     }
 
@@ -267,7 +267,7 @@ public sealed class ProductsEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.Created);
 
-        return (await response.Content.ReadFromJsonAsync<ProductResponse>(
+        return (await response.Content.ReadTicketingJsonAsync<ProductResponse>(
             TestContext.Current.CancellationToken))!;
     }
 

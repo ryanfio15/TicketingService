@@ -248,7 +248,7 @@ public sealed class OrderReconcilerTests : IAsyncLifetime
                 organizationId: _organizationId, roles: [Roles.BoxOffice]));
 
         using var cartResponse = await PostAsync(client, "/api/v1/carts", new CreateCartRequest());
-        var cart = (await cartResponse.Content.ReadFromJsonAsync<CartResponse>(Token))!;
+        var cart = (await cartResponse.Content.ReadTicketingJsonAsync<CartResponse>(Token))!;
 
         using var itemResponse = await PostAsync(
             client,
@@ -262,7 +262,7 @@ public sealed class OrderReconcilerTests : IAsyncLifetime
 
         checkoutResponse.IsSuccessStatusCode.ShouldBeTrue();
 
-        var checkout = (await checkoutResponse.Content.ReadFromJsonAsync<CheckoutResponse>(Token))!;
+        var checkout = (await checkoutResponse.Content.ReadTicketingJsonAsync<CheckoutResponse>(Token))!;
 
         return checkout.Order;
     }

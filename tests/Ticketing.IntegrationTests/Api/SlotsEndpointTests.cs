@@ -50,7 +50,7 @@ public sealed class SlotsEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.Created);
 
-        var created = await response.Content.ReadFromJsonAsync<CreateSlotsResponse>(
+        var created = await response.Content.ReadTicketingJsonAsync<CreateSlotsResponse>(
             TestContext.Current.CancellationToken);
 
         created!.Created.ShouldBe(15);
@@ -72,7 +72,7 @@ public sealed class SlotsEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.Created);
 
-        var created = await response.Content.ReadFromJsonAsync<CreateSlotsResponse>(
+        var created = await response.Content.ReadTicketingJsonAsync<CreateSlotsResponse>(
             TestContext.Current.CancellationToken);
 
         created!.FirstStartsAt.ShouldBe(new DateTimeOffset(2027, 6, 1, 13, 0, 0, TimeSpan.Zero));
@@ -100,12 +100,12 @@ public sealed class SlotsEndpointTests : IAsyncLifetime
 
         second.StatusCode.ShouldBe(HttpStatusCode.Conflict);
 
-        var problem = await second.Content.ReadFromJsonAsync<ProblemDocument>(
+        var problem = await second.Content.ReadTicketingJsonAsync<ProblemDocument>(
             TestContext.Current.CancellationToken);
 
         problem!.Code.ShouldBe("SLOT_ALREADY_EXISTS");
 
-        var page = await client.GetFromJsonAsync<Page<SlotResponse>>(
+        var page = await client.GetTicketingJsonAsync<Page<SlotResponse>>(
             $"/api/v1/products/{product.Id}/slots",
             TestContext.Current.CancellationToken);
 
@@ -129,7 +129,7 @@ public sealed class SlotsEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.UnprocessableEntity);
 
-        var problem = await response.Content.ReadFromJsonAsync<ProblemDocument>(
+        var problem = await response.Content.ReadTicketingJsonAsync<ProblemDocument>(
             TestContext.Current.CancellationToken);
 
         problem!.Code.ShouldBe("SLOT_BATCH_TOO_LARGE");
@@ -151,7 +151,7 @@ public sealed class SlotsEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
 
-        var problem = await response.Content.ReadFromJsonAsync<ProblemDocument>(
+        var problem = await response.Content.ReadTicketingJsonAsync<ProblemDocument>(
             TestContext.Current.CancellationToken);
 
         problem!.Code.ShouldBe("PRODUCT_ARCHIVED");
@@ -187,7 +187,7 @@ public sealed class SlotsEndpointTests : IAsyncLifetime
         var from = new DateTimeOffset(2027, 6, 3, 0, 0, 0, TimeSpan.Zero);
         var to = new DateTimeOffset(2027, 6, 4, 0, 0, 0, TimeSpan.Zero);
 
-        var page = await client.GetFromJsonAsync<Page<SlotResponse>>(
+        var page = await client.GetTicketingJsonAsync<Page<SlotResponse>>(
             $"/api/v1/products/{product.Id}/slots?from={Uri.EscapeDataString(from.ToString("O"))}&to={Uri.EscapeDataString(to.ToString("O"))}",
             TestContext.Current.CancellationToken);
 
@@ -216,7 +216,7 @@ public sealed class SlotsEndpointTests : IAsyncLifetime
             var url = $"/api/v1/products/{product.Id}/slots?limit=4"
                 + (cursor is null ? string.Empty : $"&cursor={Uri.EscapeDataString(cursor)}");
 
-            var page = await client.GetFromJsonAsync<Page<SlotResponse>>(
+            var page = await client.GetTicketingJsonAsync<Page<SlotResponse>>(
                 url, TestContext.Current.CancellationToken);
 
             seen.AddRange(page!.Items.Select(s => s.Id));
@@ -248,7 +248,7 @@ public sealed class SlotsEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
 
-        var updated = await response.Content.ReadFromJsonAsync<SlotResponse>(
+        var updated = await response.Content.ReadTicketingJsonAsync<SlotResponse>(
             TestContext.Current.CancellationToken);
 
         updated!.StartsAt.ShouldBe(moved);
@@ -293,7 +293,7 @@ public sealed class SlotsEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.UnprocessableEntity);
 
-        var problem = await response.Content.ReadFromJsonAsync<ProblemDocument>(
+        var problem = await response.Content.ReadTicketingJsonAsync<ProblemDocument>(
             TestContext.Current.CancellationToken);
 
         problem!.Code.ShouldBe("SLOT_SALES_WINDOW_INVALID");
@@ -349,7 +349,7 @@ public sealed class SlotsEndpointTests : IAsyncLifetime
             TestContext.Current.CancellationToken);
 
         venue.StatusCode.ShouldBe(HttpStatusCode.Created);
-        var venueId = (await venue.Content.ReadFromJsonAsync<VenueResponse>(
+        var venueId = (await venue.Content.ReadTicketingJsonAsync<VenueResponse>(
             TestContext.Current.CancellationToken))!.Id;
 
         // 2. A product, which starts in Draft.
@@ -359,7 +359,7 @@ public sealed class SlotsEndpointTests : IAsyncLifetime
             TestContext.Current.CancellationToken);
 
         created.StatusCode.ShouldBe(HttpStatusCode.Created);
-        var product = (await created.Content.ReadFromJsonAsync<ProductResponse>(
+        var product = (await created.Content.ReadTicketingJsonAsync<ProductResponse>(
             TestContext.Current.CancellationToken))!;
 
         product.Status.ShouldBe(ProductStatus.Draft);
@@ -385,7 +385,7 @@ public sealed class SlotsEndpointTests : IAsyncLifetime
             TestContext.Current.CancellationToken);
 
         slots.StatusCode.ShouldBe(HttpStatusCode.Created);
-        (await slots.Content.ReadFromJsonAsync<CreateSlotsResponse>(
+        (await slots.Content.ReadTicketingJsonAsync<CreateSlotsResponse>(
             TestContext.Current.CancellationToken))!.Created.ShouldBe(35);
 
         // 6. Publish now passes every rule in spec 12.6.
@@ -394,11 +394,11 @@ public sealed class SlotsEndpointTests : IAsyncLifetime
 
         published.StatusCode.ShouldBe(HttpStatusCode.OK);
 
-        (await published.Content.ReadFromJsonAsync<ProductResponse>(
+        (await published.Content.ReadTicketingJsonAsync<ProductResponse>(
             TestContext.Current.CancellationToken))!.Status.ShouldBe(ProductStatus.Published);
 
         // 7. And it reads back published.
-        var readBack = await client.GetFromJsonAsync<ProductResponse>(
+        var readBack = await client.GetTicketingJsonAsync<ProductResponse>(
             $"/api/v1/products/{product.Id}", TestContext.Current.CancellationToken);
 
         readBack!.Status.ShouldBe(ProductStatus.Published);
@@ -426,7 +426,7 @@ public sealed class SlotsEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
 
-        var problem = await response.Content.ReadFromJsonAsync<ProblemDocument>(
+        var problem = await response.Content.ReadTicketingJsonAsync<ProblemDocument>(
             TestContext.Current.CancellationToken);
 
         problem!.Code.ShouldBe("PRODUCT_NOT_SELLABLE_NO_FUTURE_SLOTS");
@@ -458,7 +458,7 @@ public sealed class SlotsEndpointTests : IAsyncLifetime
 
         created.StatusCode.ShouldBe(HttpStatusCode.Created);
 
-        var page = await client.GetFromJsonAsync<Page<SlotResponse>>(
+        var page = await client.GetTicketingJsonAsync<Page<SlotResponse>>(
             $"/api/v1/products/{productId}/slots?limit=1",
             TestContext.Current.CancellationToken);
 
@@ -476,7 +476,7 @@ public sealed class SlotsEndpointTests : IAsyncLifetime
 
         venue.StatusCode.ShouldBe(HttpStatusCode.Created);
 
-        var venueId = (await venue.Content.ReadFromJsonAsync<VenueResponse>(
+        var venueId = (await venue.Content.ReadTicketingJsonAsync<VenueResponse>(
             TestContext.Current.CancellationToken))!.Id;
 
         var response = await client.PostAsJsonAsync(
@@ -486,7 +486,7 @@ public sealed class SlotsEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.Created);
 
-        return (await response.Content.ReadFromJsonAsync<ProductResponse>(
+        return (await response.Content.ReadTicketingJsonAsync<ProductResponse>(
             TestContext.Current.CancellationToken))!;
     }
 

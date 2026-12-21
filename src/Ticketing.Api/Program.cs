@@ -6,6 +6,7 @@ using Ticketing.Api.Configuration;
 using Ticketing.Api.Errors;
 using Ticketing.Api.Idempotency;
 using Ticketing.Api.Middleware;
+using Ticketing.Api.Serialization;
 using Ticketing.Application.Abstractions;
 using Ticketing.Infrastructure;
 using Ticketing.Infrastructure.Persistence.Seeding;
@@ -35,7 +36,17 @@ try
     // [Idempotent], so a new money-taking endpoint opts in with an attribute rather than by
     // remembering to register a filter.
     builder.Services.AddScoped<IdempotencyFilter>();
-    builder.Services.AddControllers(options => options.Filters.AddService<IdempotencyFilter>());
+    builder.Services
+        .AddControllers(options => options.Filters.AddService<IdempotencyFilter>())
+        .AddJsonOptions(options =>
+        {
+            // Enums as names rather than numbers (ADR 0006). Kept in TicketingJson so tests and
+            // any first-party client deserialise with exactly what the server produces.
+            foreach (var converter in TicketingJson.Options.Converters)
+            {
+                options.JsonSerializerOptions.Converters.Add(converter);
+            }
+        });
 
     builder.Services.AddHttpContextAccessor();
     builder.Services.AddScoped<ITenantContext, HttpContextTenantContext>();

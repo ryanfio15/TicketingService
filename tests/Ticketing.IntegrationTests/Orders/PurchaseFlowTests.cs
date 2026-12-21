@@ -117,8 +117,8 @@ public sealed class PurchaseFlowTests : IAsyncLifetime
         second.StatusCode.ShouldBe(HttpStatusCode.Accepted);
         second.Headers.Contains("Idempotency-Replayed").ShouldBeTrue();
 
-        var firstOrder = (await first.Content.ReadFromJsonAsync<CheckoutResponse>(Token))!;
-        var secondOrder = (await second.Content.ReadFromJsonAsync<CheckoutResponse>(Token))!;
+        var firstOrder = (await first.Content.ReadTicketingJsonAsync<CheckoutResponse>(Token))!;
+        var secondOrder = (await second.Content.ReadTicketingJsonAsync<CheckoutResponse>(Token))!;
 
         secondOrder.Order.Id.ShouldBe(firstOrder.Order.Id, "a retry must not create a second order");
 
@@ -156,7 +156,7 @@ public sealed class PurchaseFlowTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
 
-        var problem = await response.Content.ReadFromJsonAsync<ProblemDocument>(Token);
+        var problem = await response.Content.ReadTicketingJsonAsync<ProblemDocument>(Token);
         problem!.Code.ShouldBe("IDEMPOTENCY_KEY_REQUIRED");
     }
 
@@ -173,7 +173,7 @@ public sealed class PurchaseFlowTests : IAsyncLifetime
 
         second.StatusCode.ShouldBe(HttpStatusCode.UnprocessableEntity);
 
-        var problem = await second.Content.ReadFromJsonAsync<ProblemDocument>(Token);
+        var problem = await second.Content.ReadTicketingJsonAsync<ProblemDocument>(Token);
         problem!.Code.ShouldBe("IDEMPOTENCY_KEY_REUSED");
     }
 
@@ -291,7 +291,7 @@ public sealed class PurchaseFlowTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
 
-        var problem = await response.Content.ReadFromJsonAsync<ProblemDocument>(Token);
+        var problem = await response.Content.ReadTicketingJsonAsync<ProblemDocument>(Token);
         problem!.Code.ShouldBe("ORDER_HOLD_LAPSED");
     }
 
@@ -311,7 +311,7 @@ public sealed class PurchaseFlowTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
 
-        var problem = await response.Content.ReadFromJsonAsync<ProblemDocument>(Token);
+        var problem = await response.Content.ReadTicketingJsonAsync<ProblemDocument>(Token);
         problem!.Code.ShouldBe("PRICE_CHANGED");
     }
 
@@ -405,7 +405,7 @@ public sealed class PurchaseFlowTests : IAsyncLifetime
 
         await ShouldBeAsync(response, HttpStatusCode.Created);
 
-        return (await response.Content.ReadFromJsonAsync<CartResponse>(Token))!;
+        return (await response.Content.ReadTicketingJsonAsync<CartResponse>(Token))!;
     }
 
     private async Task<CartResponse> AddItemAsync(
@@ -427,7 +427,7 @@ public sealed class PurchaseFlowTests : IAsyncLifetime
 
         await ShouldBeAsync(response, HttpStatusCode.OK);
 
-        return (await response.Content.ReadFromJsonAsync<CartResponse>(Token))!;
+        return (await response.Content.ReadTicketingJsonAsync<CartResponse>(Token))!;
     }
 
     private static async Task<CheckoutResponse> CheckoutAsync(HttpClient client, Guid cartId)
@@ -437,11 +437,11 @@ public sealed class PurchaseFlowTests : IAsyncLifetime
 
         await ShouldBeAsync(response, HttpStatusCode.Accepted);
 
-        return (await response.Content.ReadFromJsonAsync<CheckoutResponse>(Token))!;
+        return (await response.Content.ReadTicketingJsonAsync<CheckoutResponse>(Token))!;
     }
 
     private static async Task<OrderResponse> GetOrderAsync(HttpClient client, Guid orderId) =>
-        (await client.GetFromJsonAsync<OrderResponse>(
+        (await client.GetTicketingJsonAsync<OrderResponse>(
             new Uri($"/api/v1/orders/{orderId}", UriKind.Relative), Token))!;
 
     private static Task<HttpResponseMessage> PostAsync(HttpClient client, string path, string key)

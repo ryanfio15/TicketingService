@@ -42,7 +42,7 @@ public sealed class UsersEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.Created);
 
-        var user = await response.Content.ReadFromJsonAsync<AppUserResponse>(
+        var user = await response.Content.ReadTicketingJsonAsync<AppUserResponse>(
             TestContext.Current.CancellationToken);
 
         user!.Status.ShouldBe(AppUserStatus.Active);
@@ -64,7 +64,7 @@ public sealed class UsersEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
 
-        var problem = await response.Content.ReadFromJsonAsync<ProblemDocument>(
+        var problem = await response.Content.ReadTicketingJsonAsync<ProblemDocument>(
             TestContext.Current.CancellationToken);
 
         problem!.Code.ShouldBe("APP_USER_SUBJECT_TAKEN");
@@ -100,7 +100,7 @@ public sealed class UsersEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.UnprocessableEntity);
 
-        var problem = await response.Content.ReadFromJsonAsync<ProblemDocument>(
+        var problem = await response.Content.ReadTicketingJsonAsync<ProblemDocument>(
             TestContext.Current.CancellationToken);
 
         problem!.Code.ShouldBe("APP_USER_ROLE_UNKNOWN");
@@ -119,7 +119,7 @@ public sealed class UsersEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
 
-        var updated = await response.Content.ReadFromJsonAsync<AppUserResponse>(
+        var updated = await response.Content.ReadTicketingJsonAsync<AppUserResponse>(
             TestContext.Current.CancellationToken);
 
         updated!.Roles.ShouldBe(["Finance"]);
@@ -139,13 +139,13 @@ public sealed class UsersEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
 
-        var problem = await response.Content.ReadFromJsonAsync<ProblemDocument>(
+        var problem = await response.Content.ReadTicketingJsonAsync<ProblemDocument>(
             TestContext.Current.CancellationToken);
 
         problem!.Code.ShouldBe("APP_USER_LAST_ADMINISTRATOR");
 
         // The refusal must not have changed anything.
-        var current = await admin.GetFromJsonAsync<AppUserResponse>(
+        var current = await admin.GetTicketingJsonAsync<AppUserResponse>(
             $"/api/v1/users/{onlyAdmin.Id}", TestContext.Current.CancellationToken);
 
         current!.Roles.ShouldContain(Roles.OrgAdmin);
@@ -197,7 +197,7 @@ public sealed class UsersEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
 
-        var problem = await response.Content.ReadFromJsonAsync<ProblemDocument>(
+        var problem = await response.Content.ReadTicketingJsonAsync<ProblemDocument>(
             TestContext.Current.CancellationToken);
 
         problem!.Code.ShouldBe("APP_USER_LAST_ADMINISTRATOR");
@@ -217,13 +217,13 @@ public sealed class UsersEndpointTests : IAsyncLifetime
         first.StatusCode.ShouldBe(HttpStatusCode.OK);
         second.StatusCode.ShouldBe(HttpStatusCode.OK);
 
-        (await second.Content.ReadFromJsonAsync<AppUserResponse>(
+        (await second.Content.ReadTicketingJsonAsync<AppUserResponse>(
             TestContext.Current.CancellationToken))!.Status.ShouldBe(AppUserStatus.Disabled);
 
         var enabled = await admin.PostAsync(
             $"/api/v1/users/{user.Id}/enable", null, TestContext.Current.CancellationToken);
 
-        (await enabled.Content.ReadFromJsonAsync<AppUserResponse>(
+        (await enabled.Content.ReadTicketingJsonAsync<AppUserResponse>(
             TestContext.Current.CancellationToken))!.Status.ShouldBe(AppUserStatus.Active);
     }
 
@@ -257,7 +257,7 @@ public sealed class UsersEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
 
-        var updated = await response.Content.ReadFromJsonAsync<AppUserResponse>(
+        var updated = await response.Content.ReadTicketingJsonAsync<AppUserResponse>(
             TestContext.Current.CancellationToken);
 
         updated!.DisplayName.ShouldBe("Renamed Person");
@@ -292,7 +292,7 @@ public sealed class UsersEndpointTests : IAsyncLifetime
         using var otherOrg = CreateClient(Guid.CreateVersion7());
         await CreateUserAsync(otherOrg, "keycloak|elsewhere", Roles.BoxOffice);
 
-        var page = await admin.GetFromJsonAsync<Page<AppUserResponse>>(
+        var page = await admin.GetTicketingJsonAsync<Page<AppUserResponse>>(
             "/api/v1/users", TestContext.Current.CancellationToken);
 
         page!.Items.Count.ShouldBe(2);
@@ -331,7 +331,7 @@ public sealed class UsersEndpointTests : IAsyncLifetime
             new ReplaceRolesRequest([Roles.Finance]),
             TestContext.Current.CancellationToken);
 
-        var page = await admin.GetFromJsonAsync<Page<Application.Auditing.AuditEntryResponse>>(
+        var page = await admin.GetTicketingJsonAsync<Page<Application.Auditing.AuditEntryResponse>>(
             $"/api/v1/audit?entity=AppUser&entityId={user.Id}",
             TestContext.Current.CancellationToken);
 
@@ -354,7 +354,7 @@ public sealed class UsersEndpointTests : IAsyncLifetime
 
         response.StatusCode.ShouldBe(HttpStatusCode.Created);
 
-        return (await response.Content.ReadFromJsonAsync<AppUserResponse>(
+        return (await response.Content.ReadTicketingJsonAsync<AppUserResponse>(
             TestContext.Current.CancellationToken))!;
     }
 
