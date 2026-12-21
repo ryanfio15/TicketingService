@@ -8,6 +8,7 @@ using Ticketing.Application.Inventory;
 using Ticketing.Application.Messaging;
 using Ticketing.Application.Payments;
 using Ticketing.Application.Pricing;
+using Ticketing.Application.Tickets;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Inventory;
 using Ticketing.Domain.Messaging;
@@ -62,6 +63,7 @@ public sealed class CheckoutService(
     IOutbox outbox,
     IUnitOfWork unitOfWork,
     IAuditLog auditLog,
+    TicketIssuer ticketIssuer,
     ITenantContext tenantContext,
     TimeProvider timeProvider)
 {
@@ -243,6 +245,13 @@ public sealed class CheckoutService(
             {
                 return Result<CheckoutResponse>.Failure(confirmed.Error);
             }
+
+            // Same transaction as the confirmation, per spec section 9 step 6. A zero-total
+            // order confirms here rather than on a webhook, so this is the second place
+            // issuance has to happen -- and the reason it lives behind TicketIssuer instead of
+            // being inlined in either.
+            await ticketIssuer.IssueForAsync(order.Value, now, cancellationToken)
+                .ConfigureAwait(false);
 
             outbox.Queue("order.confirmed", OrderEvent(order.Value));
         }

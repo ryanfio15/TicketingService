@@ -17,6 +17,7 @@ using Ticketing.Application.Messaging;
 using Ticketing.Application.Orders;
 using Ticketing.Application.Payments;
 using Ticketing.Application.Pricing;
+using Ticketing.Application.Tickets;
 using Ticketing.Domain.Pricing;
 using Ticketing.Infrastructure.Admin;
 using Ticketing.Infrastructure.Auditing;
@@ -29,6 +30,7 @@ using Ticketing.Infrastructure.Payments;
 using Ticketing.Infrastructure.Persistence;
 using Ticketing.Infrastructure.Persistence.Seeding;
 using Ticketing.Infrastructure.Pricing;
+using Ticketing.Infrastructure.Tickets;
 
 namespace Ticketing.Infrastructure;
 
@@ -169,6 +171,12 @@ public static class DependencyInjection
         services.AddScoped<OrderService>();
         services.AddScoped<PaymentWebhookService>();
         services.AddScoped<OrderReconciler>();
+
+        // Tickets (spec section 10). Issuance runs inside the confirmation transaction, so it is
+        // registered alongside the order services rather than behind a consumer.
+        services.AddScoped<ITicketRepository, TicketRepository>();
+        services.AddScoped<TicketIssuer>();
+        services.AddScoped<TicketService>();
 
         // Publishing is the worker's job only (invariant 5). Registered here because the worker
         // shares these registrations, and a singleton because a RabbitMQ connection is expensive

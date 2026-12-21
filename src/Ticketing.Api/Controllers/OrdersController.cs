@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Ticketing.Application.Common;
 using Ticketing.Application.Orders;
+using Ticketing.Application.Tickets;
 using Ticketing.Domain.Orders;
 
 namespace Ticketing.Api.Controllers;
@@ -11,6 +12,7 @@ namespace Ticketing.Api.Controllers;
 /// Reading orders (spec sections 4 and 9).
 /// </summary>
 /// <param name="orders">Order use cases.</param>
+/// <param name="tickets"></param>
 /// <remarks>
 /// There is no endpoint here that changes an order. Checkout creates one, the provider's webhook
 /// confirms it, and the after-sale endpoints in M5 refund, void and exchange. An order is never
@@ -19,7 +21,7 @@ namespace Ticketing.Api.Controllers;
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/orders")]
 [Authorize]
-public sealed class OrdersController(OrderService orders) : TicketingControllerBase
+public sealed class OrdersController(OrderService orders, TicketService tickets) : TicketingControllerBase
 {
     /// <summary>Reads one order.</summary>
     /// <param name="id">The order id.</param>
@@ -48,6 +50,31 @@ public sealed class OrdersController(OrderService orders) : TicketingControllerB
         SetETag(result.Value.ETag);
 
         return Ok(result.Value);
+    }
+
+    /// <summary>Lists an order's issued tickets.</summary>
+    /// <param name="id">The order id.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The order's tickets, including their admission codes.</returns>
+    /// <remarks>
+    /// How a buyer collects what they bought (spec section 10). An order that exists but has not
+    /// been paid for yet answers with an empty list rather than a 404, so a client polling after
+    /// checkout sees "not yet" instead of "no such order".
+    /// </remarks>
+    /// <response code="200">The order's tickets, possibly none.</response>
+    /// <response code="401">No token was supplied, or it failed validation.</response>
+    /// <response code="404">No such order in the caller's organization.</response>
+    [HttpGet("{id:guid}/tickets")]
+    [ProducesResponseType(typeof(IReadOnlyList<TicketResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<IReadOnlyList<TicketResponse>>> GetTickets(
+        Guid id,
+        CancellationToken cancellationToken)
+    {
+        var result = await tickets.ListForOrderAsync(id, cancellationToken).ConfigureAwait(false);
+
+        return result.IsFailure ? Problem(result.Error) : Ok(result.Value);
     }
 
     /// <summary>Lists the organization's orders, newest first.</summary>

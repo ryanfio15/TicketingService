@@ -17,6 +17,12 @@ internal sealed class SlotRepository(TicketingDbContext context) : ISlotReposito
         context.Slots.FirstOrDefaultAsync(s => s.Id == id, cancellationToken);
 
     /// <inheritdoc />
+    public Task<Slot?> GetCrossTenantAsync(Guid id, CancellationToken cancellationToken) =>
+        context.Slots
+            .IgnoreQueryFilters()
+            .FirstOrDefaultAsync(s => s.Id == id, cancellationToken);
+
+    /// <inheritdoc />
     public async Task<IReadOnlyList<Slot>> ListAsync(
         Guid productId,
         DateTimeOffset? from,

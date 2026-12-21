@@ -3,6 +3,7 @@ using Ticketing.Application.Abstractions;
 using Ticketing.Application.Inventory;
 using Ticketing.Application.Messaging;
 using Ticketing.Application.Orders;
+using Ticketing.Application.Tickets;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Messaging;
 using Ticketing.Domain.Orders;
@@ -40,6 +41,7 @@ public sealed class PaymentWebhookService(
     IOrderRepository orders,
     IInventoryRepository inventory,
     IOutbox outbox,
+    TicketIssuer ticketIssuer,
     IUnitOfWork unitOfWork,
     TimeProvider timeProvider)
 {
@@ -151,6 +153,25 @@ public sealed class PaymentWebhookService(
             return Result.Success();
         }
 
+        if (order.Status == OrderStatus.Confirmed)
+        {
+            // Already applied. The inbox stops a provider's *retry* of one event, but not two
+            // distinct events that both say the payment succeeded, and this path must be
+            // idempotent on its own: without this guard the holds are already Converted, so
+            // ConvertHoldAsync answers false, the code below reads that as "the units are gone"
+            // and refunds a perfectly healthy confirmed sale at the provider before failing to
+            // mark the order. Money moved on a good order, which is the worst outcome available
+            // here.
+            //
+            // Issuance is re-run because it is idempotent and cheap, and it closes the gap where
+            // a crash between confirmation and issuance would otherwise leave a confirmed order
+            // with nothing to scan.
+            await ticketIssuer.IssueForAsync(order, now, cancellationToken).ConfigureAwait(false);
+            await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+            return Result.Success();
+        }
+
         var succeeded = payment.Succeed(now);
         if (succeeded.IsFailure)
         {
@@ -186,9 +207,14 @@ public sealed class PaymentWebhookService(
             return confirmed;
         }
 
-        // Ticket issuance hangs off this event in M5 (spec section 10). Queued inside the same
-        // transaction as the confirmation, so there is no state where an order is confirmed but
-        // nothing downstream was ever told (invariant 5).
+        // Spec section 9 step 6 issues tickets in this transaction, alongside the payment, the
+        // hold conversion and the confirmation. Not from a consumer of the event below: that
+        // would leave a window in which a buyer holds a confirmed order with nothing to scan.
+        // Idempotent, because a redelivered webhook or the reconciler can reach this twice.
+        await ticketIssuer.IssueForAsync(order, now, cancellationToken).ConfigureAwait(false);
+
+        // Queued inside the same transaction as the confirmation, so there is no state where an
+        // order is confirmed but nothing downstream was ever told (invariant 5).
         outbox.Queue(order.OrganizationId, "order.confirmed", OrderEvent(order));
 
         await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
