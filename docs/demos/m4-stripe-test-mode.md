@@ -37,9 +37,14 @@ Stripe cannot reach `localhost`, so its CLI tunnels the callbacks.
 ```powershell
 stripe login
 stripe listen `
-    --events payment_intent.succeeded,payment_intent.payment_failed,payment_intent.canceled `
+    --events 'payment_intent.succeeded,payment_intent.payment_failed,payment_intent.canceled' `
     --forward-to http://localhost:5070/api/v1/webhooks/payments/stripe
 ```
+
+**Quote the event list.** In PowerShell a bare `a,b,c` is an *array*, which is passed to a native
+executable as three space-separated arguments — so the CLI sees one event named
+`"payment_intent.succeeded payment_intent.payment_failed payment_intent.canceled"` and warns that
+it "isn't a valid event", then forwards nothing useful. The single quotes keep it one string.
 
 `--events` is required by recent Stripe CLI versions, and naming the three explicitly is better
 than `--all-snapshot` here. `PaymentWebhookService` branches on the **intent's status**, not the
@@ -94,11 +99,9 @@ the password grant off, and `ticketing-partner` is client-credentials only. The 
 seeded in `docker/keycloak/ticketing-realm.json`: `admin@ticketing.local` / `admin` (OrgAdmin) and
 `gate@ticketing.local` / `gate` (GateStaff).
 
-`kind = 1` is `ProductKind.Event` as a **number**, not the string `"Event"`. No
-`JsonStringEnumConverter` is registered, so System.Text.Json reads and writes enums numerically
-and `"kind":"Event"` is rejected as unparseable with a 400. Worth revisiting as an API-contract
-question before any partner integrates (see `docs/progress.md`); numbers are accepted either way,
-so this command survives that change.
+`kind = 1` is `ProductKind.Event`. Since ADR 0006 the API also accepts `kind = "Event"`, and
+*sends* names rather than numbers; the numeric form still works on input, which is why this
+command is unchanged.
 
 ```powershell
 $token = (Invoke-RestMethod -Method Post `
@@ -155,14 +158,14 @@ $checkout = Invoke-RestMethod -Method Post `
     -Uri "http://localhost:5070/api/v1/carts/$($cart.id)/checkout" `
     -Headers ($headers + @{ "Idempotency-Key" = [guid]::NewGuid().ToString() })
 
-$checkout.order.status        # 1 = PendingPayment
+$checkout.order.status        # PendingPayment
 $checkout.clientSecret        # pi_..._secret_...
 ```
 
-Statuses come back as **numbers**, for the same reason `kind` goes out as one. `OrderStatus`:
-1 `PendingPayment`, 2 `Confirmed`, 3 `PartiallyRefunded`, 4 `Refunded`, 5 `Cancelled`,
-6 `Expired`, 7 `RefundedUnavailable` (paid, but the units were gone — the late-payment path).
-`PaymentStatus`: 1 `Pending`, 2 `Succeeded`, 3 `Failed`, 4 `Refunded`, 5 `PartiallyRefunded`.
+Statuses come back as **names** (ADR 0006). `OrderStatus` is one of `PendingPayment`,
+`Confirmed`, `PartiallyRefunded`, `Refunded`, `Cancelled`, `Expired`, or `RefundedUnavailable` —
+the last meaning the buyer paid but the units had gone, which is the late-payment path.
+`PaymentStatus` is `Pending`, `Succeeded`, `Failed`, `Refunded` or `PartiallyRefunded`.
 
 ## 7. Pay the intent
 
@@ -201,9 +204,9 @@ fresh cart at step 6 — the catalog from step 5 is reusable.
 $order = Invoke-RestMethod -Headers $headers `
     -Uri "http://localhost:5070/api/v1/orders/$($checkout.order.id)"
 
-$order.status                 # 2 = Confirmed
+$order.status                 # Confirmed
 $order.confirmedAt            # set
-$order.payment.status         # 2 = Succeeded
+$order.payment.status         # Succeeded
 $order.lines[0].breakdown     # the frozen breakdown, read back not recomputed
 
 Invoke-RestMethod -Headers $headers `
@@ -213,8 +216,8 @@ Invoke-RestMethod -Headers $headers `
 
 ## What to look for
 
-- **`status` is 2 (`Confirmed`), not 1 (`PendingPayment`).** The webhook arrived, verified, and
-  was applied.
+- **`status` is `Confirmed`, not `PendingPayment`.** The webhook arrived, verified, and was
+  applied.
 - **`sold` moved from 0 to 2 and `held` back to 0.** The holds converted rather than being
   released or left behind.
 - **Replaying the webhook changes nothing.** `stripe events resend <event_id>` should leave `sold`

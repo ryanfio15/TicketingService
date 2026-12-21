@@ -5,8 +5,10 @@ Spec: `docs/design/phase1.md`.
 
 ## Current milestone
 
-**M4 Orders and payments** — code complete 2026-12-19. One exit criterion met; the second needs
-the maintainer (see below).
+**M4 Orders and payments** — **complete 2026-12-21.** Both exit criteria met: every spec section 9
+failure row has a passing test, and an end-to-end purchase ran against live Stripe test mode.
+Getting that second one to pass took fixing three critical defects the suite had declared correct
+(see below). Next: M5 tickets and after-sale.
 
 577 tests green (234 unit, 343 integration), `dotnet build -warnaserror` clean,
 `dotnet format` clean.
@@ -76,31 +78,42 @@ keeping it would have left the trap armed. `AuthenticationTests` now pins both d
 `roles` token is authorized, and a `ClaimTypes.Role` token gets 403. Without that second case a
 revert stays green. Verified against live Keycloak: `/api/v1/venues` now answers 200.
 
-### Open: a rule for what a test may substitute
+### Settled 2026-12-21: what a test may substitute — ADR 0007
 
 Three critical defects in one session shared a root cause: a test substituted a **host
 configuration value** — a claim name, a tenant, an authorization header — and so asserted against
 a configuration that no deployment uses. Substituting a *dependency* (`FakeTimeProvider`,
-`FakePaymentGateway`, Testcontainers for SQL) never had this effect, because the substitute
+`FakePaymentGateway`, Testcontainers for SQL) has never had this effect, because the substitute
 answers the same contract the real one does.
 
-Proposed rule, to be recorded as an ADR before M5 builds redemption on the same inventory path:
-a test may replace a dependency behind a port, but must not replace a value the host supplies as
-configuration. Where a path genuinely has no tenant, no token or no request, the test must run it
-that way. `TenantOverride` stays for tests that resolve application services outside a request,
-but any test of a worker or webhook path must leave it empty.
+The rule is now
+[ADR 0007](design/adr/0007-tests-may-substitute-dependencies-not-host-configuration.md): a test
+may replace a dependency behind a port, never a value the host supplies as configuration. The
+review question is "if this value were wrong in production, would this test still pass?"
+`TenantOverride` survives for tests resolving services outside a request, but any test of a worker
+or webhook entry point must leave it empty. Mechanical enforcement was considered and deferred,
+with reasons, in the ADR.
 
-Needs a decision on whether that is enforceable mechanically (for example, failing a test that
-sets `TenantOverride` while exercising a worker entry point) or stays a review rule.
+### Settled 2026-12-21: enums travel as names — ADR 0006
 
-### Open: enums are numbers on the wire
+Responses now carry `"status": "Confirmed"` rather than `"status": 2`, via a single
+`JsonStringEnumConverter` registered in `TicketingJson` and shared by the API and the test suite.
+Input accepts names **and** numbers, so the numeric form in the demo document still works.
 
-`ProductKind` and friends serialize numerically — no `JsonStringEnumConverter` is registered, so
-`{"kind":"Event"}` is a 400 and `{"kind":1}` is required. Not a defect against the spec, which is
-silent on it, but a poor contract to hand a partner in M6, and the sort of thing that is painful
-to change once anyone integrates. Every automated test posts typed objects, so none of them would
-notice either way. Needs a decision (and an ADR, since it changes a published contract) before
-partner onboarding.
+[ADR 0006](design/adr/0006-enums-on-the-wire-as-names.md) records why this breaking response
+change was made inside v1 rather than deferred to v2: no partner has integrated, the only
+consumers are this repository and the demo, and the window closes the moment a partner token is
+issued. The deciding argument was not readability but renumbering — inserting an enum member
+silently changes the meaning of every number already published.
+
+Two things fell out of it worth knowing:
+
+- `ProductKind` as the string `"Event"` used to be a 400, which is what the demo document sent.
+  Anyone reading the OpenAPI document and writing the obvious client hit that too.
+- Switching the wire shape broke 16 tests, because 21 reads used `client.GetFromJsonAsync` rather
+  than `content.ReadFromJsonAsync` and so still deserialised with framework defaults. They now go
+  through the shared options. Loud failure was the right outcome: per-call options would have let
+  the test client keep its own view of the contract silently.
 
 ### M4 Done
 
@@ -322,11 +335,22 @@ a passing test.
       checkout (same key replays the same order; a *different* key still returns the same order,
       because the cart's own guard is what stops one cart becoming two), and instance crashes
       mid-step (every step is a committed transaction, and the reconciler finishes it).
-- [ ] **End-to-end purchase in Stripe test mode — needs the maintainer.** It requires real
-      test-mode keys, which this environment does not have and should not be given. The adapter
-      and the configuration switch are written; the steps are in
-      [docs/demos/m4-stripe-test-mode.md](demos/m4-stripe-test-mode.md). The same pipeline is
-      covered end to end by `PurchaseFlowTests` against the in-memory adapter, which CLAUDE.md
+- [x] **End-to-end purchase in Stripe test mode — done 2026-12-21.** Run against live Stripe test
+      mode with the API, the worker and `stripe listen` all up: cart → hold → checkout → intent
+      confirmed with `pm_card_visa` → `payment_intent.succeeded` forwarded → order `Confirmed`,
+      payment `Succeeded`, `held` 0 and `sold` 2 on a 100-unit slot. Resending the event left
+      `sold` at 2 with one `InboxMessages` row, proving the inbox deduplicates on Stripe's event
+      id, and a forged `Stripe-Signature` was refused with `400
+      PAYMENT_WEBHOOK_SIGNATURE_INVALID`, confirming nothing.
+
+      **The first attempt failed, and that is the point of having run it.** It exposed three
+      defects the suite could not see (above), including a webhook path that would have refunded
+      every successful payment. The earlier claim that this criterion was merely "unverified
+      paperwork" over a proven saga was wrong: the saga was proven only in a configuration that
+      does not exist in production.
+
+      The automated pipeline is still covered by `PurchaseFlowTests` against the in-memory
+      adapter, which CLAUDE.md
       requires for automated tests, so what the manual run adds is confidence in the adapter and
       in Stripe's real signature verification — not in the saga.
 
@@ -440,7 +464,7 @@ Deferred deliberately, each with the milestone that picks it up:
 | M1 Foundation | Complete, merged |
 | M2 Catalog and admin | Complete 2026-12-19. Exit criterion met. |
 | M3 Inventory and pricing | Complete 2026-12-19. Exit criterion met. |
-| M4 Orders and payments | Code complete 2026-12-19. Stripe test-mode run outstanding. |
+| M4 Orders and payments | Complete 2026-12-21. Both exit criteria met; Stripe test-mode purchase verified live. |
 | M5 Tickets and after-sale | Next |
 | M6 Channels and readiness | Not started |
 

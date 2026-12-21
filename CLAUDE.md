@@ -215,7 +215,7 @@ Breaking any of these is a critical bug. Each must have a test that proves it.
   users and roles, audit log. *Exit:* product created, configured and published via API.
 - [x] **M3 Inventory and pricing:** pools, holds, expiry sweep, allotments, capacity rules,
   pricing engine, quotes. *Exit:* 1,000-parallel-holds test passes.
-- [ ] **M4 Orders and payments:** carts, checkout saga, idempotency store, outbox/inbox,
+- [x] **M4 Orders and payments:** carts, checkout saga, idempotency store, outbox/inbox,
   Stripe adapter + fake, webhooks, reconciler. *Exit:* end-to-end purchase in Stripe test
   mode; every failure case in spec §9 has a passing test.
 - [ ] **M5 Tickets and after-sale:** issuance, signed barcodes, online/offline redemption,
