@@ -186,6 +186,9 @@ public static class DependencyInjection
         services.AddScoped<IRedemptionLog, RedemptionLog>();
         services.AddScoped<RedemptionService>();
         services.AddScoped<VoidService>();
+        services.AddScoped<ISigningKeyReader, SigningKeyReader>();
+        services.AddScoped<ManifestService>();
+        services.AddScoped<BatchRedemptionService>();
 
         services
             .AddOptions<SigningOptions>()

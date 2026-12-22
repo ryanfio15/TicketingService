@@ -10,10 +10,13 @@ namespace Ticketing.Api.Controllers;
 /// Gate validation (spec section 10).
 /// </summary>
 /// <param name="redemptions">Redemption use cases.</param>
+/// <param name="batches">Offline batch upload.</param>
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/redemptions")]
 [Authorize(Policy = Policies.RedeemTickets)]
-public sealed class RedemptionsController(RedemptionService redemptions) : TicketingControllerBase
+public sealed class RedemptionsController(
+    RedemptionService redemptions,
+    BatchRedemptionService batches) : TicketingControllerBase
 {
     /// <summary>Scans a ticket at a gate.</summary>
     /// <param name="request">What the device read, and which device read it.</param>
@@ -45,6 +48,36 @@ public sealed class RedemptionsController(RedemptionService redemptions) : Ticke
         var result = await redemptions
             .ScanAsync(request, cancellationToken)
             .ConfigureAwait(false);
+
+        return result.IsFailure ? Problem(result.Error) : Ok(result.Value);
+    }
+
+    /// <summary>Uploads scans a device queued while offline.</summary>
+    /// <param name="request">What it read, and which device read it.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>One outcome per uploaded scan, in the order they were sent.</returns>
+    /// <remarks>
+    /// Applied in the devices own timestamp order rather than upload order, so the earliest scan
+    /// wins within a batch (spec section 10). Where another device has already uploaded an
+    /// admission for the same ticket, this scan is flagged as a duplicate even if its timestamp
+    /// is earlier: re-attributing an admission would rewrite a gate report somebody may already
+    /// have read, and device clocks are not synchronised. Both scans are recorded with their own
+    /// times so the report shows which gate was first.
+    /// </remarks>
+    /// <response code="200">The outcomes, including duplicates and refusals.</response>
+    /// <response code="401">No token was supplied, or it failed validation.</response>
+    /// <response code="403">The caller may not redeem, or its token carries no venue.</response>
+    /// <response code="422">The request named no device.</response>
+    [HttpPost("batch")]
+    [ProducesResponseType(typeof(RedeemBatchResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<ActionResult<RedeemBatchResponse>> Batch(
+        [FromBody] RedeemBatchRequest request,
+        CancellationToken cancellationToken)
+    {
+        var result = await batches.UploadAsync(request, cancellationToken).ConfigureAwait(false);
 
         return result.IsFailure ? Problem(result.Error) : Ok(result.Value);
     }

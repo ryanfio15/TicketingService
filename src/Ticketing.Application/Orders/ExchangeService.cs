@@ -259,7 +259,7 @@ public sealed class ExchangeService(
 
         foreach (var ticket in giving)
         {
-            var marked = ticket.MarkExchanged();
+            var marked = ticket.MarkExchanged(now);
             if (marked.IsFailure)
             {
                 return Result<ExchangeResponse>.Failure(marked.Error);

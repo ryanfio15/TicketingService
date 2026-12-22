@@ -1294,6 +1294,9 @@ namespace Ticketing.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("TicketTypeId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("datetimeoffset");
+
                     b.Property<DateTimeOffset>("ValidFrom")
                         .HasColumnType("datetimeoffset");
 
@@ -1323,6 +1326,8 @@ namespace Ticketing.Infrastructure.Persistence.Migrations
                     b.HasIndex("OrganizationId", "OrderId");
 
                     b.HasIndex("OrganizationId", "OrderLineId");
+
+                    b.HasIndex("SlotId", "UpdatedAt");
 
                     b.HasIndex("OrganizationId", "SlotId", "Status");
 

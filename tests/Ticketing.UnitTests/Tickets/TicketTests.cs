@@ -74,7 +74,7 @@ public sealed class TicketTests
         // only record of why an admission someone paid for stopped working.
         var ticket = Issue().Value;
 
-        var result = ticket.Void(" ");
+        var result = ticket.Void(" ", Now);
 
         result.IsFailure.ShouldBeTrue();
         result.Error.Code.ShouldBe(TicketErrors.VoidReasonRequired.Code);
@@ -86,8 +86,8 @@ public sealed class TicketTests
     {
         var ticket = Issue().Value;
 
-        ticket.Void("issued in error").IsSuccess.ShouldBeTrue();
-        ticket.Void("issued in error").IsSuccess.ShouldBeTrue();
+        ticket.Void("issued in error", Now).IsSuccess.ShouldBeTrue();
+        ticket.Void("issued in error", Now).IsSuccess.ShouldBeTrue();
 
         ticket.Status.ShouldBe(TicketStatus.Voided);
     }
@@ -96,9 +96,9 @@ public sealed class TicketTests
     public void Void_AfterRefund_IsRefused()
     {
         var ticket = Issue().Value;
-        ticket.MarkRefunded();
+        ticket.MarkRefunded(Now);
 
-        var result = ticket.Void("changed my mind");
+        var result = ticket.Void("changed my mind", Now);
 
         result.IsFailure.ShouldBeTrue();
         result.Error.Code.ShouldBe(TicketErrors.NotVoidable.Code);
@@ -112,8 +112,8 @@ public sealed class TicketTests
         // A retry after a crash between those steps must not fail on work already done.
         var ticket = Issue().Value;
 
-        ticket.MarkRefunded().IsSuccess.ShouldBeTrue();
-        ticket.MarkRefunded().IsSuccess.ShouldBeTrue();
+        ticket.MarkRefunded(Now).IsSuccess.ShouldBeTrue();
+        ticket.MarkRefunded(Now).IsSuccess.ShouldBeTrue();
 
         ticket.Status.ShouldBe(TicketStatus.Refunded);
     }
@@ -122,9 +122,9 @@ public sealed class TicketTests
     public void MarkExchanged_OnAVoidedTicket_IsRefused()
     {
         var ticket = Issue().Value;
-        ticket.Void("fraud");
+        ticket.Void("fraud", Now);
 
-        var result = ticket.MarkExchanged();
+        var result = ticket.MarkExchanged(Now);
 
         result.IsFailure.ShouldBeTrue();
         result.Error.Code.ShouldBe(TicketErrors.NotExchangeable.Code);
@@ -139,7 +139,7 @@ public sealed class TicketTests
         var ticket = Issue().Value;
         var code = ticket.Code;
 
-        ticket.Reissue().IsSuccess.ShouldBeTrue();
+        ticket.Reissue(Now).IsSuccess.ShouldBeTrue();
 
         ticket.Version.ShouldBe(2);
         ticket.Code.ShouldBe(code);
@@ -150,9 +150,9 @@ public sealed class TicketTests
     public void Reissue_OfAVoidedTicket_IsRefused()
     {
         var ticket = Issue().Value;
-        ticket.Void("complimentary withdrawn");
+        ticket.Void("complimentary withdrawn", Now);
 
-        var result = ticket.Reissue();
+        var result = ticket.Reissue(Now);
 
         result.IsFailure.ShouldBeTrue();
         result.Error.Code.ShouldBe(TicketErrors.NotReissuable.Code);

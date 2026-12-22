@@ -17,6 +17,21 @@ internal sealed class SlotRepository(TicketingDbContext context) : ISlotReposito
         context.Slots.FirstOrDefaultAsync(s => s.Id == id, cancellationToken);
 
     /// <inheritdoc />
+    public Task<bool> IsAtVenueAsync(
+        Guid slotId,
+        Guid venueId,
+        CancellationToken cancellationToken) =>
+        context.Slots
+            .IgnoreQueryFilters()
+            .Where(s => s.Id == slotId)
+            .Join(
+                context.Products.IgnoreQueryFilters(),
+                slot => slot.ProductId,
+                product => product.Id,
+                (_, product) => product.VenueId)
+            .AnyAsync(id => id == venueId, cancellationToken);
+
+    /// <inheritdoc />
     public Task<Slot?> GetCrossTenantAsync(Guid id, CancellationToken cancellationToken) =>
         context.Slots
             .IgnoreQueryFilters()

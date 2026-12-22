@@ -122,9 +122,11 @@ public sealed class RefundService(
             return Result<RefundResponse>.Failure(refund.Error);
         }
 
+        var recordedAt = timeProvider.GetUtcNow();
+
         foreach (var ticket in selected)
         {
-            var marked = ticket.MarkRefunded();
+            var marked = ticket.MarkRefunded(recordedAt);
             if (marked.IsFailure)
             {
                 return Result<RefundResponse>.Failure(marked.Error);

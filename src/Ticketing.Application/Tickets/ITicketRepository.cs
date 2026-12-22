@@ -26,6 +26,18 @@ public interface ITicketRepository
     /// <returns>Its tickets, oldest first, or empty when it has none.</returns>
     Task<IReadOnlyList<Ticket>> ListByOrderAsync(Guid orderId, CancellationToken cancellationToken);
 
+    /// <summary>Lists a slot's tickets for an offline manifest (spec section 10).</summary>
+    /// <param name="slotId">The slot being worked.</param>
+    /// <param name="since">
+    /// Only tickets changed at or after this instant, or null for the whole slot.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The tickets, oldest change first.</returns>
+    Task<IReadOnlyList<Ticket>> ListForManifestAsync(
+        Guid slotId,
+        DateTimeOffset? since,
+        CancellationToken cancellationToken);
+
     /// <summary>
     /// Reads an order's tickets without the tenant filter, for the confirmation paths that have
     /// no tenant.

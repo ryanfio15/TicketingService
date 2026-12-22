@@ -62,7 +62,9 @@ public sealed class VoidService(
             ? reasonCode.ToString()
             : $"{reasonCode}: {request.Notes.Trim()}";
 
-        var voided = ticket.Void(reason);
+        var voidedAt = timeProvider.GetUtcNow();
+
+        var voided = ticket.Void(reason, voidedAt);
         if (voided.IsFailure)
         {
             return Result<TicketResponse>.Failure(voided.Error);
@@ -80,8 +82,6 @@ public sealed class VoidService(
         await promoCodes
             .ReturnForOrderAsync(ticket.OrderId, timeProvider.GetUtcNow(), cancellationToken)
             .ConfigureAwait(false);
-
-        var voidedAt = timeProvider.GetUtcNow();
 
         outbox.Queue(
             ticket.OrganizationId,

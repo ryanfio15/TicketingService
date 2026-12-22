@@ -28,6 +28,31 @@ internal sealed class TicketRepository(TicketingDbContext context) : ITicketRepo
             .ConfigureAwait(false);
 
     /// <inheritdoc />
+    public async Task<IReadOnlyList<Ticket>> ListForManifestAsync(
+        Guid slotId,
+        DateTimeOffset? since,
+        CancellationToken cancellationToken)
+    {
+        // Cross-tenant on purpose: a gate token carries a venue, not an organization, and the
+        // caller has already proven the slot belongs to its venue (ADR 0007).
+        var query = context.Tickets
+            .AsNoTracking()
+            .IgnoreQueryFilters()
+            .Where(t => t.SlotId == slotId);
+
+        if (since is { } watermark)
+        {
+            query = query.Where(t => t.UpdatedAt >= watermark);
+        }
+
+        return await query
+            .OrderBy(t => t.UpdatedAt)
+            .ThenBy(t => t.Id)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
     public async Task<IReadOnlyList<Ticket>> ListByOrderCrossTenantAsync(
         Guid orderId,
         CancellationToken cancellationToken) =>
