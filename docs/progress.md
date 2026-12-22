@@ -45,6 +45,15 @@ Getting that second one to pass took fixing three critical defects the suite had
       partner channel defaults to listed-only and so sells nothing until configured; a first-party
       one defaults to the whole catalogue.
 
+      **Known cost: the hold path gained a query.** Resolving the caller's channel is one indexed
+      lookup on `(OrganizationId, Id)` per hold, on the hottest path in the system. The
+      1,000-parallel-holds test still passes and invariant 1 is untouched — the check happens
+      strictly before the conditional statement — but spec §1 targets 200 order commits a second
+      and this is a round trip none of them used to make. Spec §13 caches the catalogue for 60
+      seconds for exactly this kind of read, and the channel policy is a better candidate than
+      most: it changes rarely and is read constantly. Not done here because the k6 run is what
+      should decide whether it is needed, and that run has not happened.
+
       **Two defects the tests found rather than reading did.** The owned catalogue collection
       never persisted: `ProductId` is a `Guid` in the key, so EF's convention marked it
       store-generated on add, discarded the id the caller set and inserted nothing — the catalogue
@@ -220,6 +229,41 @@ Getting that second one to pass took fixing three critical defects the suite had
 
       Also not done: a full test day reconciling with no exceptions (§14's fourth criterion),
       which needs the same deployment.
+
+#### Outstanding at the end of this session
+
+Everything M6 leaves open, in one place, so none of it has to be rediscovered:
+
+1. **The k6 load tests have not been run.** Spec §14's second criterion. Needs two API instances,
+   a load balancer and a sized database. The scripts are written and their thresholds encode the
+   §1 targets.
+2. **A full test day has not been reconciled.** Spec §14's fourth criterion, same dependency.
+3. **`reports` rate limiting is a rate, not a concurrency limit.** Spec §5 asks for 2 concurrent
+   requests per client. A concurrency limiter needs a lease held for the request's lifetime and
+   released on disconnect, which is a different shape from the counter. See
+   [ADR 0010](design/adr/0010-rate-limit-counters-in-redis.md).
+4. **`X-Forwarded-For` is not trusted, so the anonymous policy partitions on the connection
+   address.** Behind a reverse proxy every anonymous caller shares one window. The fix is
+   `ForwardedHeaders` configured with the known proxy, which depends on the Azure topology.
+5. **Discounts, fees and tax are reported as zero.** They live in each order line's frozen
+   `Breakdown` JSON (invariant 4) and the rollup recompute does not shred it. Gross and net are
+   correct. See [ADR 0009](design/adr/0009-sales-rollups-are-recomputed-not-incremented.md).
+6. **Reports use one time zone per organization** — the first venue's. Wrong for a multi-region
+   operator; the honest fix is a venue filter on every report, which changes the API contract.
+7. **`RequiresTaxReview` still has no report.** Carried from M3 (ADR 0005) through M4 and M5 as
+   "the reconciliation report that selects on it is M6", and M6 did not build it. The flag is set
+   and indexed and the reconciliation machinery now exists, so this is a small addition rather
+   than a design question — but it has now been deferred three times, which is worth saying
+   plainly rather than carrying a fourth.
+8. **Queue depth and SQL pool use are not instrumented.** The first needs RabbitMQ's management
+   metrics, the second needs `OpenTelemetry.Instrumentation.Runtime`, which is not pinned.
+9. **`Azure.Monitor.OpenTelemetry.AspNetCore` is not referenced.** Telemetry reaches Azure over
+   OTLP via a collector. A package decision to put to the maintainer before deploying.
+10. **The Keycloak admin adapter has never run against Keycloak.** Partner credentials are proven
+    against the in-memory fake only. That is the same gap the M4 Stripe run closed by hand, and it
+    deserves the same treatment: the realm, the admin client and its `manage-clients` role all
+    have to exist, and nothing has verified they do.
+11. **Channel resolution adds a query to the hold path** (see above), uncached pending the k6 run.
 
 ### M5 progress
 
@@ -445,8 +489,8 @@ missing.
 before doors, or a day pass valid until closing, cannot express that yet — the setting would live
 on `Product`, and adding it now would change the catalogue schema outside this milestone.
 
-715 tests green (274 unit, 441 integration), `dotnet build -warnaserror` clean,
-`dotnet format` clean.
+At the end of M5: 715 tests green (274 unit, 441 integration), `dotnet build -warnaserror` clean,
+`dotnet format` clean. The current count is at the end of the M6 section above.
 
 ### Fixed 2026-12-21: three defects found by running the Stripe demo by hand
 
@@ -828,9 +872,10 @@ a passing test.
 Known cosmetic issue: the runners annotate every run because `actions/upload-artifact@v5`
 still targets Node.js 20. There is no newer version; it clears when upstream ships one.
 
-### Carried into M5
+### Was carried into M5
 
-Deferred deliberately, each with the milestone that picks it up:
+Deferred deliberately, each with the milestone that picks it up. All now done except the last,
+which M6 also failed to pick up — see item 7 of the outstanding list above.
 
 - **Ticket issuance** hangs off the `order.confirmed` outbox event (spec section 10). The
   confirmation path queues the event inside its transaction; nothing consumes it yet.
