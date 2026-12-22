@@ -22,6 +22,7 @@ using Ticketing.Application.Orders;
 using Ticketing.Application.Partners;
 using Ticketing.Application.Payments;
 using Ticketing.Application.Pricing;
+using Ticketing.Application.Reporting;
 using Ticketing.Application.Tickets;
 using Ticketing.Application.Webhooks;
 using Ticketing.Domain.Pricing;
@@ -39,6 +40,7 @@ using Ticketing.Infrastructure.Persistence;
 using Ticketing.Infrastructure.Persistence.Seeding;
 using Ticketing.Infrastructure.Pricing;
 using Ticketing.Infrastructure.RateLimiting;
+using Ticketing.Infrastructure.Reporting;
 using Ticketing.Infrastructure.Security;
 using Ticketing.Infrastructure.Tickets;
 using Ticketing.Infrastructure.Webhooks;
@@ -194,6 +196,11 @@ public static class DependencyInjection
         services.AddScoped<WebhookFanOutService>();
         services.AddScoped<WebhookDispatchService>();
         services.AddScoped<WebhookAdminService>();
+
+        // Reporting (spec section 12.7). Reports read daily rollups rather than the order tables,
+        // so no report competes with checkout for the same pages.
+        services.AddScoped<IReportingRepository, ReportingRepository>();
+        services.AddScoped<ReportService>();
 
         // A partner's endpoint is somebody else's server: a short timeout and a circuit breaker
         // keep one unresponsive subscriber from occupying the dispatch loop (spec section 13).

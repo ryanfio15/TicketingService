@@ -14,6 +14,7 @@ using Ticketing.Domain.Organizations;
 using Ticketing.Domain.Partners;
 using Ticketing.Domain.Payments;
 using Ticketing.Domain.Pricing;
+using Ticketing.Domain.Reporting;
 using Ticketing.Domain.Tickets;
 using Ticketing.Domain.Venues;
 using Ticketing.Domain.Webhooks;
@@ -366,6 +367,11 @@ public static class ErrorCatalog
         // Replaying something that is not dead-lettered is a state conflict: the request is
         // well formed and the fix is to pick a different delivery.
         [WebhookErrors.NotReplayable.Code] = HttpStatusCode.Conflict,
+
+        // Reporting (spec section 12.7).
+        [ReportingErrors.RangeInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [ReportingErrors.RollupIncomplete.Code] = HttpStatusCode.UnprocessableEntity,
+        [ReportingErrors.VenueNotFound.Code] = HttpStatusCode.NotFound,
     };
 
     /// <summary>Every error code that has an explicit mapping.</summary>

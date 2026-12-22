@@ -12,6 +12,7 @@ using Ticketing.Domain.Organizations;
 using Ticketing.Domain.Partners;
 using Ticketing.Domain.Payments;
 using Ticketing.Domain.Pricing;
+using Ticketing.Domain.Reporting;
 using Ticketing.Domain.Tickets;
 using Ticketing.Domain.Venues;
 using Ticketing.Domain.Webhooks;
@@ -48,6 +49,9 @@ public sealed class TicketingDbContext : DbContext
 
     /// <summary>Events owed to subscribers, with their retry state (spec section 8).</summary>
     public DbSet<WebhookDelivery> WebhookDeliveries => Set<WebhookDelivery>();
+
+    /// <summary>Daily sales summaries that reports read instead of the order tables.</summary>
+    public DbSet<SalesRollup> SalesRollups => Set<SalesRollup>();
 
     /// <summary>Sellable products.</summary>
     public DbSet<Product> Products => Set<Product>();
@@ -159,6 +163,12 @@ public sealed class TicketingDbContext : DbContext
         // organization on each row, so nothing downstream has to infer it.
         modelBuilder.Entity<WebhookDelivery>()
             .HasQueryFilter(d => d.OrganizationId == CurrentOrganizationId);
+
+        // Rollups are filtered for anything that reads them through EF. The reports and the
+        // rebuild are hand-written SQL on their own connections and scope by an explicit
+        // parameter, as every other Dapper path in this system does.
+        modelBuilder.Entity<SalesRollup>()
+            .HasQueryFilter(r => r.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<Product>().HasQueryFilter(p => p.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<TicketType>().HasQueryFilter(t => t.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<Slot>().HasQueryFilter(s => s.OrganizationId == CurrentOrganizationId);
