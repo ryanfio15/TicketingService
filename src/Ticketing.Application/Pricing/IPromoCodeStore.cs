@@ -58,16 +58,26 @@ public interface IPromoCodeStore
 
     /// <summary>Gives a use back to the campaign.</summary>
     /// <param name="orderId">The order whose use is being returned.</param>
+    /// <param name="organizationId">The owning tenant, from the order or ticket being voided.</param>
     /// <param name="asOf">When it is returned.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>How many uses were returned.</returns>
     /// <remarks>
+    /// <para>
     /// Called when an order is voided, not when it is refunded (maintainer's decision): a void
     /// means the sale never really happened, while a refund means the code was used and the buyer
     /// changed their mind.
+    /// </para>
+    /// <para>
+    /// The organization is a parameter rather than the ambient tenant because the slot-cancellation
+    /// job voids tickets with no tenant at all: bound to the ambient one, the statement would match
+    /// zero rows and silently return nothing, and an undercounted campaign has no symptom anyone
+    /// would notice (ADR 0007). It always comes from an entity the caller already loaded.
+    /// </para>
     /// </remarks>
     Task<int> ReturnForOrderAsync(
         Guid orderId,
+        Guid organizationId,
         DateTimeOffset asOf,
         CancellationToken cancellationToken);
 }

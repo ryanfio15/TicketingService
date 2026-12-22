@@ -63,4 +63,34 @@ internal sealed class TicketRepository(TicketingDbContext context) : ITicketRepo
             .ThenBy(t => t.Id)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
+
+    /// <inheritdoc />
+    public Task<int> CountLiveForSlotAsync(Guid slotId, CancellationToken cancellationToken) =>
+        context.Tickets
+            .AsNoTracking()
+            // Matches what the clean-up will actually work through, redeemed ones excluded, so
+            // the progress an operator reads can reach its own total.
+            .CountAsync(
+                t => t.SlotId == slotId
+                    && t.Status == TicketStatus.Issued
+                    && t.RedemptionCount == 0,
+                cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<Ticket>> ListLiveForSlotCrossTenantAsync(
+        Guid slotId,
+        int limit,
+        CancellationToken cancellationToken) =>
+        await context.Tickets
+            .IgnoreQueryFilters()
+            // Redeemed admissions are excluded, not just skipped later: they cannot be voided, so
+            // leaving them in the result would hand every pass the same unvoidable rows and a
+            // full batch of them would never finish.
+            .Where(t => t.SlotId == slotId
+                && t.Status == TicketStatus.Issued
+                && t.RedemptionCount == 0)
+            .OrderBy(t => t.Id)
+            .Take(limit)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
 }

@@ -80,7 +80,11 @@ public sealed class VoidService(
         // not be charged for it. ReturnForOrderAsync is guarded by ReturnedAt IS NULL, so a
         // ticket voided twice returns the use once.
         await promoCodes
-            .ReturnForOrderAsync(ticket.OrderId, timeProvider.GetUtcNow(), cancellationToken)
+            .ReturnForOrderAsync(
+                ticket.OrderId,
+                ticket.OrganizationId,
+                timeProvider.GetUtcNow(),
+                cancellationToken)
             .ConfigureAwait(false);
 
         outbox.Queue(

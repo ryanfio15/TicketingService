@@ -88,3 +88,37 @@ public sealed record CreateSlotsResponse(
     int Created,
     DateTimeOffset FirstStartsAt,
     DateTimeOffset LastStartsAt);
+
+/// <summary>Calling a slot off (docs/design/phase1.md section 11).</summary>
+/// <param name="Reason">
+/// Why it is not happening. Required, and carried into every voided ticket's reason and the
+/// <c>slot.cancelled</c> event, so the buyers and the channels that sold to them are told the
+/// same thing.
+/// </param>
+public sealed record CancelSlotRequest(string? Reason);
+
+/// <summary>How far a slot's cancellation clean-up has got.</summary>
+/// <param name="SlotId">The cancelled slot.</param>
+/// <param name="Status">Pending, InProgress or Completed.</param>
+/// <param name="Reason">Why it was cancelled.</param>
+/// <param name="RequestedBy">Who cancelled it.</param>
+/// <param name="RequestedAt">When, in UTC.</param>
+/// <param name="CompletedAt">When the clean-up finished, or null while it is still running.</param>
+/// <param name="TicketCount">How many live admissions existed when it was cancelled.</param>
+/// <param name="VoidedCount">How many have been voided so far.</param>
+/// <param name="RefundedOrderCount">How many orders have been refunded so far.</param>
+/// <param name="FailedRefundCount">
+/// How many refunds the provider refused. These are in the finance queue; the admissions stay
+/// void, because money is owed, not tickets.
+/// </param>
+public sealed record SlotCancellationResponse(
+    Guid SlotId,
+    SlotCancellationStatus Status,
+    string Reason,
+    string RequestedBy,
+    DateTimeOffset RequestedAt,
+    DateTimeOffset? CompletedAt,
+    int TicketCount,
+    int VoidedCount,
+    int RefundedOrderCount,
+    int FailedRefundCount);

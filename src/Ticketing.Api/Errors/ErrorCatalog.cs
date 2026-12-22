@@ -253,6 +253,12 @@ public static class ErrorCatalog
         [ExchangeErrors.InvalidState.Code] = HttpStatusCode.Conflict,
         [ExchangeErrors.NotFound.Code] = HttpStatusCode.NotFound,
 
+        // Slot cancellation (spec section 11).
+        [SlotErrors.CancellationIncomplete.Code] = HttpStatusCode.UnprocessableEntity,
+        [SlotErrors.CancellationReasonRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [SlotErrors.CancellationFinished.Code] = HttpStatusCode.Conflict,
+        [SlotErrors.CancellationNotFound.Code] = HttpStatusCode.NotFound,
+
         // Spec section 11 step 1 names this one: no inventory on the target slot answers 409,
         // and the original tickets are untouched.
         [ExchangeErrors.TargetUnavailable.Code] = HttpStatusCode.Conflict,

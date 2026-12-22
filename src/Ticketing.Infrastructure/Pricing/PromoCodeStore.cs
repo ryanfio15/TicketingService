@@ -212,6 +212,7 @@ internal sealed class PromoCodeStore(
     /// <inheritdoc />
     public async Task<int> ReturnForOrderAsync(
         Guid orderId,
+        Guid organizationId,
         DateTimeOffset asOf,
         CancellationToken cancellationToken)
     {
@@ -223,7 +224,7 @@ internal sealed class PromoCodeStore(
                 ReturnSql,
                 new
                 {
-                    OrganizationId = tenantContext.OrganizationId,
+                    OrganizationId = organizationId,
                     OrderId = orderId,
                     AsOf = asOf,
                 },

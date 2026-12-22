@@ -12,10 +12,12 @@ namespace Ticketing.Api.Controllers;
 /// (spec section 12.4).
 /// </summary>
 /// <param name="slots">Slot use cases.</param>
+/// <param name="cancellations">Slot cancellation use cases.</param>
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}")]
 [Authorize(Policy = Policies.ProductManager)]
-public sealed class SlotsController(SlotService slots) : TicketingControllerBase
+public sealed class SlotsController(SlotService slots, SlotCancellationService cancellations)
+    : TicketingControllerBase
 {
     /// <summary>Creates a product's slots in bulk from a recurrence rule.</summary>
     /// <param name="productId">The owning product.</param>
@@ -174,5 +176,74 @@ public sealed class SlotsController(SlotService slots) : TicketingControllerBase
         SetETag(result.Value.ETag);
 
         return Ok(result.Value);
+    }
+
+    /// <summary>Calls a slot off, and queues its tickets and refunds for clean-up.</summary>
+    /// <param name="id">The occurrence that is not happening.</param>
+    /// <param name="request">Why.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The clean-up's starting progress.</returns>
+    /// <remarks>
+    /// Returns 202, not 200. The slot is cancelled the moment this returns -- nothing more can be
+    /// sold for it, and the cancellation is announced to the channels that sold it -- but voiding
+    /// every ticket and refunding every order runs in the background, in batches of 100. A
+    /// sold-out slot can carry thousands of admissions and as many provider calls.
+    ///
+    /// Poll <c>GET /slots/{id}/cancellation</c> for progress. Cancelling a slot that is already
+    /// cancelled returns the existing progress rather than starting again.
+    ///
+    /// A slot with tickets cannot be deleted, only cancelled (spec section 12.4): the admissions
+    /// and refunds have to stay on the record.
+    /// </remarks>
+    /// <response code="202">The slot is cancelled; the clean-up is queued.</response>
+    /// <response code="401">No token was supplied, or it failed validation.</response>
+    /// <response code="403">The caller lacks the ProductManager or OrgAdmin role.</response>
+    /// <response code="404">No such slot in the caller's organization.</response>
+    /// <response code="422">No reason was given.</response>
+    [HttpPost("slots/{id:guid}/cancel")]
+    [ProducesResponseType(typeof(SlotCancellationResponse), StatusCodes.Status202Accepted)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<ActionResult<SlotCancellationResponse>> Cancel(
+        Guid id,
+        [FromBody] CancelSlotRequest request,
+        CancellationToken cancellationToken)
+    {
+        var result = await cancellations
+            .CancelAsync(id, request, cancellationToken)
+            .ConfigureAwait(false);
+
+        return result.IsFailure ? Problem(result.Error) : Accepted(result.Value);
+    }
+
+    /// <summary>Reads how far a slot's cancellation clean-up has got.</summary>
+    /// <param name="id">The cancelled slot.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The progress.</returns>
+    /// <remarks>
+    /// Counts of admissions voided, orders refunded and refunds the provider refused. A refund
+    /// counted as failed is in the finance queue and the admission stays void: money is owed, not
+    /// tickets (spec section 11).
+    /// </remarks>
+    /// <response code="200">The current progress.</response>
+    /// <response code="401">No token was supplied, or it failed validation.</response>
+    /// <response code="403">The caller lacks the ProductManager or OrgAdmin role.</response>
+    /// <response code="404">No such slot, or it has not been cancelled.</response>
+    [HttpGet("slots/{id:guid}/cancellation")]
+    [ProducesResponseType(typeof(SlotCancellationResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<SlotCancellationResponse>> GetCancellation(
+        Guid id,
+        CancellationToken cancellationToken)
+    {
+        var result = await cancellations
+            .GetProgressAsync(id, cancellationToken)
+            .ConfigureAwait(false);
+
+        return result.IsFailure ? Problem(result.Error) : Ok(result.Value);
     }
 }

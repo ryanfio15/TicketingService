@@ -159,7 +159,7 @@ public sealed class PromoCodeLimitTests : IAsyncLifetime
         // Exhausted while the order stands.
         (await ConsumeAsync(rule, "VOIDME")).ShouldBeFalse();
 
-        var returned = await Store().ReturnForOrderAsync(orderId, DateTimeOffset.UtcNow, Token);
+        var returned = await Store().ReturnForOrderAsync(orderId, _tenant.OrganizationId, DateTimeOffset.UtcNow, Token);
         returned.ShouldBe(1);
 
         (await TotalUsesOf(rule)).ShouldBe(0, "the campaign gets its use back");
@@ -175,8 +175,8 @@ public sealed class PromoCodeLimitTests : IAsyncLifetime
 
         await Store().TryConsumeAsync(rule, orderId, "VOIDME", null, DateTimeOffset.UtcNow, Token);
 
-        (await Store().ReturnForOrderAsync(orderId, DateTimeOffset.UtcNow, Token)).ShouldBe(1);
-        (await Store().ReturnForOrderAsync(orderId, DateTimeOffset.UtcNow, Token)).ShouldBe(0);
+        (await Store().ReturnForOrderAsync(orderId, _tenant.OrganizationId, DateTimeOffset.UtcNow, Token)).ShouldBe(1);
+        (await Store().ReturnForOrderAsync(orderId, _tenant.OrganizationId, DateTimeOffset.UtcNow, Token)).ShouldBe(0);
 
         (await TotalUsesOf(rule)).ShouldBe(0);
     }

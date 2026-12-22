@@ -159,6 +159,12 @@ public static class DependencyInjection
         services.AddScoped<PriceRuleService>();
         services.AddScoped<QuoteService>();
 
+        // Slot cancellation (spec section 11). The request-side service is the admin API's; the
+        // processor is the worker's, and is registered here because both hosts share this file.
+        services.AddScoped<ISlotCancellationRepository, SlotCancellationRepository>();
+        services.AddScoped<SlotCancellationService>();
+        services.AddScoped<SlotCancellationProcessor>();
+
         // Orders and payments (spec section 9).
         services.AddScoped<ICartRepository, CartRepository>();
         services.AddScoped<IOrderRepository, OrderRepository>();

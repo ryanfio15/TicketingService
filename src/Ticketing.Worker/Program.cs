@@ -1,6 +1,7 @@
 using Ticketing.Application.Abstractions;
 using Ticketing.Infrastructure;
 using Ticketing.Worker;
+using Ticketing.Worker.Catalog;
 using Ticketing.Worker.Idempotency;
 using Ticketing.Worker.Inventory;
 using Ticketing.Worker.Messaging;
@@ -70,7 +71,14 @@ builder.Services
     .ValidateDataAnnotations()
     .ValidateOnStart();
 
+builder.Services
+    .AddOptions<SlotCancellationOptions>()
+    .Bind(builder.Configuration.GetSection(SlotCancellationOptions.SectionName))
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+
 builder.Services.AddHostedService<IdempotencyPurgeJob>();
+builder.Services.AddHostedService<SlotCancellationJob>();
 builder.Services.AddHostedService<OutboxDispatchJob>();
 builder.Services.AddHostedService<OrderReconcilerJob>();
 
