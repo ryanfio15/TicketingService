@@ -6,6 +6,7 @@ using Ticketing.Worker.Idempotency;
 using Ticketing.Worker.Inventory;
 using Ticketing.Worker.Messaging;
 using Ticketing.Worker.Orders;
+using Ticketing.Worker.Reconciliation;
 using Ticketing.Worker.Reporting;
 using Ticketing.Worker.Webhooks;
 
@@ -74,6 +75,12 @@ builder.Services
     .ValidateOnStart();
 
 builder.Services
+    .AddOptions<ReconciliationOptions>()
+    .Bind(builder.Configuration.GetSection(ReconciliationOptions.SectionName))
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+
+builder.Services
     .AddOptions<ReportRollupOptions>()
     .Bind(builder.Configuration.GetSection(ReportRollupOptions.SectionName))
     .ValidateDataAnnotations()
@@ -97,6 +104,7 @@ builder.Services.AddHostedService<OutboxDispatchJob>();
 builder.Services.AddHostedService<OrderReconcilerJob>();
 builder.Services.AddHostedService<WebhookDeliveryJob>();
 builder.Services.AddHostedService<ReportRollupJob>();
+builder.Services.AddHostedService<DailyReconciliationJob>();
 
 var host = builder.Build();
 

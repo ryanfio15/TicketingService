@@ -12,6 +12,7 @@ using Ticketing.Domain.Organizations;
 using Ticketing.Domain.Partners;
 using Ticketing.Domain.Payments;
 using Ticketing.Domain.Pricing;
+using Ticketing.Domain.Reconciliation;
 using Ticketing.Domain.Reporting;
 using Ticketing.Domain.Tickets;
 using Ticketing.Domain.Venues;
@@ -52,6 +53,9 @@ public sealed class TicketingDbContext : DbContext
 
     /// <summary>Daily sales summaries that reports read instead of the order tables.</summary>
     public DbSet<SalesRollup> SalesRollups => Set<SalesRollup>();
+
+    /// <summary>Reconciliation discrepancies awaiting Finance (spec section 12.7).</summary>
+    public DbSet<ReconciliationFinding> ReconciliationFindings => Set<ReconciliationFinding>();
 
     /// <summary>Sellable products.</summary>
     public DbSet<Product> Products => Set<Product>();
@@ -169,6 +173,12 @@ public sealed class TicketingDbContext : DbContext
         // parameter, as every other Dapper path in this system does.
         modelBuilder.Entity<SalesRollup>()
             .HasQueryFilter(r => r.OrganizationId == CurrentOrganizationId);
+
+        // Findings are filtered for the admin read. The daily job bypasses it deliberately: it
+        // compares every tenant's records against the provider in one pass, and attributes each
+        // finding from the row it came from.
+        modelBuilder.Entity<ReconciliationFinding>()
+            .HasQueryFilter(f => f.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<Product>().HasQueryFilter(p => p.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<TicketType>().HasQueryFilter(t => t.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<Slot>().HasQueryFilter(s => s.OrganizationId == CurrentOrganizationId);

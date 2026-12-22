@@ -22,6 +22,7 @@ using Ticketing.Application.Orders;
 using Ticketing.Application.Partners;
 using Ticketing.Application.Payments;
 using Ticketing.Application.Pricing;
+using Ticketing.Application.Reconciliation;
 using Ticketing.Application.Reporting;
 using Ticketing.Application.Tickets;
 using Ticketing.Application.Webhooks;
@@ -40,6 +41,7 @@ using Ticketing.Infrastructure.Persistence;
 using Ticketing.Infrastructure.Persistence.Seeding;
 using Ticketing.Infrastructure.Pricing;
 using Ticketing.Infrastructure.RateLimiting;
+using Ticketing.Infrastructure.Reconciliation;
 using Ticketing.Infrastructure.Reporting;
 using Ticketing.Infrastructure.Security;
 using Ticketing.Infrastructure.Tickets;
@@ -201,6 +203,11 @@ public static class DependencyInjection
         // so no report competes with checkout for the same pages.
         services.AddScoped<IReportingRepository, ReportingRepository>();
         services.AddScoped<ReportService>();
+
+        // Daily reconciliation (spec section 12.7), including the stuck-refund sweep M5 deferred.
+        services.AddScoped<IReconciliationRepository, ReconciliationRepository>();
+        services.AddScoped<ReconciliationService>();
+        services.AddScoped<ReconciliationReadService>();
 
         // A partner's endpoint is somebody else's server: a short timeout and a circuit breaker
         // keep one unresponsive subscriber from occupying the dispatch loop (spec section 13).

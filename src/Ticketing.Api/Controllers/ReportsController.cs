@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Ticketing.Api.Authentication;
 using Ticketing.Api.RateLimiting;
+using Ticketing.Application.Reconciliation;
 using Ticketing.Application.Reporting;
 
 namespace Ticketing.Api.Controllers;
@@ -21,11 +22,14 @@ namespace Ticketing.Api.Controllers;
 /// rather than a report.
 /// </remarks>
 /// <param name="reports">Reporting use cases.</param>
+/// <param name="reconciliation">Reconciliation findings.</param>
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/reports")]
 [Authorize(Roles = $"{Roles.OrgAdmin},{Roles.Finance}")]
 [EnableRateLimiting(RateLimitPolicies.Reports)]
-public sealed class ReportsController(ReportService reports) : TicketingControllerBase
+public sealed class ReportsController(
+    ReportService reports,
+    ReconciliationReadService reconciliation) : TicketingControllerBase
 {
     /// <summary>Units, money and refunds over a range.</summary>
     /// <param name="from">First venue-local day, inclusive.</param>
@@ -195,6 +199,73 @@ public sealed class ReportsController(ReportService reports) : TicketingControll
     {
         var result = await reports
             .PartnerStatementsAsync(from, to, partnerId, cancellationToken)
+            .ConfigureAwait(false);
+
+        return result.IsFailure ? Problem(result.Error) : Ok(result.Value);
+    }
+
+    /// <summary>The discrepancies the daily reconciliation found.</summary>
+    /// <param name="openOnly">Exclude resolved findings. Defaults to true.</param>
+    /// <param name="limit">Page size, 1 to 200. Defaults to 50.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The findings, most recently seen first.</returns>
+    /// <remarks>
+    /// Spec section 12.7's three checks list their exceptions here: payments this system records
+    /// that the provider does not (or the reverse, or for a different amount), inventory pools
+    /// whose sold counter disagrees with the admissions that exist, and refunds committed here
+    /// that never reached the provider.
+    ///
+    /// <c>occurrenceCount</c> is the number worth watching. A finding that climbs day after day
+    /// is one nobody is dealing with, which a single timestamp would not show. A finding with a
+    /// <c>resolvedBy</c> was closed by a person; one with only a <c>resolvedAt</c> stopped being
+    /// found, which is not the same thing.
+    /// </remarks>
+    /// <response code="200">The findings.</response>
+    /// <response code="401">No token was supplied, or it failed validation.</response>
+    /// <response code="403">The caller lacks the Finance or OrgAdmin role.</response>
+    [HttpGet("reconciliation")]
+    [ProducesResponseType(
+        typeof(IReadOnlyList<ReconciliationFindingResponse>),
+        StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    public async Task<ActionResult<IReadOnlyList<ReconciliationFindingResponse>>> Reconciliation(
+        [FromQuery] bool openOnly = true,
+        [FromQuery] int? limit = null,
+        CancellationToken cancellationToken = default)
+    {
+        var result = await reconciliation
+            .ListAsync(openOnly, limit, cancellationToken)
+            .ConfigureAwait(false);
+
+        return result.IsFailure ? Problem(result.Error) : Ok(result.Value);
+    }
+
+    /// <summary>Closes a reconciliation finding.</summary>
+    /// <param name="id">The finding.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The closed finding.</returns>
+    /// <remarks>
+    /// A record of a decision, not a fix. If the discrepancy is still there the next pass reopens
+    /// it, which is deliberate: the case worth protecting against is somebody looking at a real
+    /// problem, concluding it was fine, and being wrong. The action is audited, because closing a
+    /// money discrepancy by hand needs an owner.
+    /// </remarks>
+    /// <response code="200">The finding is closed.</response>
+    /// <response code="401">No token was supplied, or it failed validation.</response>
+    /// <response code="403">The caller lacks the Finance or OrgAdmin role.</response>
+    /// <response code="404">No such finding in the caller's organization.</response>
+    [HttpPost("reconciliation/{id:guid}/resolve")]
+    [ProducesResponseType(typeof(ReconciliationFindingResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<ReconciliationFindingResponse>> ResolveFinding(
+        Guid id,
+        CancellationToken cancellationToken)
+    {
+        var result = await reconciliation
+            .ResolveAsync(id, cancellationToken)
             .ConfigureAwait(false);
 
         return result.IsFailure ? Problem(result.Error) : Ok(result.Value);

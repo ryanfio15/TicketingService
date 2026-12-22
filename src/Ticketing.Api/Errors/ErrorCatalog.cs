@@ -14,6 +14,7 @@ using Ticketing.Domain.Organizations;
 using Ticketing.Domain.Partners;
 using Ticketing.Domain.Payments;
 using Ticketing.Domain.Pricing;
+using Ticketing.Domain.Reconciliation;
 using Ticketing.Domain.Reporting;
 using Ticketing.Domain.Tickets;
 using Ticketing.Domain.Venues;
@@ -372,6 +373,11 @@ public static class ErrorCatalog
         [ReportingErrors.RangeInvalid.Code] = HttpStatusCode.UnprocessableEntity,
         [ReportingErrors.RollupIncomplete.Code] = HttpStatusCode.UnprocessableEntity,
         [ReportingErrors.VenueNotFound.Code] = HttpStatusCode.NotFound,
+
+        // Reconciliation findings (spec section 12.7).
+        [ReconciliationErrors.Incomplete.Code] = HttpStatusCode.UnprocessableEntity,
+        [ReconciliationErrors.KindInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [ReconciliationErrors.NotFound.Code] = HttpStatusCode.NotFound,
     };
 
     /// <summary>Every error code that has an explicit mapping.</summary>

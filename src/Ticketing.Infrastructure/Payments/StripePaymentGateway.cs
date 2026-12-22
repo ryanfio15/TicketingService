@@ -37,6 +37,7 @@ internal sealed class StripePaymentGateway : IPaymentGateway
     private readonly string _webhookSecret;
     private readonly PaymentIntentService _intents;
     private readonly RefundService _refunds;
+    private readonly BalanceTransactionService _balanceTransactions;
     private readonly TimeProvider _timeProvider;
 
     public StripePaymentGateway(IConfiguration configuration, TimeProvider timeProvider)
@@ -56,6 +57,7 @@ internal sealed class StripePaymentGateway : IPaymentGateway
         var client = new StripeClient(secretKey);
         _intents = new PaymentIntentService(client);
         _refunds = new RefundService(client);
+        _balanceTransactions = new BalanceTransactionService(client);
         _timeProvider = timeProvider;
     }
 
@@ -202,6 +204,91 @@ internal sealed class StripePaymentGateway : IPaymentGateway
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Reads Stripe's balance transactions, which is its own ledger of money that actually moved,
+    /// rather than the payment intents this system already knows about. That distinction is the
+    /// whole value of the check: an intent lookup can only confirm what is already on file, while
+    /// the exception worth catching is a charge or refund this database has no row for.
+    ///
+    /// Paged until exhausted. Stopping at the first page would silently reconcile against part of
+    /// a day and report everything beyond it as missing — a false alarm far worse than no check,
+    /// because Finance would stop trusting the list.
+    /// </remarks>
+    public async Task<Result<IReadOnlyList<ProviderSettlement>>> ListSettlementsAsync(
+        DateTimeOffset from,
+        DateTimeOffset to,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var settlements = new List<ProviderSettlement>();
+
+            var options = new BalanceTransactionListOptions
+            {
+                Created = new DateRangeOptions
+                {
+                    GreaterThanOrEqual = from.UtcDateTime,
+                    LessThan = to.UtcDateTime,
+                },
+                Limit = 100,
+                Expand = ["data.source"],
+            };
+
+            await foreach (var transaction in _balanceTransactions
+                .ListAutoPagingAsync(options, cancellationToken: cancellationToken)
+                .ConfigureAwait(false))
+            {
+                // Only charges and refunds. Stripe's ledger also carries payouts, fees and
+                // adjustments, which are real money movements but not ones this system has a
+                // matching row for; counting them would make every day report extras.
+                var isRefund = string.Equals(transaction.Type, "refund", StringComparison.Ordinal);
+                var isCharge = string.Equals(transaction.Type, "charge", StringComparison.Ordinal);
+
+                if (!isRefund && !isCharge)
+                {
+                    continue;
+                }
+
+                var intentRef = transaction.Source switch
+                {
+                    Charge charge => charge.PaymentIntentId,
+                    Stripe.Refund refund => refund.PaymentIntentId,
+                    _ => null,
+                };
+
+                if (string.IsNullOrEmpty(intentRef))
+                {
+                    continue;
+                }
+
+                var currency = Currency.FromCode(transaction.Currency.ToUpperInvariant());
+                if (currency.IsFailure)
+                {
+                    continue;
+                }
+
+                settlements.Add(new ProviderSettlement(
+                    intentRef,
+                    transaction.Id,
+                    Money.Of(
+                        FromMinorUnits(Math.Abs(transaction.Amount), currency.Value),
+                        currency.Value),
+                    isRefund,
+                    transaction.Created));
+            }
+
+            return Result<IReadOnlyList<ProviderSettlement>>.Success(settlements);
+        }
+        catch (StripeException)
+        {
+            // Reported, never guessed at: a provider that cannot be reached must produce no
+            // exceptions rather than a list claiming everything is missing.
+            return Result<IReadOnlyList<ProviderSettlement>>.Failure(
+                PaymentErrors.ProviderUnavailable);
+        }
+    }
+
+    /// <inheritdoc />
     public Result<WebhookEvent> VerifyAndParseWebhook(
         string body,
         IReadOnlyDictionary<string, string> headers)
@@ -258,6 +345,13 @@ internal sealed class StripePaymentGateway : IPaymentGateway
         var factor = (decimal)Math.Pow(10, currency.MinorUnits);
 
         return (long)Math.Round(amount * factor, MidpointRounding.AwayFromZero);
+    }
+
+    private static decimal FromMinorUnits(long minorUnits, Currency currency)
+    {
+        var factor = (decimal)Math.Pow(10, currency.MinorUnits);
+
+        return minorUnits / factor;
     }
 
     private static DomainPaymentStatus ToDomainStatus(string stripeStatus) => stripeStatus switch

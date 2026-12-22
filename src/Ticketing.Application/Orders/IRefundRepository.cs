@@ -30,6 +30,39 @@ public interface IRefundRepository
     /// because money is owed, not tickets." This is that queue.
     /// </remarks>
     Task<IReadOnlyList<Refund>> ListFailedAsync(int limit, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Refunds still <c>Pending</c> since before a cutoff, across every tenant.
+    /// </summary>
+    /// <param name="olderThan">Only refunds created before this instant.</param>
+    /// <param name="limit">Maximum rows to return.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>Refunds that were committed but never reached the provider.</returns>
+    /// <remarks>
+    /// The queue M5 recorded as missing. <see cref="ListFailedAsync"/> finds refunds the provider
+    /// <em>refused</em>; a refund still pending because the host died between the commit and the
+    /// call was in no queue at all, and the order already reads as refunded so nothing else would
+    /// look. Cross-tenant for the same reason the failed queue is.
+    /// </remarks>
+    Task<IReadOnlyList<Refund>> ListPendingOlderThanAsync(
+        DateTimeOffset olderThan,
+        int limit,
+        CancellationToken cancellationToken);
+
+    /// <summary>The provider's payment reference for an order, if it has one.</summary>
+    /// <param name="orderId">The order.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The reference, or null.</returns>
+    /// <remarks>
+    /// Needed by the stuck-refund sweep, which has no tenant and so cannot go through the
+    /// payment repository's tenant-scoped reads.
+    /// </remarks>
+    Task<string?> FindProviderRefAsync(Guid orderId, CancellationToken cancellationToken);
+
+    /// <summary>Commits a change to one refund.</summary>
+    /// <param name="refund">The refund, already updated.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    Task SaveAsync(Refund refund, CancellationToken cancellationToken);
 }
 
 /// <summary>What the current caller's role may approve (docs/design/phase1.md section 11).</summary>
