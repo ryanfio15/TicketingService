@@ -242,6 +242,25 @@ public interface IInventoryRepository
     /// not used to decide whether a transition may proceed — that judgement belongs in the
     /// guarded statement, where it cannot be raced.
     /// </remarks>
+    /// <summary>Returns sold units to a slot's pool, for a refund or an exchange.</summary>
+    /// <param name="slotId">The slot whose pool to credit.</param>
+    /// <param name="organizationId">The tenant that owns it, passed explicitly (ADR 0007).</param>
+    /// <param name="quantity">How many units to return. Must be greater than zero.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>True when the units were returned; false when the pool had fewer sold than that.</returns>
+    /// <remarks>
+    /// One conditional UPDATE guarded by <c>Sold &gt;= @Quantity</c>, for the same reason every
+    /// other counter movement is (invariant 1): two refunds of the same ticket processed at once
+    /// must not credit the pool twice, and a read-then-write cannot promise that. Returning
+    /// false means the caller's view of what was sold is stale, which is a state conflict rather
+    /// than an error.
+    /// </remarks>
+    Task<bool> ReturnSoldUnitsAsync(
+        Guid slotId,
+        Guid organizationId,
+        int quantity,
+        CancellationToken cancellationToken);
+
     Task<HoldSnapshot?> FindHoldAsync(
         Guid holdId,
         Guid organizationId,

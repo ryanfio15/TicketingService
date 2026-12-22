@@ -232,6 +232,25 @@ public static class ErrorCatalog
         [TicketErrors.NotReissuable.Code] = HttpStatusCode.Conflict,
         [TicketErrors.AlreadyRedeemed.Code] = HttpStatusCode.Conflict,
         [TicketErrors.NotFound.Code] = HttpStatusCode.NotFound,
+        [ProductErrors.RefundPolicyInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+
+        // Refunds (spec section 11).
+        [RefundErrors.Incomplete.Code] = HttpStatusCode.UnprocessableEntity,
+        [RefundErrors.ReasonRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [RefundErrors.AmountInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [RefundErrors.FeeInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [RefundErrors.NoTickets.Code] = HttpStatusCode.UnprocessableEntity,
+        [RefundErrors.TicketsNotOnOrder.Code] = HttpStatusCode.UnprocessableEntity,
+        [RefundErrors.InvalidState.Code] = HttpStatusCode.Conflict,
+        [RefundErrors.NotFound.Code] = HttpStatusCode.NotFound,
+
+        // The product says it is too late. A state conflict rather than a validation failure:
+        // the request was well formed and would have worked yesterday.
+        [RefundErrors.CutoffPassed.Code] = HttpStatusCode.Conflict,
+
+        // 403, not 422. The caller is authenticated and the request is valid; their role simply
+        // does not reach this amount, and spec section 11 expects Finance to be able to.
+        [RefundErrors.ExceedsAuthority.Code] = HttpStatusCode.Forbidden,
         [TicketErrors.DeviceRequired.Code] = HttpStatusCode.UnprocessableEntity,
 
         // A gate token with no venue_id claim cannot have the venue guard applied to it, so the

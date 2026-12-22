@@ -171,6 +171,8 @@ public static class DependencyInjection
         services.AddScoped<OrderService>();
         services.AddScoped<PaymentWebhookService>();
         services.AddScoped<OrderReconciler>();
+        services.AddScoped<IRefundRepository, RefundRepository>();
+        services.AddScoped<RefundService>();
 
         // Tickets (spec section 10). Issuance runs inside the confirmation transaction, so it is
         // registered alongside the order services rather than behind a consumer.
