@@ -165,6 +165,12 @@ public sealed class TicketingApiFactory : WebApplicationFactory<Program>
                 ["Authentication:Audience"] = Audience,
                 ["Authentication:RequireHttpsMetadata"] = "false",
                 ["Authentication:TestSigningKey"] = SigningKey,
+
+                // Barcode signing is wrapped under this (ADR 0008), and options validation runs
+                // on start, so a host cannot boot without one. A fixed test value keeps runs
+                // reproducible; it protects nothing, because the keys it wraps are thrown away
+                // with the container.
+                ["Signing:MasterKey"] = "integration-test-signing-master-key-not-a-secret",
             };
 
             foreach (var (key, value) in ConfigurationOverrides)

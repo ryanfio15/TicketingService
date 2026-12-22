@@ -177,6 +177,16 @@ public static class DependencyInjection
         services.AddScoped<ITicketRepository, TicketRepository>();
         services.AddScoped<TicketIssuer>();
         services.AddScoped<TicketService>();
+        services.AddScoped<ITicketSigner, TicketSigner>();
+
+        services
+            .AddOptions<SigningOptions>()
+            .Configure<IConfiguration>((signing, config) =>
+                signing.MasterKey = config[
+                    $"{SigningOptions.SectionName}:{nameof(SigningOptions.MasterKey)}"]
+                    ?? string.Empty)
+            .ValidateDataAnnotations()
+            .ValidateOnStart();
 
         // Publishing is the worker's job only (invariant 5). Registered here because the worker
         // shares these registrations, and a singleton because a RabbitMQ connection is expensive

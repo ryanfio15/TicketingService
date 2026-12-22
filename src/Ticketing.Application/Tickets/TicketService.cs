@@ -1,13 +1,18 @@
 using Ticketing.Application.Orders;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Orders;
+using Ticketing.Domain.Tickets;
 
 namespace Ticketing.Application.Tickets;
 
 /// <summary>Reading issued admissions (docs/design/phase1.md section 10).</summary>
 /// <param name="tickets">Ticket persistence.</param>
 /// <param name="orders">Order lookup, to tell "no such order" from "no tickets yet".</param>
-public sealed class TicketService(ITicketRepository tickets, IOrderRepository orders)
+/// <param name="signer">Barcode signing (ADR 0008).</param>
+public sealed class TicketService(
+    ITicketRepository tickets,
+    IOrderRepository orders,
+    ITicketSigner signer)
 {
     /// <summary>Lists an order's tickets.</summary>
     /// <param name="orderId">The order.</param>
@@ -32,5 +37,31 @@ public sealed class TicketService(ITicketRepository tickets, IOrderRepository or
 
         return Result<IReadOnlyList<TicketResponse>>.Success(
             [.. issued.Select(TicketMapping.ToResponse)]);
+    }
+
+    /// <summary>Builds the signed token a QR carries for one ticket.</summary>
+    /// <param name="ticketId">The ticket.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The token, or <see cref="TicketErrors.NotFound"/>.</returns>
+    /// <remarks>
+    /// Signed on demand rather than stored. The payload is derived entirely from the ticket, so
+    /// keeping a copy would only create a second thing to invalidate on reissue — and a stored
+    /// token signed by a key since retired would be indistinguishable from a forgery.
+    /// </remarks>
+    public async Task<Result<string>> GetBarcodeTokenAsync(
+        Guid ticketId,
+        CancellationToken cancellationToken)
+    {
+        var ticket = await tickets.GetAsync(ticketId, cancellationToken).ConfigureAwait(false);
+        if (ticket is null)
+        {
+            return Result<string>.Failure(TicketErrors.NotFound);
+        }
+
+        var token = await signer
+            .SignAsync(ticket.OrganizationId, BarcodePayload.For(ticket), cancellationToken)
+            .ConfigureAwait(false);
+
+        return Result<string>.Success(token);
     }
 }

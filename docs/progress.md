@@ -5,10 +5,54 @@ Spec: `docs/design/phase1.md`.
 
 ## Current milestone
 
+**M5 Tickets and after-sale** — in progress. Slices 1 and 2 of 8 are done: issuance and signed
+barcodes. Next is online redemption, which carries invariant 2.
+
 **M4 Orders and payments** — **complete 2026-12-21.** Both exit criteria met: every spec section 9
 failure row has a passing test, and an end-to-end purchase ran against live Stripe test mode.
 Getting that second one to pass took fixing three critical defects the suite had declared correct
-(see below). Next: M5 tickets and after-sale.
+(see below).
+
+### M5 progress
+
+- [x] **Ticket aggregate and issuance.** One row per admission unit, 128-bit Base32 code from
+      `RandomNumberGenerator`. Issued inside the confirming transaction (spec section 9 step 6),
+      on **all three** paths that can confirm an order: the webhook, the zero-total checkout path
+      and the reconciler. The M4 note saying issuance would hang off `order.confirmed` was wrong
+      and has been corrected — an event-driven arrangement would leave a window where a buyer
+      holds a confirmed order with nothing to scan.
+
+      Found and fixed a live M4 defect while testing it: the inbox deduplicates a *retry* of one
+      event, but two distinct success events for the same intent both reached the handler, where
+      the second saw the holds already `Converted`, read that as "the units are gone", and called
+      the gateway to **refund a healthy confirmed sale**. Money moved before
+      `MarkRefundedUnavailable` then failed on a `Confirmed` order. `ApplySucceeded` now
+      short-circuits on an order already confirmed.
+
+- [x] **Signed barcodes (ADR 0008).** Per-organization ECDSA P-256 keys, private half wrapped
+      with AES-GCM under `Signing:MasterKey` from configuration, generated lazily on first use so
+      no organization needs a migration. The payload is 52 bytes of binary rather than JSON,
+      because QR density is what decides whether a gate can read a cracked phone screen. A
+      `KeyId` in the payload makes rotation possible without invalidating issued tickets.
+      `GET /tickets/{id}/barcode` negotiates between the token as JSON and a QR PNG (QRCoder,
+      MIT, no native dependencies).
+
+      Verification is the part that earns its tests: a tampered payload, a signature from another
+      organization's key presented under this one's key id, an unknown key id, and six kinds of
+      rubbish are all rejected, none of them by throwing.
+
+#### Known gap: who may read a ticket's code
+
+`GET /tickets/{id}/barcode` and `GET /orders/{id}/tickets` are `[Authorize]` with no role
+requirement, so any authenticated user **in the organization** can fetch any of its admission
+codes. For a box-office operator reprinting a ticket that is correct. For a self-service buyer it
+is not: nothing today ties an order to the person who placed it, because customer identity does
+not exist yet — carts carry an optional `CustomerReference` and nothing more.
+
+Tightening this needs a customer-identity concept rather than another role, so it is deliberately
+left open rather than papered over with a role check that would also lock out the box office.
+Recorded here because the authorization on these two endpoints is **not** finished, and reading it
+as finished would be the mistake.
 
 577 tests green (234 unit, 343 integration), `dotnet build -warnaserror` clean,
 `dotnet format` clean.

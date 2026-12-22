@@ -227,6 +227,14 @@ public static class ErrorCatalog
         [TicketErrors.NotExchangeable.Code] = HttpStatusCode.Conflict,
         [TicketErrors.NotReissuable.Code] = HttpStatusCode.Conflict,
         [TicketErrors.AlreadyRedeemed.Code] = HttpStatusCode.Conflict,
+        [TicketErrors.NotFound.Code] = HttpStatusCode.NotFound,
+
+        // A barcode that does not parse or does not verify. 422 when it arrives through an
+        // after-sale endpoint; a gate scan reports it as a result on a 200 instead.
+        [TicketErrors.BarcodeInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+
+        // A key stored without all of its parts is a bug in this service, not a client error.
+        [TicketErrors.SigningKeyIncomplete.Code] = HttpStatusCode.InternalServerError,
 
         [InboxErrors.Incomplete.Code] = HttpStatusCode.BadRequest,
 

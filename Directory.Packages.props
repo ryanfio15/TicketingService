@@ -30,6 +30,15 @@
     -->
     <PackageVersion Include="Asp.Versioning.OpenApi" Version="10.2.3" />
     <PackageVersion Include="Scalar.AspNetCore" Version="3.5.1" />
+
+    <!--
+      QR rendering for ticket barcodes (spec section 10). Chosen for what it does not bring:
+      MIT licensed, no native dependencies, and PNG output from a string, so it works the same
+      on a Windows developer machine and a Linux container. The signed payload it encodes is
+      produced by this solution's own code (ADR 0008); this package only draws it, so a problem
+      here can never weaken a signature.
+    -->
+    <PackageVersion Include="QRCoder" Version="1.6.0" />
   </ItemGroup>
 
   <ItemGroup Label="Authentication (M1)">

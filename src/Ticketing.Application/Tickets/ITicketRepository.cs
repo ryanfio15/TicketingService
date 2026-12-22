@@ -14,6 +14,12 @@ public interface ITicketRepository
     /// <param name="ticket">The ticket to add.</param>
     void Add(Ticket ticket);
 
+    /// <summary>Loads one ticket for the caller's organization.</summary>
+    /// <param name="id">The ticket id.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The tracked ticket, or null when it is not this organization's.</returns>
+    Task<Ticket?> GetAsync(Guid id, CancellationToken cancellationToken);
+
     /// <summary>Reads an order's tickets, for delivery.</summary>
     /// <param name="orderId">The order.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>

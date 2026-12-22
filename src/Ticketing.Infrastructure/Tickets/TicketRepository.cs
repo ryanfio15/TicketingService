@@ -13,6 +13,10 @@ internal sealed class TicketRepository(TicketingDbContext context) : ITicketRepo
     public void Add(Ticket ticket) => context.Tickets.Add(ticket);
 
     /// <inheritdoc />
+    public Task<Ticket?> GetAsync(Guid id, CancellationToken cancellationToken) =>
+        context.Tickets.FirstOrDefaultAsync(t => t.Id == id, cancellationToken);
+
+    /// <inheritdoc />
     public async Task<IReadOnlyList<Ticket>> ListByOrderAsync(
         Guid orderId,
         CancellationToken cancellationToken) =>

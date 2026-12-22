@@ -386,6 +386,21 @@ public static class TicketErrors
         "TICKET_NOT_REISSUABLE",
         "This ticket can no longer be reissued.");
 
+    /// <summary>No such ticket in the caller's organization.</summary>
+    public static readonly Error NotFound = new(
+        "TICKET_NOT_FOUND",
+        "No such ticket.");
+
+    /// <summary>A signing key was recorded without all of its parts.</summary>
+    public static readonly Error SigningKeyIncomplete = new(
+        "TICKET_SIGNING_KEY_INCOMPLETE",
+        "A signing key needs an id, a public key and a wrapped private key.");
+
+    /// <summary>The barcode payload could not be parsed or did not verify.</summary>
+    public static readonly Error BarcodeInvalid = new(
+        "TICKET_BARCODE_INVALID",
+        "That barcode is not one this system issued.");
+
     /// <summary>The ticket has already been through a gate.</summary>
     public static readonly Error AlreadyRedeemed = new(
         "TICKET_ALREADY_REDEEMED",

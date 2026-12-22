@@ -75,6 +75,9 @@ public sealed class TicketingDbContext : DbContext
     /// <summary>Issued admissions, one row per unit.</summary>
     public DbSet<Ticket> Tickets => Set<Ticket>();
 
+    /// <summary>Per-organization barcode signing keys (ADR 0008).</summary>
+    public DbSet<OrganizationSigningKey> OrganizationSigningKeys => Set<OrganizationSigningKey>();
+
     /// <summary>Received provider events, deduplicated by the provider's event id.</summary>
     public DbSet<InboxMessage> InboxMessages => Set<InboxMessage>();
 
@@ -133,6 +136,13 @@ public sealed class TicketingDbContext : DbContext
         // statement resolves the organization *from* the ticket rather than requiring it up
         // front. That path is raw SQL in TicketRepository, which is also what invariant 2 needs.
         modelBuilder.Entity<Ticket>().HasQueryFilter(t => t.OrganizationId == CurrentOrganizationId);
+
+        // Signing keys are filtered for ordinary reads, but verification deliberately bypasses
+        // it: a gate presents a token carrying a key id and no tenant, so the key is resolved
+        // before the organization is known. A forged key id simply fails the signature check,
+        // which is what grants anything here (ADR 0008).
+        modelBuilder.Entity<OrganizationSigningKey>()
+            .HasQueryFilter(k => k.OrganizationId == CurrentOrganizationId);
 
         // InboxMessage has no tenant filter, and deliberately so: a provider webhook arrives
         // authenticated by signature rather than by a tenant token, so which organization it
