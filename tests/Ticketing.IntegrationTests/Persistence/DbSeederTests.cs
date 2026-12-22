@@ -143,6 +143,12 @@ public sealed class DbSeederTests(DatabaseFixture fixture)
         {
             OrganizationId = organizationId,
             OrganizationName = name,
+
+            // The seeder also provisions the venue the development realm's gate staff are
+            // stationed at, so these must be present or options validation refuses the seed.
+            VenueId = Guid.CreateVersion7(),
+            VenueName = "Seeded Venue",
+            VenueTimeZoneId = "America/New_York",
         });
 
         return new DbSeeder(

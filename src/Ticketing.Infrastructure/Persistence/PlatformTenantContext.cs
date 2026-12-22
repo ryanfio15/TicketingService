@@ -32,4 +32,7 @@ public sealed class PlatformTenantContext(Guid organizationId) : ITenantContext
     /// applies to partner tokens.
     /// </summary>
     public Guid? ChannelId => null;
+
+    /// <inheritdoc />
+    public Guid? VenueId => null;
 }

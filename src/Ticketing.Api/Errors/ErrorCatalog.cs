@@ -43,6 +43,10 @@ public static class ErrorCatalog
         [VenueErrors.NameRequired.Code] = HttpStatusCode.UnprocessableEntity,
         [VenueErrors.TimeZoneInvalid.Code] = HttpStatusCode.UnprocessableEntity,
         [VenueErrors.CapacityInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+
+        // Only reachable from seeding, which chooses the identity itself, so a client can never
+        // provoke it. Mapped anyway because the catalogue is exhaustive by design.
+        [VenueErrors.IdRequired.Code] = HttpStatusCode.UnprocessableEntity,
         [VenueErrors.TaxJurisdictionInvalid.Code] = HttpStatusCode.UnprocessableEntity,
         [AuditErrors.Incomplete.Code] = HttpStatusCode.UnprocessableEntity,
         [OutboxErrors.Incomplete.Code] = HttpStatusCode.UnprocessableEntity,
@@ -228,6 +232,11 @@ public static class ErrorCatalog
         [TicketErrors.NotReissuable.Code] = HttpStatusCode.Conflict,
         [TicketErrors.AlreadyRedeemed.Code] = HttpStatusCode.Conflict,
         [TicketErrors.NotFound.Code] = HttpStatusCode.NotFound,
+        [TicketErrors.DeviceRequired.Code] = HttpStatusCode.UnprocessableEntity,
+
+        // A gate token with no venue_id claim cannot have the venue guard applied to it, so the
+        // scan is refused outright rather than admitted without the check (spec section 10).
+        [TicketErrors.GateVenueRequired.Code] = HttpStatusCode.Forbidden,
 
         // A barcode that does not parse or does not verify. 422 when it arrives through an
         // after-sale endpoint; a gate scan reports it as a result on a 200 instead.

@@ -101,6 +101,19 @@
             "access.token.claim": "true",
             "id.token.claim": "false"
           }
+        },
+        {
+          "name": "venue-id",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "venue_id",
+            "claim.name": "venue_id",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
         }
       ],
       "defaultClientScopes": [
@@ -203,6 +216,9 @@
       "attributes": {
         "org_id": [
           "0194a1b2-c3d4-7000-8000-000000000001"
+        ],
+        "venue_id": [
+          "0194a1b2-c3d4-7000-8000-00000000000a"
         ]
       },
       "credentials": [

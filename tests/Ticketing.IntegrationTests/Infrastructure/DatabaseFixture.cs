@@ -15,6 +15,9 @@ public sealed class TestTenantContext : ITenantContext
     public Guid OrganizationId { get; set; }
 
     public Guid? ChannelId { get; set; }
+
+    /// <inheritdoc />
+    public Guid? VenueId { get; set; }
 }
 
 /// <summary>

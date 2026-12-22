@@ -75,6 +75,9 @@ public sealed class TicketingDbContext : DbContext
     /// <summary>Issued admissions, one row per unit.</summary>
     public DbSet<Ticket> Tickets => Set<Ticket>();
 
+    /// <summary>Every scan, accepted or not (spec section 10).</summary>
+    public DbSet<Redemption> Redemptions => Set<Redemption>();
+
     /// <summary>Per-organization barcode signing keys (ADR 0008).</summary>
     public DbSet<OrganizationSigningKey> OrganizationSigningKeys => Set<OrganizationSigningKey>();
 
@@ -143,6 +146,11 @@ public sealed class TicketingDbContext : DbContext
         // which is what grants anything here (ADR 0008).
         modelBuilder.Entity<OrganizationSigningKey>()
             .HasQueryFilter(k => k.OrganizationId == CurrentOrganizationId);
+
+        // Redemptions are not tenant-filtered. A scan that matched no ticket has no tenant to
+        // attribute it to, so the row carries Guid.Empty, and filtering would make those rows
+        // invisible to the gate report they exist for. Reads for a tenant filter explicitly.
+        modelBuilder.Entity<Redemption>().HasQueryFilter(null);
 
         // InboxMessage has no tenant filter, and deliberately so: a provider webhook arrives
         // authenticated by signature rather than by a tenant token, so which organization it

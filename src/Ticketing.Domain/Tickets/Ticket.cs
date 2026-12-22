@@ -386,6 +386,16 @@ public static class TicketErrors
         "TICKET_NOT_REISSUABLE",
         "This ticket can no longer be reissued.");
 
+    /// <summary>A scan arrived without identifying its device.</summary>
+    public static readonly Error DeviceRequired = new(
+        "TICKET_DEVICE_REQUIRED",
+        "A scan must say which device it came from.");
+
+    /// <summary>A gate token carried no venue, so the venue guard cannot be applied.</summary>
+    public static readonly Error GateVenueRequired = new(
+        "TICKET_GATE_VENUE_REQUIRED",
+        "A scanning token must carry the venue the device is stationed at.");
+
     /// <summary>No such ticket in the caller's organization.</summary>
     public static readonly Error NotFound = new(
         "TICKET_NOT_FOUND",
