@@ -111,7 +111,8 @@ public sealed class CheckoutService(
         // the buyer must add the items again rather than be sold something nobody is holding.
         foreach (var item in cart.Items)
         {
-            var hold = await inventory.FindHoldAsync(item.HoldId, cancellationToken)
+            var hold = await inventory
+                .FindHoldAsync(item.HoldId, cart.OrganizationId, cancellationToken)
                 .ConfigureAwait(false);
 
             if (hold is null || hold.Status != HoldStatus.Active)

@@ -242,7 +242,10 @@ public interface IInventoryRepository
     /// not used to decide whether a transition may proceed — that judgement belongs in the
     /// guarded statement, where it cannot be raced.
     /// </remarks>
-    Task<HoldSnapshot?> FindHoldAsync(Guid holdId, CancellationToken cancellationToken);
+    Task<HoldSnapshot?> FindHoldAsync(
+        Guid holdId,
+        Guid organizationId,
+        CancellationToken cancellationToken);
 
     /// <summary>Reserves some of a slot's units for one channel.</summary>
     /// <param name="poolId">Id to use if the allotment row has to be created.</param>

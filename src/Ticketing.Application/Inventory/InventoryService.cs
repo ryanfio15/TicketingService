@@ -218,7 +218,9 @@ public sealed class InventoryService(
     /// </remarks>
     public async Task<Result> ReleaseHoldAsync(Guid holdId, CancellationToken cancellationToken)
     {
-        var hold = await inventory.FindHoldAsync(holdId, cancellationToken).ConfigureAwait(false);
+        var hold = await inventory
+            .FindHoldAsync(holdId, tenantContext.OrganizationId, cancellationToken)
+            .ConfigureAwait(false);
 
         await inventory
             .ReleaseHoldAsync(holdId, tenantContext.OrganizationId, cancellationToken)
@@ -245,7 +247,9 @@ public sealed class InventoryService(
     /// </remarks>
     public async Task<Result> ConvertHoldAsync(Guid holdId, CancellationToken cancellationToken)
     {
-        var hold = await inventory.FindHoldAsync(holdId, cancellationToken).ConfigureAwait(false);
+        var hold = await inventory
+            .FindHoldAsync(holdId, tenantContext.OrganizationId, cancellationToken)
+            .ConfigureAwait(false);
 
         var converted = await inventory
             .ConvertHoldAsync(
