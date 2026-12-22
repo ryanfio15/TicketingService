@@ -16,6 +16,7 @@
     <PackageReference Include="Asp.Versioning.Mvc.ApiExplorer" />
     <PackageReference Include="Asp.Versioning.OpenApi" />
     <PackageReference Include="Scalar.AspNetCore" />
+    <PackageReference Include="QRCoder" />
   </ItemGroup>
 
   <ItemGroup Label="Authentication and validation">

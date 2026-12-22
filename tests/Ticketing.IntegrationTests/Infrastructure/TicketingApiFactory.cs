@@ -75,6 +75,10 @@ public sealed class TicketingApiFactory : WebApplicationFactory<Program>
     /// <param name="roles">Realm roles to include.</param>
     /// <param name="scopes">Scopes to include in the space-delimited scope claim.</param>
     /// <param name="channelId">Value of the channel_id claim, if any.</param>
+    /// <param name="venueId">
+    /// Value of the venue_id claim, for a gate device. Redemption binds its venue guard from
+    /// this claim and never from the request, so a test of WrongVenue has to mint it here.
+    /// </param>
     /// <param name="audience">Override the audience, to test rejection.</param>
     /// <param name="issuer">Override the issuer, to test rejection.</param>
     /// <param name="expires">Override expiry, to test rejection.</param>
@@ -93,6 +97,7 @@ public sealed class TicketingApiFactory : WebApplicationFactory<Program>
         IEnumerable<string>? roles = null,
         IEnumerable<string>? scopes = null,
         Guid? channelId = null,
+        Guid? venueId = null,
         string? audience = null,
         string? issuer = null,
         DateTime? expires = null,
@@ -121,6 +126,11 @@ public sealed class TicketingApiFactory : WebApplicationFactory<Program>
         if (channelId is not null)
         {
             claims.Add(new Claim("channel_id", channelId.Value.ToString()));
+        }
+
+        if (venueId is not null)
+        {
+            claims.Add(new Claim("venue_id", venueId.Value.ToString()));
         }
 
         foreach (var role in roles ?? [])
@@ -165,6 +175,12 @@ public sealed class TicketingApiFactory : WebApplicationFactory<Program>
                 ["Authentication:Audience"] = Audience,
                 ["Authentication:RequireHttpsMetadata"] = "false",
                 ["Authentication:TestSigningKey"] = SigningKey,
+
+                // Barcode signing is wrapped under this (ADR 0008), and options validation runs
+                // on start, so a host cannot boot without one. A fixed test value keeps runs
+                // reproducible; it protects nothing, because the keys it wraps are thrown away
+                // with the container.
+                ["Signing:MasterKey"] = "integration-test-signing-master-key-not-a-secret",
             };
 
             foreach (var (key, value) in ConfigurationOverrides)

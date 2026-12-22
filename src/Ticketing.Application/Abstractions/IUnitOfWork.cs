@@ -14,4 +14,27 @@ public interface IUnitOfWork
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>The number of state entries written.</returns>
     Task<int> SaveChangesAsync(CancellationToken cancellationToken);
+
+    /// <summary>Commits the staged changes, reporting a lost concurrency race as a value.</summary>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>
+    /// True when the commit applied; false when another writer changed the same rows first and
+    /// nothing was written.
+    /// </returns>
+    /// <remarks>
+    /// <para>
+    /// For the at-least-once paths, where losing the race is an ordinary outcome rather than a
+    /// client error. A provider delivers the same event twice, often concurrently: both read the
+    /// order at the same row version, one commits, and the other's UPDATE matches no rows. That
+    /// is not a stale ETag to report — the work the second delivery was going to do has just been
+    /// done by the first, so the honest answer is success, which also stops the provider
+    /// retrying something that is complete.
+    /// </para>
+    /// <para>
+    /// Separate from <see cref="SaveChangesAsync"/> rather than changing its behaviour, because
+    /// on an admin edit a lost race genuinely is a <c>412</c> the caller must see and retry.
+    /// Which of the two a path wants is a decision the path has to make deliberately.
+    /// </para>
+    /// </remarks>
+    Task<bool> TrySaveChangesAsync(CancellationToken cancellationToken);
 }

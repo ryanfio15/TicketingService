@@ -3,7 +3,9 @@ using Ticketing.Application.Abstractions;
 using Ticketing.Application.Inventory;
 using Ticketing.Application.Messaging;
 using Ticketing.Application.Orders;
+using Ticketing.Application.Tickets;
 using Ticketing.Domain.Common;
+using Ticketing.Domain.Inventory;
 using Ticketing.Domain.Messaging;
 using Ticketing.Domain.Orders;
 using Ticketing.Domain.Payments;
@@ -40,6 +42,7 @@ public sealed class PaymentWebhookService(
     IOrderRepository orders,
     IInventoryRepository inventory,
     IOutbox outbox,
+    TicketIssuer ticketIssuer,
     IUnitOfWork unitOfWork,
     TimeProvider timeProvider)
 {
@@ -99,7 +102,17 @@ public sealed class PaymentWebhookService(
             message.MarkFailed(applied.Error.Code);
             await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
-            return applied;
+            return Result.Failure(applied.Error);
+        }
+
+        if (!applied.Value)
+        {
+            // Another delivery of this event applied it first, so nothing was written and the
+            // entities this request loaded are still staged with changes that already lost their
+            // concurrency check. Marking the inbox row here would save those too and throw again
+            // -- which is exactly how the first attempt at this fix turned a 500 into a 412. The
+            // winner marked the row processed; this delivery has nothing left to do.
+            return Result.Success();
         }
 
         message.MarkProcessed(timeProvider.GetUtcNow());
@@ -108,7 +121,7 @@ public sealed class PaymentWebhookService(
         return Result.Success();
     }
 
-    private async Task<Result> ApplyAsync(
+    private async Task<Result<bool>> ApplyAsync(
         WebhookEvent webhookEvent,
         CancellationToken cancellationToken)
     {
@@ -121,7 +134,7 @@ public sealed class PaymentWebhookService(
             // An event for a payment this API never created. Treated as handled rather than
             // retried: the provider would otherwise redeliver forever, and there is nothing here
             // that could ever match it.
-            return Result.Success();
+            return Result<bool>.Success(true);
         }
 
         var order = await orders
@@ -130,7 +143,7 @@ public sealed class PaymentWebhookService(
 
         if (order is null)
         {
-            return Result.Failure(OrderErrors.NotFound);
+            return Result<bool>.Failure(OrderErrors.NotFound);
         }
 
         var now = timeProvider.GetUtcNow();
@@ -143,18 +156,36 @@ public sealed class PaymentWebhookService(
             var failed = payment.Fail(webhookEvent.FailureReason, now);
             if (failed.IsFailure)
             {
-                return failed;
+                return Result<bool>.Failure(failed.Error);
             }
 
-            await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            return Result<bool>.Success(
+                await unitOfWork.TrySaveChangesAsync(cancellationToken).ConfigureAwait(false));
+        }
 
-            return Result.Success();
+        if (order.Status == OrderStatus.Confirmed)
+        {
+            // Already applied. The inbox stops a provider's *retry* of one event, but not two
+            // distinct events that both say the payment succeeded, and this path must be
+            // idempotent on its own: without this guard the holds are already Converted, so
+            // ConvertHoldAsync answers false, the code below reads that as "the units are gone"
+            // and refunds a perfectly healthy confirmed sale at the provider before failing to
+            // mark the order. Money moved on a good order, which is the worst outcome available
+            // here.
+            //
+            // Issuance is re-run because it is idempotent and cheap, and it closes the gap where
+            // a crash between confirmation and issuance would otherwise leave a confirmed order
+            // with nothing to scan.
+            await ticketIssuer.IssueForAsync(order, now, cancellationToken).ConfigureAwait(false);
+
+            return Result<bool>.Success(
+                await unitOfWork.TrySaveChangesAsync(cancellationToken).ConfigureAwait(false));
         }
 
         var succeeded = payment.Succeed(now);
         if (succeeded.IsFailure)
         {
-            return succeeded;
+            return Result<bool>.Failure(succeeded.Error);
         }
 
         // The holds are converted before the order is confirmed, because conversion is the step
@@ -172,6 +203,19 @@ public sealed class PaymentWebhookService(
             }
         }
 
+        if (!converted && await HoldsWereAlreadyConvertedAsync(order, cancellationToken)
+                .ConfigureAwait(false))
+        {
+            // Another delivery of this event converted the holds a moment ago, so the sale
+            // stands and this one has nothing to do. ConvertHoldAsync answers false for both
+            // "the units are gone" and "somebody else already took them for this very order",
+            // and treating the second as the first refunds a perfectly good sale -- which is
+            // what this path did until a concurrent-duplicate test caught it. Checked *before*
+            // the gateway is called, because a refund is the one step that cannot be undone by
+            // losing a concurrency check afterwards.
+            return Result<bool>.Success(false);
+        }
+
         if (!converted)
         {
             // Spec section 9's late-webhook case: "If it's gone, refund automatically, set
@@ -183,20 +227,56 @@ public sealed class PaymentWebhookService(
         var confirmed = order.Confirm(now);
         if (confirmed.IsFailure)
         {
-            return confirmed;
+            return Result<bool>.Failure(confirmed.Error);
         }
 
-        // Ticket issuance hangs off this event in M5 (spec section 10). Queued inside the same
-        // transaction as the confirmation, so there is no state where an order is confirmed but
-        // nothing downstream was ever told (invariant 5).
+        // Spec section 9 step 6 issues tickets in this transaction, alongside the payment, the
+        // hold conversion and the confirmation. Not from a consumer of the event below: that
+        // would leave a window in which a buyer holds a confirmed order with nothing to scan.
+        // Idempotent, because a redelivered webhook or the reconciler can reach this twice.
+        await ticketIssuer.IssueForAsync(order, now, cancellationToken).ConfigureAwait(false);
+
+        // Queued inside the same transaction as the confirmation, so there is no state where an
+        // order is confirmed but nothing downstream was ever told (invariant 5).
         outbox.Queue(order.OrganizationId, "order.confirmed", OrderEvent(order));
 
-        await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-
-        return Result.Success();
+        // TrySave, not Save. Two deliveries of one event arriving together both pass the status
+        // check above before either commits, so the loser's UPDATE matches no rows. That is not
+        // a stale ETag to report as 500 -- it means the other delivery confirmed this order a
+        // millisecond ago, and answering anything but success makes the provider redeliver
+        // forever. Observed in a real Stripe run, not theorised.
+        return Result<bool>.Success(
+            await unitOfWork.TrySaveChangesAsync(cancellationToken).ConfigureAwait(false));
     }
 
-    private async Task<Result> RefundUnavailableAsync(
+    /// <summary>
+    /// Tells "another delivery already converted these holds" from "the units are gone".
+    /// </summary>
+    /// <remarks>
+    /// Every line's hold being <c>Converted</c> means the units were sold for this order, by
+    /// whichever delivery won the race. Anything else -- expired, released, missing -- means they
+    /// really are unavailable and the buyer has to be refunded.
+    /// </remarks>
+    private async Task<bool> HoldsWereAlreadyConvertedAsync(
+        Order order,
+        CancellationToken cancellationToken)
+    {
+        foreach (var line in order.Lines)
+        {
+            var hold = await inventory
+                .FindHoldAsync(line.HoldId, order.OrganizationId, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (hold is null || hold.Status != HoldStatus.Converted)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private async Task<Result<bool>> RefundUnavailableAsync(
         Order order,
         Payment payment,
         CancellationToken cancellationToken)
@@ -218,8 +298,8 @@ public sealed class PaymentWebhookService(
             // again. The alternative -- marking it handled -- would leave a buyer charged for a
             // seat they cannot have, with nothing scheduled to notice.
             return refunded.Error == PaymentErrors.ProviderUnavailable
-                ? Result.Failure(PaymentErrors.ProviderUnavailable)
-                : Result.Failure(refunded.Error);
+                ? Result<bool>.Failure(PaymentErrors.ProviderUnavailable)
+                : Result<bool>.Failure(refunded.Error);
         }
 
         payment.Refund(payment.Amount);
@@ -227,14 +307,14 @@ public sealed class PaymentWebhookService(
         var marked = order.MarkRefundedUnavailable();
         if (marked.IsFailure)
         {
-            return marked;
+            return Result<bool>.Failure(marked.Error);
         }
 
         outbox.Queue(order.OrganizationId, "order.refunded_unavailable", OrderEvent(order));
 
-        await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-
-        return Result.Success();
+        // Also a lost-race candidate: two late deliveries can both reach the refund path.
+        return Result<bool>.Success(
+            await unitOfWork.TrySaveChangesAsync(cancellationToken).ConfigureAwait(false));
     }
 
     private static string OrderEvent(Order order) =>

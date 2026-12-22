@@ -27,6 +27,9 @@ internal sealed class NoTenantContext : ITenantContext
 
     /// <inheritdoc />
     public Guid? ChannelId => null;
+
+    /// <inheritdoc />
+    public Guid? VenueId => null;
 }
 
 /// <summary>Actor recorded on anything the worker audits.</summary>

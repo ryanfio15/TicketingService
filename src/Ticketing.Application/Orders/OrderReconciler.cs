@@ -3,6 +3,7 @@ using Ticketing.Application.Abstractions;
 using Ticketing.Application.Inventory;
 using Ticketing.Application.Messaging;
 using Ticketing.Application.Payments;
+using Ticketing.Application.Tickets;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Inventory;
 using Ticketing.Domain.Orders;
@@ -49,6 +50,7 @@ public sealed class OrderReconciler(
     IInventoryRepository inventory,
     IPaymentGateway gateway,
     IOutbox outbox,
+    TicketIssuer ticketIssuer,
     IUnitOfWork unitOfWork,
     TimeProvider timeProvider)
 {
@@ -190,6 +192,12 @@ public sealed class OrderReconciler(
         }
 
         order.Confirm(now);
+
+        // The reconciler is the third place an order can be confirmed, so it issues tickets too
+        // (spec section 9 step 6). Without this, an order recovered from a lost webhook would be
+        // Confirmed with nothing to scan -- the exact failure the reconciler exists to prevent.
+        await ticketIssuer.IssueForAsync(order, now, cancellationToken).ConfigureAwait(false);
+
         outbox.Queue(order.OrganizationId, "order.confirmed", OrderEvent(order));
 
         await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);

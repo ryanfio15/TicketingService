@@ -17,6 +17,7 @@ using Ticketing.Application.Messaging;
 using Ticketing.Application.Orders;
 using Ticketing.Application.Payments;
 using Ticketing.Application.Pricing;
+using Ticketing.Application.Tickets;
 using Ticketing.Domain.Pricing;
 using Ticketing.Infrastructure.Admin;
 using Ticketing.Infrastructure.Auditing;
@@ -29,6 +30,7 @@ using Ticketing.Infrastructure.Payments;
 using Ticketing.Infrastructure.Persistence;
 using Ticketing.Infrastructure.Persistence.Seeding;
 using Ticketing.Infrastructure.Pricing;
+using Ticketing.Infrastructure.Tickets;
 
 namespace Ticketing.Infrastructure;
 
@@ -170,6 +172,25 @@ public static class DependencyInjection
         services.AddScoped<PaymentWebhookService>();
         services.AddScoped<OrderReconciler>();
 
+        // Tickets (spec section 10). Issuance runs inside the confirmation transaction, so it is
+        // registered alongside the order services rather than behind a consumer.
+        services.AddScoped<ITicketRepository, TicketRepository>();
+        services.AddScoped<TicketIssuer>();
+        services.AddScoped<TicketService>();
+        services.AddScoped<ITicketSigner, TicketSigner>();
+        services.AddScoped<ITicketRedemptionRepository, TicketRedemptionRepository>();
+        services.AddScoped<IRedemptionLog, RedemptionLog>();
+        services.AddScoped<RedemptionService>();
+
+        services
+            .AddOptions<SigningOptions>()
+            .Configure<IConfiguration>((signing, config) =>
+                signing.MasterKey = config[
+                    $"{SigningOptions.SectionName}:{nameof(SigningOptions.MasterKey)}"]
+                    ?? string.Empty)
+            .ValidateDataAnnotations()
+            .ValidateOnStart();
+
         // Publishing is the worker's job only (invariant 5). Registered here because the worker
         // shares these registrations, and a singleton because a RabbitMQ connection is expensive
         // and designed to be long-lived.
@@ -179,6 +200,23 @@ public static class DependencyInjection
         // credentials -- every automated test, and local development -- runs on the in-memory
         // adapter rather than failing to start. CLAUDE.md requires the fake for tests: a suite
         // that depends on a third party's sandbox fails for reasons unrelated to the code.
+        // Fails at startup, naming the setting, rather than letting the gateway's constructor
+        // throw on first resolution -- which showed up as a 500 from POST /carts.
+        services
+            .AddOptions<PaymentsOptions>()
+            .Configure<IConfiguration>((payments, config) =>
+            {
+                payments.Provider = config[$"{PaymentsOptions.SectionName}:Provider"];
+                payments.StripeSecretKey = config[$"{PaymentsOptions.SectionName}:Stripe:SecretKey"];
+                payments.StripeWebhookSecret =
+                    config[$"{PaymentsOptions.SectionName}:Stripe:WebhookSecret"];
+            })
+            .Validate(
+                payments => payments.MissingSettings().Count == 0,
+                "Payments:Provider is stripe but its credentials are missing. Set them with "
+                + "dotnet user-secrets, or unset Payments:Provider to use the in-memory fake.")
+            .ValidateOnStart();
+
         services.AddSingleton<IPaymentGateway>(serviceProvider =>
         {
             var provider = serviceProvider.GetRequiredService<IConfiguration>()["Payments:Provider"];

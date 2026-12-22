@@ -604,6 +604,7 @@ internal sealed class InventoryRepository(
     /// <inheritdoc />
     public async Task<HoldSnapshot?> FindHoldAsync(
         Guid holdId,
+        Guid organizationId,
         CancellationToken cancellationToken)
     {
         await using var connection = await connections.OpenAsync(cancellationToken)
@@ -612,7 +613,7 @@ internal sealed class InventoryRepository(
         return await connection.QuerySingleOrDefaultAsync<HoldSnapshot>(
             new CommandDefinition(
                 FindHoldSql,
-                new { HoldId = holdId, OrganizationId = tenantContext.OrganizationId },
+                new { HoldId = holdId, OrganizationId = organizationId },
                 cancellationToken: cancellationToken)).ConfigureAwait(false);
     }
 

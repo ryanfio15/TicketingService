@@ -20,11 +20,17 @@ internal sealed class HttpContextTenantContext(IHttpContextAccessor httpContextA
     /// <summary>Claim carrying the channel id.</summary>
     public const string ChannelClaim = "channel_id";
 
+    /// <summary>Claim carrying the venue a gate device is stationed at.</summary>
+    public const string VenueClaim = "venue_id";
+
     /// <inheritdoc />
     public Guid OrganizationId => ReadGuid(OrganizationClaim) ?? Guid.Empty;
 
     /// <inheritdoc />
     public Guid? ChannelId => ReadGuid(ChannelClaim);
+
+    /// <inheritdoc />
+    public Guid? VenueId => ReadGuid(VenueClaim);
 
     private Guid? ReadGuid(string claimType)
     {

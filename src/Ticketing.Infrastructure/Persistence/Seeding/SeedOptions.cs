@@ -31,4 +31,23 @@ public sealed class SeedOptions
     [Required]
     [StringLength(200, MinimumLength = 1)]
     public string OrganizationName { get; init; } = string.Empty;
+
+    /// <summary>
+    /// Identity of the venue to provision, for the same reason the organization is pinned: it
+    /// must equal the <c>venue_id</c> claim the development realm issues to gate staff, or every
+    /// scan answers <c>WrongVenue</c> because the device is stationed at a venue that does not
+    /// exist (spec section 10).
+    /// </summary>
+    [Required]
+    public Guid VenueId { get; init; }
+
+    /// <summary>Display name for the provisioned venue.</summary>
+    [Required]
+    [StringLength(200, MinimumLength = 1)]
+    public string VenueName { get; init; } = string.Empty;
+
+    /// <summary>IANA time zone for the provisioned venue.</summary>
+    [Required]
+    [StringLength(100, MinimumLength = 1)]
+    public string VenueTimeZoneId { get; init; } = string.Empty;
 }

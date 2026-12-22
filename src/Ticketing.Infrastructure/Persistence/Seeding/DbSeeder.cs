@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Ticketing.Domain.Auditing;
 using Ticketing.Domain.Organizations;
+using Ticketing.Domain.Venues;
 
 namespace Ticketing.Infrastructure.Persistence.Seeding;
 
@@ -57,7 +58,12 @@ public sealed class DbSeeder(
         if (existing is not null)
         {
             SeederLog.AlreadyProvisioned(logger, existing.Id, existing.Name);
-            return false;
+
+            // Converge rather than stop. The venue arrived after the organization did, so a
+            // database seeded before that change has the organization and no venue -- and the
+            // gate token points at the venue, so skipping here leaves every scan answering
+            // WrongVenue on a developer machine that looks seeded.
+            return await EnsureVenueAsync(context, cancellationToken).ConfigureAwait(false);
         }
 
         var organization = Organization.Provision(_options.OrganizationId, _options.OrganizationName);
@@ -86,6 +92,7 @@ public sealed class DbSeeder(
         }
 
         context.Organizations.Add(organization.Value);
+        context.Venues.Add(BuildVenue());
         context.AuditEntries.Add(audit.Value);
 
         // One transaction: the organization and the audit row explaining it land together.
@@ -93,6 +100,53 @@ public sealed class DbSeeder(
 
         SeederLog.Provisioned(logger, organization.Value.Id, organization.Value.Name);
         return true;
+    }
+
+    /// <summary>Adds the pinned venue when it is missing.</summary>
+    /// <returns>True when it wrote one.</returns>
+    private async Task<bool> EnsureVenueAsync(
+        TicketingDbContext context,
+        CancellationToken cancellationToken)
+    {
+        var exists = await context.Venues
+            .AsNoTracking()
+            .AnyAsync(v => v.Id == _options.VenueId, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (exists)
+        {
+            return false;
+        }
+
+        context.Venues.Add(BuildVenue());
+        await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+        SeederLog.VenueProvisioned(logger, _options.VenueId, _options.VenueName);
+
+        return true;
+    }
+
+    /// <summary>
+    /// The venue the development realm's gate staff are stationed at. Pinned for the same reason
+    /// the organization is: the <c>venue_id</c> claim names it, and a claim pointing at a venue
+    /// that does not exist makes every scan answer <c>WrongVenue</c> (spec section 10).
+    /// </summary>
+    private Venue BuildVenue()
+    {
+        var venue = Venue.Provision(
+            _options.VenueId,
+            _options.OrganizationId,
+            _options.VenueName,
+            _options.VenueTimeZoneId,
+            maxCapacity: 1_000);
+
+        if (venue.IsFailure)
+        {
+            throw new InvalidOperationException(
+                $"Seed configuration is invalid: {venue.Error.Code} {venue.Error.Message}");
+        }
+
+        return venue.Value;
     }
 }
 
@@ -110,4 +164,10 @@ internal static partial class SeederLog
         Level = LogLevel.Information,
         Message = "Organization {OrganizationId} ({OrganizationName}) already exists; nothing to do.")]
     public static partial void AlreadyProvisioned(ILogger logger, Guid organizationId, string organizationName);
+
+    [LoggerMessage(
+        EventId = 3003,
+        Level = LogLevel.Information,
+        Message = "Venue {VenueId} ({VenueName}) provisioned for gate staff.")]
+    public static partial void VenueProvisioned(ILogger logger, Guid venueId, string venueName);
 }

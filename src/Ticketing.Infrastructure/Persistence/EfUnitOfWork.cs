@@ -28,6 +28,23 @@ internal sealed class EfUnitOfWork(TicketingDbContext context) : IUnitOfWork
             throw new StaleResourceException(ConcurrencyErrors.ETagStale, ex);
         }
     }
+
+    /// <inheritdoc />
+    public async Task<bool> TrySaveChangesAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+            return true;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // The caller asked to be told rather than thrown at. Nothing was written, and the
+            // writer that beat us has applied the same outcome.
+            return false;
+        }
+    }
 }
 
 /// <summary>

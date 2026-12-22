@@ -10,6 +10,7 @@ using Ticketing.Domain.Orders;
 using Ticketing.Domain.Organizations;
 using Ticketing.Domain.Payments;
 using Ticketing.Domain.Pricing;
+using Ticketing.Domain.Tickets;
 using Ticketing.Domain.Venues;
 
 namespace Ticketing.Infrastructure.Persistence;
@@ -71,6 +72,15 @@ public sealed class TicketingDbContext : DbContext
     /// <summary>Payments at external providers. Never card data.</summary>
     public DbSet<Payment> Payments => Set<Payment>();
 
+    /// <summary>Issued admissions, one row per unit.</summary>
+    public DbSet<Ticket> Tickets => Set<Ticket>();
+
+    /// <summary>Every scan, accepted or not (spec section 10).</summary>
+    public DbSet<Redemption> Redemptions => Set<Redemption>();
+
+    /// <summary>Per-organization barcode signing keys (ADR 0008).</summary>
+    public DbSet<OrganizationSigningKey> OrganizationSigningKeys => Set<OrganizationSigningKey>();
+
     /// <summary>Received provider events, deduplicated by the provider's event id.</summary>
     public DbSet<InboxMessage> InboxMessages => Set<InboxMessage>();
 
@@ -123,6 +133,24 @@ public sealed class TicketingDbContext : DbContext
         modelBuilder.Entity<Cart>().HasQueryFilter(c => c.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<Order>().HasQueryFilter(o => o.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<Payment>().HasQueryFilter(p => p.OrganizationId == CurrentOrganizationId);
+
+        // Tickets are tenant-filtered like everything else a client reads. The gate's own lookup
+        // deliberately bypasses this: a scanner presents a code and no tenant, so the redemption
+        // statement resolves the organization *from* the ticket rather than requiring it up
+        // front. That path is raw SQL in TicketRepository, which is also what invariant 2 needs.
+        modelBuilder.Entity<Ticket>().HasQueryFilter(t => t.OrganizationId == CurrentOrganizationId);
+
+        // Signing keys are filtered for ordinary reads, but verification deliberately bypasses
+        // it: a gate presents a token carrying a key id and no tenant, so the key is resolved
+        // before the organization is known. A forged key id simply fails the signature check,
+        // which is what grants anything here (ADR 0008).
+        modelBuilder.Entity<OrganizationSigningKey>()
+            .HasQueryFilter(k => k.OrganizationId == CurrentOrganizationId);
+
+        // Redemptions are not tenant-filtered. A scan that matched no ticket has no tenant to
+        // attribute it to, so the row carries Guid.Empty, and filtering would make those rows
+        // invisible to the gate report they exist for. Reads for a tenant filter explicitly.
+        modelBuilder.Entity<Redemption>().HasQueryFilter(null);
 
         // InboxMessage has no tenant filter, and deliberately so: a provider webhook arrives
         // authenticated by signature rather than by a tenant token, so which organization it

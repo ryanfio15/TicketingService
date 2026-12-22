@@ -22,4 +22,15 @@ public interface ITenantContext
     /// are not channel-scoped. Taken from the <c>channel_id</c> claim.
     /// </summary>
     Guid? ChannelId { get; }
+
+    /// <summary>
+    /// The venue a gate device is stationed at, or null for callers that are not gates. Taken
+    /// from the <c>venue_id</c> claim.
+    /// </summary>
+    /// <remarks>
+    /// Redemption's <c>WrongVenue</c> guard binds from this and never from the request body
+    /// (spec section 10). A scanner that could assert its own venue could admit a ticket for any
+    /// venue in the organization, which is the whole thing the guard exists to stop.
+    /// </remarks>
+    Guid? VenueId { get; }
 }

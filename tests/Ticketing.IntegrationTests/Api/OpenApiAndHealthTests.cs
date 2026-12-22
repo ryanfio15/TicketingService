@@ -81,6 +81,18 @@ public sealed class OpenApiTests : IClassFixture<TicketingApiFactory>
     }
 }
 
+/// <remarks>
+/// In <see cref="DatabaseCollection"/> despite needing no database. xUnit runs collections in
+/// parallel and the tests inside one serially, so without this these run alongside
+/// <c>RedemptionConcurrencyTests</c>, which starts a thousand scanning tasks at once. The
+/// readiness request then never gets a thread: it failed at exactly the 4-minute test deadline,
+/// twice, while passing in 13 seconds on its own, with Redis reporting timeouts "in the backlog"
+/// — the signature of thread-pool starvation rather than of anything being unhealthy.
+///
+/// Capping each check at two seconds (see <c>HealthCheckExtensions</c>) is worth having on its
+/// own merits but does not help here, because the time was never being spent inside a check.
+/// </remarks>
+[Collection(DatabaseCollection.Name)]
 [Trait("Category", "Integration")]
 public sealed class HealthCheckTests
 {

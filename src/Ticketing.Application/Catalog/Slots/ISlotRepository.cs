@@ -15,6 +15,18 @@ public interface ISlotRepository
     /// <returns>The tracked slot, or null when it does not exist in this organization.</returns>
     Task<Slot?> GetAsync(Guid id, CancellationToken cancellationToken);
 
+    /// <summary>Loads a slot without the tenant filter.</summary>
+    /// <param name="id">The slot id.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The tracked slot, or null when no such slot exists in any organization.</returns>
+    /// <remarks>
+    /// For the confirmation paths only. The provider webhook and the reconciler issue tickets
+    /// without a tenant — they learn the organization from the payment — and issuance needs the
+    /// slot's start and end for the entry window. The id always comes from an order line the
+    /// caller already loaded, never from a client (ADR 0007).
+    /// </remarks>
+    Task<Slot?> GetCrossTenantAsync(Guid id, CancellationToken cancellationToken);
+
     /// <summary>Reads one page of a product's slots in start order.</summary>
     /// <param name="productId">The owning product.</param>
     /// <param name="from">Earliest start to include, or null for no lower bound.</param>

@@ -101,6 +101,43 @@ public sealed class Venue : AggregateRoot
             new Venue(NewId(), organizationId, trimmedName, trimmedZone, maxCapacity));
     }
 
+    /// <summary>Creates a venue with a chosen identity, for seeding.</summary>
+    /// <param name="id">The identity to pin. Must not be empty.</param>
+    /// <param name="organizationId">Owning tenant.</param>
+    /// <param name="name">Display name.</param>
+    /// <param name="timeZoneId">IANA time zone.</param>
+    /// <param name="maxCapacity">Building limit.</param>
+    /// <returns>The venue, or a validation error.</returns>
+    /// <remarks>
+    /// Separate from <see cref="Create"/>, and named for what it is, because choosing an
+    /// entity's identity from outside is a provisioning concern rather than an ordinary one —
+    /// the same reason <c>Organization.Provision</c> exists. A development realm issues gate
+    /// staff a fixed <c>venue_id</c> claim, and the venue it names has to be this one or every
+    /// scan reports WrongVenue.
+    /// </remarks>
+    public static Result<Venue> Provision(
+        Guid id,
+        Guid organizationId,
+        string? name,
+        string? timeZoneId,
+        int maxCapacity)
+    {
+        if (id == Guid.Empty)
+        {
+            return Result<Venue>.Failure(VenueErrors.IdRequired);
+        }
+
+        var created = Create(organizationId, name, timeZoneId, maxCapacity);
+        if (created.IsFailure)
+        {
+            return created;
+        }
+
+        created.Value.Id = id;
+
+        return created;
+    }
+
     /// <summary>Renames the venue.</summary>
     /// <param name="name">New display name.</param>
     /// <returns>Success, or a validation error.</returns>
@@ -162,7 +199,12 @@ public static class VenueErrors
         "VENUE_CAPACITY_INVALID",
         "Venue maximum capacity must be greater than zero.");
 
-    /// <summary>No venue with that id exists in the caller's organization.</summary>
+    /// <summary>A provisioned venue was given no identity.</summary>
+    public static readonly Error IdRequired = new(
+        "VENUE_ID_REQUIRED",
+        "A provisioned venue must have an identity.");
+
+    /// <summary>No such venue in the caller's organization.</summary>
     public static readonly Error NotFound = new(
         "VENUE_NOT_FOUND",
         "No venue with that id exists.");
