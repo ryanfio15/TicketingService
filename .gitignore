@@ -489,5 +489,10 @@ $RECYCLE.BIN/
 *.bak
 TestResults/
 BenchmarkDotNet.Artifacts/
+# openapi/v1.json is committed from M6: it is the published contract, and CI fails when the
+# generated document differs from it, so a breaking change appears as a reviewable diff in the
+# pull request rather than as a surprise for a partner. It was ignored while it was only a build
+# artifact. Anything else generated into this directory stays ignored.
 openapi/*.json
+!openapi/v1.json
 artifacts/
