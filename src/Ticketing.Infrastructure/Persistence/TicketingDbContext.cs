@@ -3,6 +3,7 @@ using Ticketing.Application.Abstractions;
 using Ticketing.Domain.Admin;
 using Ticketing.Domain.Auditing;
 using Ticketing.Domain.Catalog;
+using Ticketing.Domain.Channels;
 using Ticketing.Domain.Idempotency;
 using Ticketing.Domain.Inventory;
 using Ticketing.Domain.Messaging;
@@ -36,6 +37,9 @@ public sealed class TicketingDbContext : DbContext
 
     /// <summary>Venues.</summary>
     public DbSet<Venue> Venues => Set<Venue>();
+
+    /// <summary>Routes to market. Every sale belongs to one (spec section 8).</summary>
+    public DbSet<Channel> Channels => Set<Channel>();
 
     /// <summary>Sellable products.</summary>
     public DbSet<Product> Products => Set<Product>();
@@ -132,6 +136,11 @@ public sealed class TicketingDbContext : DbContext
         // rather than processing everything.
         modelBuilder.Entity<Organization>().HasQueryFilter(o => o.Id == CurrentOrganizationId);
         modelBuilder.Entity<Venue>().HasQueryFilter(v => v.OrganizationId == CurrentOrganizationId);
+
+        // Channels are filtered for administration. Resolving the channel a caller's token names
+        // deliberately bypasses it, because the selling paths include ones with no ambient
+        // tenant; that query binds the organization explicitly instead (see ChannelRepository).
+        modelBuilder.Entity<Channel>().HasQueryFilter(c => c.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<Product>().HasQueryFilter(p => p.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<TicketType>().HasQueryFilter(t => t.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<Slot>().HasQueryFilter(s => s.OrganizationId == CurrentOrganizationId);

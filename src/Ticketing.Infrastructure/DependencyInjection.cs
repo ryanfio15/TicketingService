@@ -11,6 +11,7 @@ using Ticketing.Application.Catalog.Products;
 using Ticketing.Application.Catalog.Slots;
 using Ticketing.Application.Catalog.TicketTypes;
 using Ticketing.Application.Catalog.Venues;
+using Ticketing.Application.Channels;
 using Ticketing.Application.Idempotency;
 using Ticketing.Application.Inventory;
 using Ticketing.Application.Messaging;
@@ -22,6 +23,7 @@ using Ticketing.Domain.Pricing;
 using Ticketing.Infrastructure.Admin;
 using Ticketing.Infrastructure.Auditing;
 using Ticketing.Infrastructure.Catalog;
+using Ticketing.Infrastructure.Channels;
 using Ticketing.Infrastructure.Idempotency;
 using Ticketing.Infrastructure.Inventory;
 using Ticketing.Infrastructure.Messaging;
@@ -83,6 +85,7 @@ public static class DependencyInjection
         services.AddScoped<IAuditLog, EfAuditLog>();
         services.AddScoped<IAuditQuery, EfAuditQuery>();
         services.AddScoped<IVenueRepository, VenueRepository>();
+        services.AddScoped<IChannelRepository, ChannelRepository>();
         services.AddScoped<IProductRepository, ProductRepository>();
         services.AddScoped<IProductReadinessReader, ProductReadinessReader>();
         services.AddScoped<ITicketTypeRepository, TicketTypeRepository>();
@@ -145,6 +148,11 @@ public static class DependencyInjection
         // Application services are plain classes called directly by controllers; there is no
         // mediator indirection (CLAUDE.md).
         services.AddScoped<VenueService>();
+
+        // Channels (spec section 8). The guard is the port the selling paths in Orders use to
+        // ask this module whether a sale is allowed.
+        services.AddScoped<ChannelService>();
+        services.AddScoped<IChannelGuard, ChannelGuard>();
         services.AddScoped<ProductService>();
         services.AddScoped<TicketTypeService>();
         services.AddScoped<SlotService>();

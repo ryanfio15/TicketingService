@@ -4,6 +4,7 @@ using Ticketing.Application.Common;
 using Ticketing.Domain.Admin;
 using Ticketing.Domain.Auditing;
 using Ticketing.Domain.Catalog;
+using Ticketing.Domain.Channels;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Idempotency;
 using Ticketing.Domain.Inventory;
@@ -300,6 +301,36 @@ public static class ErrorCatalog
         // Optimistic concurrency on admin edits (spec section 4).
         [ConcurrencyErrors.IfMatchRequired.Code] = HttpStatusCode.PreconditionRequired,
         [ConcurrencyErrors.ETagStale.Code] = HttpStatusCode.PreconditionFailed,
+
+        // Channel configuration (spec section 8).
+        [ChannelErrors.OrganizationRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [ChannelErrors.NameRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [ChannelErrors.CodeRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [ChannelErrors.TypeInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [ChannelErrors.PaymentModeInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [ChannelErrors.CatalogModeInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [ChannelErrors.OnAccountRequiresPartner.Code] = HttpStatusCode.UnprocessableEntity,
+        [ChannelErrors.SalesWindowOffsetInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [ChannelErrors.MaxTicketsPerOrderInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [ChannelErrors.HoldMinutesInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [ChannelErrors.RateLimitTierInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [ChannelErrors.CatalogProductInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [ChannelErrors.CatalogNotRestricted.Code] = HttpStatusCode.UnprocessableEntity,
+        [ChannelErrors.PartnerRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [ChannelErrors.PartnerRequiresPartnerType.Code] = HttpStatusCode.UnprocessableEntity,
+        [ChannelErrors.CodeTaken.Code] = HttpStatusCode.Conflict,
+
+        // Absent, or named by a token belonging to another tenant. 404 either way: saying
+        // "forbidden" would confirm that a channel with that id exists somewhere.
+        [ChannelErrors.NotFound.Code] = HttpStatusCode.NotFound,
+        [ChannelErrors.CatalogProductNotFound.Code] = HttpStatusCode.NotFound,
+
+        // The channel is configured but closed to this sale. A state conflict rather than a
+        // validation failure: the body is correct and there is nothing in it to fix.
+        [ChannelErrors.Suspended.Code] = HttpStatusCode.Conflict,
+        [ChannelErrors.ProductNotInCatalog.Code] = HttpStatusCode.Conflict,
+        [ChannelErrors.SalesWindowClosed.Code] = HttpStatusCode.Conflict,
+        [ChannelErrors.OrderLimitExceeded.Code] = HttpStatusCode.Conflict,
     };
 
     /// <summary>Every error code that has an explicit mapping.</summary>

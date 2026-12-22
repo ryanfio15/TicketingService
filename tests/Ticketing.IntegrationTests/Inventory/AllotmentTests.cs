@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Ticketing.Application.Inventory;
 using Ticketing.Domain.Catalog;
+using Ticketing.Domain.Channels;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Inventory;
 using Ticketing.IntegrationTests.Infrastructure;
@@ -136,7 +137,7 @@ public sealed class AllotmentTests : IAsyncLifetime
     public async Task PlaceHold_WithAChannelToken_DrawsFromTheAllotmentFirst()
     {
         var slotId = await SeedSlotAsync(capacity: 100);
-        var channelId = Guid.CreateVersion7();
+        var channelId = await SeedActiveChannelAsync();
         await Repository().SetAllotmentAsync(Guid.CreateVersion7(), slotId, channelId, 20, false, null, Token);
 
         _tenant.ChannelId = channelId;
@@ -153,7 +154,7 @@ public sealed class AllotmentTests : IAsyncLifetime
     {
         // A hard cap. The shared pool has 95 units free, but this channel may not have them.
         var slotId = await SeedSlotAsync(capacity: 100);
-        var channelId = Guid.CreateVersion7();
+        var channelId = await SeedActiveChannelAsync();
         await Repository().SetAllotmentAsync(Guid.CreateVersion7(), slotId, channelId, 5, false, null, Token);
 
         _tenant.ChannelId = channelId;
@@ -171,7 +172,7 @@ public sealed class AllotmentTests : IAsyncLifetime
     {
         // A guaranteed minimum rather than a cap.
         var slotId = await SeedSlotAsync(capacity: 100);
-        var channelId = Guid.CreateVersion7();
+        var channelId = await SeedActiveChannelAsync();
         await Repository().SetAllotmentAsync(Guid.CreateVersion7(), slotId, channelId, 5, true, null, Token);
 
         _tenant.ChannelId = channelId;
@@ -310,6 +311,35 @@ public sealed class AllotmentTests : IAsyncLifetime
                 return;
             }
         }
+    }
+
+    /// <summary>Creates a real, active channel and returns its id.</summary>
+    /// <remarks>
+    /// The three tests that place a hold through a channel token need the channel to exist: since
+    /// M6 the selling path resolves the <c>channel_id</c> claim against the Channels table and
+    /// refuses a claim that names nothing. An invented id used to pass straight through, so those
+    /// tests were asserting against a token shape no deployment can produce — ADR 0007's own
+    /// trap, one level down. The allotment-arithmetic tests above keep their bare GUIDs on
+    /// purpose: they drive the repository directly and never resolve a channel.
+    /// </remarks>
+    private async Task<Guid> SeedActiveChannelAsync()
+    {
+        await using var context = _fixture.CreateContext(_tenant);
+
+        var channel = Channel.Create(
+            _tenant.OrganizationId,
+            "Allotment partner",
+            $"P{Guid.NewGuid():N}"[..16],
+            ChannelType.Partner,
+            ChannelPaymentMode.Collected,
+            ChannelCatalogMode.AllProducts).Value;
+
+        channel.Activate();
+
+        context.Channels.Add(channel);
+        await context.SaveChangesAsync(Token);
+
+        return channel.Id;
     }
 
     private async Task<Guid> SeedSlotAsync(int capacity)
