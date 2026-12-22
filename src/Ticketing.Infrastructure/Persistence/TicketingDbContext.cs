@@ -72,6 +72,9 @@ public sealed class TicketingDbContext : DbContext
     /// <summary>Payments at external providers. Never card data.</summary>
     public DbSet<Payment> Payments => Set<Payment>();
 
+    /// <summary>Admissions moved between slots (spec section 11).</summary>
+    public DbSet<Exchange> Exchanges => Set<Exchange>();
+
     /// <summary>Money returned for specific tickets (spec section 11).</summary>
     public DbSet<Refund> Refunds => Set<Refund>();
 
@@ -143,6 +146,7 @@ public sealed class TicketingDbContext : DbContext
         // front. That path is raw SQL in TicketRepository, which is also what invariant 2 needs.
         modelBuilder.Entity<Ticket>().HasQueryFilter(t => t.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<Refund>().HasQueryFilter(r => r.OrganizationId == CurrentOrganizationId);
+        modelBuilder.Entity<Exchange>().HasQueryFilter(e => e.OrganizationId == CurrentOrganizationId);
 
         // Signing keys are filtered for ordinary reads, but verification deliberately bypasses
         // it: a gate presents a token carrying a key id and no tenant, so the key is resolved

@@ -73,6 +73,29 @@ public interface IPaymentGateway
         string idempotencyKey,
         CancellationToken cancellationToken);
 
+    /// <summary>Creates an intent for an amount that is not an order total.</summary>
+    /// <param name="organizationId">The tenant, for provider metadata.</param>
+    /// <param name="orderId">The order the money belongs to, for provider metadata.</param>
+    /// <param name="amount">What to collect.</param>
+    /// <param name="idempotencyKey">
+    /// The caller's key, so a retried request reuses one intent rather than asking the buyer to
+    /// pay twice. An exchange passes its own id.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The intent, or a provider failure.</returns>
+    /// <remarks>
+    /// Separate from <see cref="CreateIntentAsync"/> because that one takes its amount from the
+    /// order's frozen total, which is right for checkout and wrong for an exchange: the buyer owes
+    /// the difference, not the price of the replacement admissions. Passing a doctored order to
+    /// reuse the first method would mean lying to the domain to satisfy a gateway.
+    /// </remarks>
+    Task<Result<PaymentIntentResult>> CreateTopUpIntentAsync(
+        Guid organizationId,
+        Guid orderId,
+        Money amount,
+        string idempotencyKey,
+        CancellationToken cancellationToken);
+
     /// <summary>Asks the provider what a payment's status actually is.</summary>
     /// <param name="providerRef">The provider's identifier for the payment.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>

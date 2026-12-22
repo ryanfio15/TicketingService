@@ -28,11 +28,29 @@ internal sealed class EfAuditLog(
         string entityId,
         string action,
         string? before = null,
+        string? after = null) =>
+        RecordFor(
+            tenantContext.OrganizationId,
+            currentActor.ActorId,
+            entity,
+            entityId,
+            action,
+            before,
+            after);
+
+    /// <inheritdoc />
+    public void RecordFor(
+        Guid organizationId,
+        string actorId,
+        string entity,
+        string entityId,
+        string action,
+        string? before = null,
         string? after = null)
     {
         var entry = AuditEntry.Record(
-            tenantContext.OrganizationId,
-            currentActor.ActorId,
+            organizationId,
+            actorId,
             entity,
             entityId,
             action,

@@ -123,6 +123,24 @@ public sealed class Product : AggregateRoot
     /// </summary>
     public decimal RefundFee { get; private set; }
 
+    /// <summary>What the organization charges to move an admission to another slot.</summary>
+    public decimal ExchangeFee { get; private set; }
+
+    /// <summary>Sets the exchange fee (spec section 11).</summary>
+    /// <param name="fee">What to charge per exchange. Must not be negative.</param>
+    /// <returns>Success, or a validation error.</returns>
+    public Result SetExchangeFee(decimal fee)
+    {
+        if (fee < 0m)
+        {
+            return Result.Failure(ProductErrors.RefundPolicyInvalid);
+        }
+
+        ExchangeFee = fee;
+
+        return Result.Success();
+    }
+
     /// <summary>Sets the refund policy (spec section 11).</summary>
     /// <param name="cutoffHours">Hours before start after which refunds stop, or null for none.</param>
     /// <param name="fee">What to keep per refunded ticket. Must not be negative.</param>

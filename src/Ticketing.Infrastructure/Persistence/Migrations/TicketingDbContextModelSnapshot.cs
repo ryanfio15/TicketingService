@@ -135,6 +135,10 @@ namespace Ticketing.Infrastructure.Persistence.Migrations
                         .HasMaxLength(2000)
                         .HasColumnType("nvarchar(2000)");
 
+                    b.Property<decimal>("ExchangeFee")
+                        .HasPrecision(19, 4)
+                        .HasColumnType("decimal(19,4)");
+
                     b.Property<int>("HoldMinutes")
                         .HasColumnType("int");
 
@@ -622,6 +626,97 @@ namespace Ticketing.Infrastructure.Persistence.Migrations
                     b.ToTable("Carts", (string)null);
                 });
 
+            modelBuilder.Entity("Ticketing.Domain.Orders.Exchange", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset?>("AppliedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("CancelledReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Currency")
+                        .IsRequired()
+                        .HasMaxLength(3)
+                        .HasColumnType("nchar(3)")
+                        .IsFixedLength();
+
+                    b.Property<decimal>("Fee")
+                        .HasPrecision(19, 4)
+                        .HasColumnType("decimal(19,4)");
+
+                    b.Property<Guid>("HoldId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("OrderId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Quantity")
+                        .HasColumnType("int");
+
+                    b.Property<decimal>("ReplacementValue")
+                        .HasPrecision(19, 4)
+                        .HasColumnType("decimal(19,4)");
+
+                    b.Property<string>("RequestedBy")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<long>("Sequence")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Sequence"));
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<decimal>("SurrenderedValue")
+                        .HasPrecision(19, 4)
+                        .HasColumnType("decimal(19,4)");
+
+                    b.Property<Guid>("TargetSlotId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("TargetTicketTypeId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasKey("Id"), false);
+
+                    b.HasIndex("Sequence")
+                        .IsUnique();
+
+                    SqlServerIndexBuilderExtensions.IsClustered(b.HasIndex("Sequence"));
+
+                    b.HasIndex("OrganizationId", "OrderId");
+
+                    b.HasIndex("Status", "CreatedAt");
+
+                    b.ToTable("Exchanges", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_Exchanges_Amounts", "[Quantity] > 0 AND [SurrenderedValue] >= 0 AND [ReplacementValue] >= 0 AND [Fee] >= 0");
+                        });
+                });
+
             modelBuilder.Entity("Ticketing.Domain.Orders.Order", b =>
                 {
                     b.Property<Guid>("Id")
@@ -822,6 +917,9 @@ namespace Ticketing.Infrastructure.Persistence.Migrations
                         .HasColumnType("nchar(3)")
                         .IsFixedLength();
 
+                    b.Property<Guid?>("ExchangeId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<string>("FailureReason")
                         .HasMaxLength(500)
                         .HasColumnType("nvarchar(500)");
@@ -841,6 +939,9 @@ namespace Ticketing.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
+
+                    b.Property<int>("Purpose")
+                        .HasColumnType("int");
 
                     b.Property<decimal>("RefundedAmount")
                         .HasPrecision(19, 4)
@@ -1340,6 +1441,30 @@ namespace Ticketing.Infrastructure.Persistence.Migrations
                         });
 
                     b.Navigation("Items");
+                });
+
+            modelBuilder.Entity("Ticketing.Domain.Orders.Exchange", b =>
+                {
+                    b.OwnsMany("Ticketing.Domain.Orders.ExchangedTicket", "Surrendered", b1 =>
+                        {
+                            b1.Property<Guid>("ExchangeId")
+                                .HasColumnType("uniqueidentifier");
+
+                            b1.Property<Guid>("TicketId")
+                                .ValueGeneratedOnAdd()
+                                .HasColumnType("uniqueidentifier");
+
+                            b1.HasKey("ExchangeId", "TicketId");
+
+                            b1.HasIndex("TicketId");
+
+                            b1.ToTable("ExchangeSurrenderedTickets", (string)null);
+
+                            b1.WithOwner()
+                                .HasForeignKey("ExchangeId");
+                        });
+
+                    b.Navigation("Surrendered");
                 });
 
             modelBuilder.Entity("Ticketing.Domain.Orders.Order", b =>

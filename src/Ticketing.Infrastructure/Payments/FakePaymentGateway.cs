@@ -46,6 +46,30 @@ internal sealed class FakePaymentGateway : IPaymentGateway
     public string Provider => "fake";
 
     /// <inheritdoc />
+    public Task<Result<PaymentIntentResult>> CreateTopUpIntentAsync(
+        Guid organizationId,
+        Guid orderId,
+        Money amount,
+        string idempotencyKey,
+        CancellationToken cancellationToken)
+    {
+        // Same shape as an order intent; only where the amount comes from differs.
+        var providerRef = KeyToRef.GetOrAdd(
+            idempotencyKey, _ => "pi_fake_" + Guid.CreateVersion7().ToString("N"));
+
+        var intent = Intents.GetOrAdd(providerRef, _ => new Intent(
+            amount.Amount,
+            amount.Currency.Code,
+            PaymentStatus.Pending,
+            0m));
+
+        return Task.FromResult(Result<PaymentIntentResult>.Success(new PaymentIntentResult(
+            providerRef,
+            "secret_" + providerRef,
+            intent.Status)));
+    }
+
+    /// <inheritdoc />
     public Task<Result<PaymentIntentResult>> CreateIntentAsync(
         Order order,
         string idempotencyKey,

@@ -244,6 +244,19 @@ public static class ErrorCatalog
         [RefundErrors.InvalidState.Code] = HttpStatusCode.Conflict,
         [RefundErrors.NotFound.Code] = HttpStatusCode.NotFound,
 
+        // Exchanges (spec section 11).
+        [ExchangeErrors.Incomplete.Code] = HttpStatusCode.UnprocessableEntity,
+        [ExchangeErrors.QuantityInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [ExchangeErrors.AmountsInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [ExchangeErrors.NoTickets.Code] = HttpStatusCode.UnprocessableEntity,
+        [ExchangeErrors.TicketsNotOnOrder.Code] = HttpStatusCode.UnprocessableEntity,
+        [ExchangeErrors.InvalidState.Code] = HttpStatusCode.Conflict,
+        [ExchangeErrors.NotFound.Code] = HttpStatusCode.NotFound,
+
+        // Spec section 11 step 1 names this one: no inventory on the target slot answers 409,
+        // and the original tickets are untouched.
+        [ExchangeErrors.TargetUnavailable.Code] = HttpStatusCode.Conflict,
+
         // The product says it is too late. A state conflict rather than a validation failure:
         // the request was well formed and would have worked yesterday.
         [RefundErrors.CutoffPassed.Code] = HttpStatusCode.Conflict,

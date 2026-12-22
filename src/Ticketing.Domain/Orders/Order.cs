@@ -194,6 +194,35 @@ public sealed class Order : AggregateRoot
         return Result<Order>.Success(order);
     }
 
+    /// <summary>Appends lines from an applied exchange (spec section 11 step 4).</summary>
+    /// <param name="lines">The new frozen lines.</param>
+    /// <param name="additionalTotal">What the exchange added to the order total.</param>
+    /// <returns>Success, or a validation error.</returns>
+    /// <remarks>
+    /// Spec section 11 adds the replacement lines to the *same* order rather than creating a new
+    /// one, which is what keeps a buyer's history in one place and lets the
+    /// <c>ExchangedFromTicketId</c> chain be followed without hopping between orders. The total
+    /// moves by the difference, not by the replacement value: the surrendered tickets were
+    /// already paid for.
+    /// </remarks>
+    public Result AddExchangedLines(IReadOnlyList<OrderLine> lines, decimal additionalTotal)
+    {
+        if (lines is not { Count: > 0 })
+        {
+            return Result.Failure(OrderErrors.NoLines);
+        }
+
+        if (Total + additionalTotal < 0m)
+        {
+            return Result.Failure(OrderErrors.TotalNegative);
+        }
+
+        _lines.AddRange(lines);
+        Total += additionalTotal;
+
+        return Result.Success();
+    }
+
     /// <summary>Confirms the order after payment succeeded.</summary>
     /// <param name="confirmedAt">When payment succeeded.</param>
     /// <returns>Success, or <see cref="OrderErrors.InvalidState"/>.</returns>

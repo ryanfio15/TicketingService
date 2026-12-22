@@ -42,6 +42,8 @@ public sealed class PaymentWebhookService(
     IOrderRepository orders,
     IInventoryRepository inventory,
     IOutbox outbox,
+    IExchangeRepository exchanges,
+    ExchangeService exchangeService,
     TicketIssuer ticketIssuer,
     IUnitOfWork unitOfWork,
     TimeProvider timeProvider)
@@ -147,6 +149,15 @@ public sealed class PaymentWebhookService(
         }
 
         var now = timeProvider.GetUtcNow();
+
+        if (payment.Purpose == PaymentPurpose.ExchangeTopUp)
+        {
+            // A different thing entirely from the original sale. Confirming the order here would
+            // try to confirm something already confirmed; what this event settles is the
+            // difference on an exchange, and applying it is spec section 11 step 4.
+            return await ApplyExchangeTopUpAsync(payment, webhookEvent, now, cancellationToken)
+                .ConfigureAwait(false);
+        }
 
         if (webhookEvent.Status != PaymentStatus.Succeeded)
         {
@@ -274,6 +285,57 @@ public sealed class PaymentWebhookService(
         }
 
         return true;
+    }
+
+    /// <summary>Settles the difference on an exchange and applies it.</summary>
+    /// <remarks>
+    /// A decline leaves the exchange <c>AwaitingPayment</c> rather than cancelling it, so the
+    /// buyer can retry on the same intent while the target hold lasts. The worker reclaims it
+    /// once that hold lapses, which is the same arrangement an unpaid checkout has.
+    /// </remarks>
+    private async Task<Result<bool>> ApplyExchangeTopUpAsync(
+        Payment payment,
+        WebhookEvent webhookEvent,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        if (payment.ExchangeId is not { } exchangeId)
+        {
+            return Result<bool>.Failure(PaymentErrors.Incomplete);
+        }
+
+        if (webhookEvent.Status != PaymentStatus.Succeeded)
+        {
+            var failed = payment.Fail(webhookEvent.FailureReason, now);
+
+            return failed.IsFailure
+                ? Result<bool>.Failure(failed.Error)
+                : Result<bool>.Success(
+                    await unitOfWork.TrySaveChangesAsync(cancellationToken).ConfigureAwait(false));
+        }
+
+        var succeeded = payment.Succeed(now);
+        if (succeeded.IsFailure)
+        {
+            return Result<bool>.Failure(succeeded.Error);
+        }
+
+        var exchange = await exchanges
+            .GetCrossTenantAsync(exchangeId, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (exchange is null)
+        {
+            return Result<bool>.Failure(ExchangeErrors.NotFound);
+        }
+
+        var applied = await exchangeService
+            .ApplyAsync(exchange, cancellationToken)
+            .ConfigureAwait(false);
+
+        return applied.IsFailure
+            ? Result<bool>.Failure(applied.Error)
+            : Result<bool>.Success(true);
     }
 
     private async Task<Result<bool>> RefundUnavailableAsync(

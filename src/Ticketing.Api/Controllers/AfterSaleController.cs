@@ -10,6 +10,7 @@ namespace Ticketing.Api.Controllers;
 /// Refunds, voids and exchanges (spec section 11).
 /// </summary>
 /// <param name="refunds">Refund use cases.</param>
+/// <param name="exchanges">Exchange use cases.</param>
 /// <remarks>
 /// Nothing here deletes. Every action is a state change on tickets that already exist, with an
 /// audit row and an event (CLAUDE.md invariants 8 and 9).
@@ -17,7 +18,9 @@ namespace Ticketing.Api.Controllers;
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/orders")]
 [Authorize(Policy = Policies.AfterSale)]
-public sealed class AfterSaleController(RefundService refunds) : TicketingControllerBase
+public sealed class AfterSaleController(
+    RefundService refunds,
+    ExchangeService exchanges) : TicketingControllerBase
 {
     /// <summary>Refunds named tickets on an order.</summary>
     /// <param name="id">The order id.</param>
@@ -64,5 +67,56 @@ public sealed class AfterSaleController(RefundService refunds) : TicketingContro
             nameof(Refund),
             new { id, version = "1.0" },
             result.Value);
+    }
+
+    /// <summary>Moves admissions to another slot.</summary>
+    /// <param name="id">The order id.</param>
+    /// <param name="request">Which tickets to give up, and what to move them to.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The exchange, applied or awaiting payment.</returns>
+    /// <remarks>
+    /// The target units are held before anything is priced or surrendered, so an exchange that
+    /// cannot be satisfied answers <c>409</c> with the original tickets untouched (spec section
+    /// 11 step 1). What happens next depends on the money:
+    ///
+    /// - nothing owed, or money owed *to* the buyer: applied immediately, answered <c>200</c>.
+    /// - the buyer owes the difference: answered <c>202</c> with a client secret, and applied
+    ///   when the provider confirms. Until then the original admissions stay valid, because a
+    ///   buyer who abandons a half-finished exchange must still be able to use what they bought.
+    /// </remarks>
+    /// <response code="200">Applied. New admissions are issued.</response>
+    /// <response code="202">Awaiting payment of the difference; use the client secret.</response>
+    /// <response code="401">No token was supplied, or it failed validation.</response>
+    /// <response code="403">The caller may not perform after-sale actions.</response>
+    /// <response code="404">No such order, slot or ticket type in the caller's organization.</response>
+    /// <response code="409">Already redeemed, or the target slot has no units left.</response>
+    /// <response code="422">The request named no tickets, or tickets from another order.</response>
+    [HttpPost("{id:guid}/exchanges")]
+    [ProducesResponseType(typeof(ExchangeResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ExchangeResponse), StatusCodes.Status202Accepted)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<ActionResult<ExchangeResponse>> Exchange(
+        Guid id,
+        [FromBody] ExchangeRequest request,
+        CancellationToken cancellationToken)
+    {
+        var result = await exchanges
+            .StartAsync(id, request, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (result.IsFailure)
+        {
+            return Problem(result.Error);
+        }
+
+        // 202 while the buyer still owes money: the exchange is real and recorded, but the
+        // admissions have not moved yet, and 200 would say they had.
+        return result.Value.ClientSecret is null
+            ? Ok(result.Value)
+            : Accepted(result.Value);
     }
 }
