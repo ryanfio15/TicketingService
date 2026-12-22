@@ -200,6 +200,23 @@ public static class DependencyInjection
         // credentials -- every automated test, and local development -- runs on the in-memory
         // adapter rather than failing to start. CLAUDE.md requires the fake for tests: a suite
         // that depends on a third party's sandbox fails for reasons unrelated to the code.
+        // Fails at startup, naming the setting, rather than letting the gateway's constructor
+        // throw on first resolution -- which showed up as a 500 from POST /carts.
+        services
+            .AddOptions<PaymentsOptions>()
+            .Configure<IConfiguration>((payments, config) =>
+            {
+                payments.Provider = config[$"{PaymentsOptions.SectionName}:Provider"];
+                payments.StripeSecretKey = config[$"{PaymentsOptions.SectionName}:Stripe:SecretKey"];
+                payments.StripeWebhookSecret =
+                    config[$"{PaymentsOptions.SectionName}:Stripe:WebhookSecret"];
+            })
+            .Validate(
+                payments => payments.MissingSettings().Count == 0,
+                "Payments:Provider is stripe but its credentials are missing. Set them with "
+                + "dotnet user-secrets, or unset Payments:Provider to use the in-memory fake.")
+            .ValidateOnStart();
+
         services.AddSingleton<IPaymentGateway>(serviceProvider =>
         {
             var provider = serviceProvider.GetRequiredService<IConfiguration>()["Payments:Provider"];
