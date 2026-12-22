@@ -13,6 +13,9 @@ public static class HealthCheckExtensions
     /// <summary>Tag marking a check as part of readiness.</summary>
     public const string ReadyTag = "ready";
 
+    /// <summary>How long any one readiness check may take before it counts as unhealthy.</summary>
+    private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(2);
+
     /// <summary>Registers dependency health checks.</summary>
     /// <param name="services">The service collection.</param>
     /// <returns>The same collection, for chaining.</returns>
@@ -25,20 +28,30 @@ public static class HealthCheckExtensions
     {
         ArgumentNullException.ThrowIfNull(services);
 
+
+        // Every check is bounded. A readiness probe exists to tell a load balancer whether to
+        // send traffic, and a load balancer waits seconds, not minutes -- an unbounded check
+        // against an unreachable dependency can hang for far longer than that, which turns the
+        // probe into a slower way of finding out nothing. Unhealthy-on-timeout is also the right
+        // answer: a dependency that cannot respond within two seconds is not one this instance
+        // can serve requests against.
         services.AddHealthChecks()
             .AddSqlServer(
                 connectionStringFactory: sp => ConnectionString(sp, "Ticketing"),
                 name: "sql",
-                tags: [ReadyTag])
+                tags: [ReadyTag],
+                timeout: ProbeTimeout)
             .AddRedis(
                 connectionStringFactory: sp => ConnectionString(sp, "Redis"),
                 name: "redis",
-                tags: [ReadyTag])
+                tags: [ReadyTag],
+                timeout: ProbeTimeout)
             .Add(new HealthCheckRegistration(
                 "rabbitmq",
                 sp => new RabbitMqHealthCheck(ConnectionString(sp, "RabbitMq")),
                 failureStatus: HealthStatus.Unhealthy,
-                tags: [ReadyTag]));
+                tags: [ReadyTag],
+                timeout: ProbeTimeout));
 
         return services;
     }
