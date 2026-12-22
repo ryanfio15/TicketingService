@@ -14,6 +14,7 @@ using Ticketing.Domain.Payments;
 using Ticketing.Domain.Pricing;
 using Ticketing.Domain.Tickets;
 using Ticketing.Domain.Venues;
+using Ticketing.Domain.Webhooks;
 
 namespace Ticketing.Infrastructure.Persistence;
 
@@ -44,6 +45,9 @@ public sealed class TicketingDbContext : DbContext
 
     /// <summary>Resellers that sell through their own channel (spec section 12.6).</summary>
     public DbSet<Partner> Partners => Set<Partner>();
+
+    /// <summary>Events owed to subscribers, with their retry state (spec section 8).</summary>
+    public DbSet<WebhookDelivery> WebhookDeliveries => Set<WebhookDelivery>();
 
     /// <summary>Sellable products.</summary>
     public DbSet<Product> Products => Set<Product>();
@@ -149,6 +153,12 @@ public sealed class TicketingDbContext : DbContext
         // Partners are filtered for administration. Reading one's webhook for delivery bypasses
         // it, because the worker has no tenant; that query binds the organization explicitly.
         modelBuilder.Entity<Partner>().HasQueryFilter(p => p.OrganizationId == CurrentOrganizationId);
+
+        // Webhook deliveries are filtered for the admin API. The worker's fan-out and dispatch
+        // passes bypass it deliberately -- they run for every tenant at once and carry the
+        // organization on each row, so nothing downstream has to infer it.
+        modelBuilder.Entity<WebhookDelivery>()
+            .HasQueryFilter(d => d.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<Product>().HasQueryFilter(p => p.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<TicketType>().HasQueryFilter(t => t.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<Slot>().HasQueryFilter(s => s.OrganizationId == CurrentOrganizationId);

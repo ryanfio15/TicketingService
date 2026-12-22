@@ -6,6 +6,7 @@ using Ticketing.Worker.Idempotency;
 using Ticketing.Worker.Inventory;
 using Ticketing.Worker.Messaging;
 using Ticketing.Worker.Orders;
+using Ticketing.Worker.Webhooks;
 
 // Background jobs. The hold expiry sweep lands in M3; outbox dispatch, webhook delivery and the
 // reconcilers follow in M4. See docs/design/phase1.md section 13.
@@ -72,6 +73,12 @@ builder.Services
     .ValidateOnStart();
 
 builder.Services
+    .AddOptions<WebhookDeliveryOptions>()
+    .Bind(builder.Configuration.GetSection(WebhookDeliveryOptions.SectionName))
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+
+builder.Services
     .AddOptions<SlotCancellationOptions>()
     .Bind(builder.Configuration.GetSection(SlotCancellationOptions.SectionName))
     .ValidateDataAnnotations()
@@ -81,6 +88,7 @@ builder.Services.AddHostedService<IdempotencyPurgeJob>();
 builder.Services.AddHostedService<SlotCancellationJob>();
 builder.Services.AddHostedService<OutboxDispatchJob>();
 builder.Services.AddHostedService<OrderReconcilerJob>();
+builder.Services.AddHostedService<WebhookDeliveryJob>();
 
 var host = builder.Build();
 

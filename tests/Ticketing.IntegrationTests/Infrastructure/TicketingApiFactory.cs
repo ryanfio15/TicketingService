@@ -70,6 +70,22 @@ public sealed class TicketingApiFactory : WebApplicationFactory<Program>
     /// </remarks>
     public TestTenantContext? TenantOverride { get; set; }
 
+    /// <summary>
+    /// Replaces the host's clock, for tests that have to cross a time boundary.
+    /// </summary>
+    /// <remarks>
+    /// A dependency substitution rather than a configuration one, so it is on the right side of
+    /// ADR 0007's line: <c>FakeTimeProvider</c> answers the same contract <c>TimeProvider.System</c>
+    /// does. CLAUDE.md requires it outright — waiting on the real clock for a 24-hour webhook
+    /// retry window is not a test anybody would run.
+    ///
+    /// Only use it where the data under test also comes from the injected clock. Where a column
+    /// was written by the database or by an earlier real-clock call, moving the service's clock
+    /// creates a disagreement and the test asserts against that instead of the real comparison —
+    /// which is why <c>OrderReconcilerTests</c> ages its rows rather than setting this.
+    /// </remarks>
+    public TimeProvider? Clock { get; set; }
+
     /// <summary>Mints a signed token for the given claims.</summary>
     /// <param name="organizationId">Value of the org_id claim, if any.</param>
     /// <param name="roles">Realm roles to include.</param>
@@ -196,6 +212,11 @@ public sealed class TicketingApiFactory : WebApplicationFactory<Program>
             if (TenantOverride is not null)
             {
                 services.AddScoped<ITenantContext>(_ => TenantOverride);
+            }
+
+            if (Clock is not null)
+            {
+                services.AddSingleton(Clock);
             }
         });
     }

@@ -16,6 +16,7 @@ using Ticketing.Domain.Payments;
 using Ticketing.Domain.Pricing;
 using Ticketing.Domain.Tickets;
 using Ticketing.Domain.Venues;
+using Ticketing.Domain.Webhooks;
 
 namespace Ticketing.Api.Errors;
 
@@ -357,6 +358,14 @@ public static class ErrorCatalog
         // The provider refused or was unreachable, and nothing was changed. 502 tells the
         // operator to retry rather than to alter the request.
         [PartnerErrors.CredentialProvisioningFailed.Code] = HttpStatusCode.BadGateway,
+
+        // Outbound webhook deliveries (spec section 8).
+        [WebhookErrors.Incomplete.Code] = HttpStatusCode.UnprocessableEntity,
+        [WebhookErrors.NotFound.Code] = HttpStatusCode.NotFound,
+
+        // Replaying something that is not dead-lettered is a state conflict: the request is
+        // well formed and the fix is to pick a different delivery.
+        [WebhookErrors.NotReplayable.Code] = HttpStatusCode.Conflict,
     };
 
     /// <summary>Every error code that has an explicit mapping.</summary>

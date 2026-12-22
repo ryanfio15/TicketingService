@@ -23,6 +23,7 @@ using Ticketing.Application.Partners;
 using Ticketing.Application.Payments;
 using Ticketing.Application.Pricing;
 using Ticketing.Application.Tickets;
+using Ticketing.Application.Webhooks;
 using Ticketing.Domain.Pricing;
 using Ticketing.Infrastructure.Admin;
 using Ticketing.Infrastructure.Auditing;
@@ -40,6 +41,7 @@ using Ticketing.Infrastructure.Pricing;
 using Ticketing.Infrastructure.RateLimiting;
 using Ticketing.Infrastructure.Security;
 using Ticketing.Infrastructure.Tickets;
+using Ticketing.Infrastructure.Webhooks;
 
 namespace Ticketing.Infrastructure;
 
@@ -94,6 +96,7 @@ public static class DependencyInjection
         services.AddScoped<IVenueRepository, VenueRepository>();
         services.AddScoped<IChannelRepository, ChannelRepository>();
         services.AddScoped<IPartnerRepository, PartnerRepository>();
+        services.AddScoped<IWebhookDeliveryRepository, WebhookDeliveryRepository>();
         services.AddScoped<IProductRepository, ProductRepository>();
         services.AddScoped<IProductReadinessReader, ProductReadinessReader>();
         services.AddScoped<ITicketTypeRepository, TicketTypeRepository>();
@@ -185,6 +188,53 @@ public static class DependencyInjection
         // real identity provider is reachable -- see AddPartnerCredentialProvisioning.
         services.AddScoped<PartnerService>();
         services.AddSingleton<ISecretProtector, AesGcmSecretProtector>();
+
+        // Outbound webhooks (spec section 8). Fan-out and dispatch are separate passes so one
+        // slow subscriber cannot delay another's events; both are the worker's.
+        services.AddScoped<WebhookFanOutService>();
+        services.AddScoped<WebhookDispatchService>();
+        services.AddScoped<WebhookAdminService>();
+
+        // A partner's endpoint is somebody else's server: a short timeout and a circuit breaker
+        // keep one unresponsive subscriber from occupying the dispatch loop (spec section 13).
+        // Retries are the delivery row's job, not the handler's -- the row is what survives a
+        // restart and what an admin can see and replay.
+        services
+            .AddHttpClient(
+                HttpWebhookSender.HttpClientName,
+                client => client.Timeout = TimeSpan.FromSeconds(10))
+            .AddStandardResilienceHandler(resilience =>
+            {
+                // The handler does not retry. Retrying here would burn attempts inside one
+                // dispatch pass, against a subscriber that is probably down for longer than the
+                // pass lasts, and none of it would be visible: the delivery row is what survives
+                // a restart, backs off over 24 hours, and an admin can see and replay. Expressed
+                // as a predicate because MaxRetryAttempts must be at least 1.
+                resilience.Retry.ShouldHandle = _ => ValueTask.FromResult(false);
+                resilience.AttemptTimeout.Timeout = TimeSpan.FromSeconds(10);
+                resilience.TotalRequestTimeout.Timeout = TimeSpan.FromSeconds(30);
+                resilience.CircuitBreaker.SamplingDuration = TimeSpan.FromSeconds(30);
+            });
+
+        // Selected by configuration, as the payment gateway is, and for the same reason: the
+        // retry, backoff and dead-letter rules cannot be exercised against a real endpoint
+        // without a web server in the test or a sleep long enough to cross a backoff window.
+        //
+        // Unlike payments, the *default* here is the real sender. A host that silently fell back
+        // to the fake would accept every delivery, mark it delivered, and send nothing — a
+        // failure with no symptom until a partner asked why they had never heard from us.
+        services.AddScoped<IWebhookSender>(serviceProvider =>
+        {
+            var sender = serviceProvider.GetRequiredService<IConfiguration>()["Webhooks:Sender"];
+
+            return string.Equals(sender, "fake", StringComparison.OrdinalIgnoreCase)
+                ? new FakeWebhookSender()
+                : new HttpWebhookSender(
+                    serviceProvider
+                        .GetRequiredService<IHttpClientFactory>()
+                        .CreateClient(HttpWebhookSender.HttpClientName),
+                    serviceProvider.GetRequiredService<TimeProvider>());
+        });
 
         // The identity provider, selected by configuration for the same reasons the payment
         // provider is: every automated test and most local development runs without a reachable

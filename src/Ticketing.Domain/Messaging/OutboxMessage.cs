@@ -48,6 +48,32 @@ public sealed class OutboxMessage : Entity
     /// <summary>Why the last attempt failed, if it did.</summary>
     public string? LastError { get; private set; }
 
+    /// <summary>
+    /// When this event was fanned out to webhook subscribers, or null if it has not been.
+    /// </summary>
+    /// <remarks>
+    /// A watermark, not the correctness guarantee. It exists only so the fan-out job can scan a
+    /// bounded set of rows instead of every event ever written; what actually makes a repeated
+    /// fan-out harmless is the unique index on <c>(PartnerId, OutboxMessageId)</c>, which rejects
+    /// the duplicate at the database exactly as the inbox does for provider events. Separating
+    /// the two matters: if this column were the guard, a crash between the inserts and the
+    /// update would send every subscriber a second copy.
+    ///
+    /// Distinct from <see cref="DispatchedAt"/>, which is about the broker. An event goes to both
+    /// and either can be behind.
+    /// </remarks>
+    public DateTimeOffset? WebhooksFannedOutAt { get; private set; }
+
+    /// <summary>Records that subscribers' deliveries have been created for this event.</summary>
+    /// <param name="at">When the fan-out committed.</param>
+    /// <returns>Success. Idempotent, because the unique index is the real guard.</returns>
+    public Result MarkWebhooksFannedOut(DateTimeOffset at)
+    {
+        WebhooksFannedOutAt = at.ToUniversalTime();
+
+        return Result.Success();
+    }
+
     /// <summary>Queues an event for publication.</summary>
     /// <param name="organizationId">Owning tenant.</param>
     /// <param name="type">Event type.</param>
