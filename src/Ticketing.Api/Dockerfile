@@ -10,15 +10,19 @@ WORKDIR /src
 
 # The project files and the central version files first, so a source-only change reuses the
 # restore layer. This is the whole reason the copy is split in two.
-COPY global.json Directory.Build.props Directory.Packages.props Ticketing.slnx ./
+# .editorconfig is not optional here. Directory.Build.props sets TreatWarningsAsErrors, and the
+# analyzer severities that make the build clean (CA1716 on Error, CA1000 on Result<T>) live in
+# .editorconfig -- without it the publish fails on rules the repository has deliberately turned off.
+COPY global.json Directory.Build.props Directory.Packages.props Ticketing.slnx .editorconfig ./
 COPY src/Ticketing.Domain/Ticketing.Domain.csproj src/Ticketing.Domain/
 COPY src/Ticketing.Application/Ticketing.Application.csproj src/Ticketing.Application/
 COPY src/Ticketing.Infrastructure/Ticketing.Infrastructure.csproj src/Ticketing.Infrastructure/
 COPY src/Ticketing.Api/Ticketing.Api.csproj src/Ticketing.Api/
 COPY src/Ticketing.Worker/Ticketing.Worker.csproj src/Ticketing.Worker/
-COPY tests/Ticketing.UnitTests/Ticketing.UnitTests.csproj tests/Ticketing.UnitTests/
-COPY tests/Ticketing.IntegrationTests/Ticketing.IntegrationTests.csproj tests/Ticketing.IntegrationTests/
 
+# No test projects. .dockerignore excludes tests/, and restoring one project pulls only its own
+# project references, so copying them would both fail and buy nothing. Restoring the solution
+# instead would drag the test projects' packages into the image build for no benefit.
 RUN dotnet restore src/Ticketing.Api/Ticketing.Api.csproj
 
 COPY src/ src/
