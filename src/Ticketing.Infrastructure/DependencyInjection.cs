@@ -183,6 +183,7 @@ public static class DependencyInjection
         services.AddScoped<ITicketRedemptionRepository, TicketRedemptionRepository>();
         services.AddScoped<IRedemptionLog, RedemptionLog>();
         services.AddScoped<RedemptionService>();
+        services.AddScoped<VoidService>();
 
         services
             .AddOptions<SigningOptions>()

@@ -229,14 +229,17 @@ public sealed class Ticket : AggregateRoot
             return Result.Success();
         }
 
-        if (Status != TicketStatus.Issued)
-        {
-            return Result.Failure(TicketErrors.NotVoidable);
-        }
-
+        // Redemption is checked first on purpose. A single-entry ticket that has been used sits
+        // at Redeemed, so a status check alone would answer "not voidable" to an operator whose
+        // actual problem is that somebody already walked in on it.
         if (RedemptionCount > 0)
         {
             return Result.Failure(TicketErrors.AlreadyRedeemed);
+        }
+
+        if (Status != TicketStatus.Issued)
+        {
+            return Result.Failure(TicketErrors.NotVoidable);
         }
 
         Status = TicketStatus.Voided;
@@ -258,14 +261,14 @@ public sealed class Ticket : AggregateRoot
             return Result.Success();
         }
 
-        if (Status != TicketStatus.Issued)
-        {
-            return Result.Failure(TicketErrors.NotRefundable);
-        }
-
         if (RedemptionCount > 0)
         {
             return Result.Failure(TicketErrors.AlreadyRedeemed);
+        }
+
+        if (Status != TicketStatus.Issued)
+        {
+            return Result.Failure(TicketErrors.NotRefundable);
         }
 
         Status = TicketStatus.Refunded;
@@ -282,14 +285,14 @@ public sealed class Ticket : AggregateRoot
             return Result.Success();
         }
 
-        if (Status != TicketStatus.Issued)
-        {
-            return Result.Failure(TicketErrors.NotExchangeable);
-        }
-
         if (RedemptionCount > 0)
         {
             return Result.Failure(TicketErrors.AlreadyRedeemed);
+        }
+
+        if (Status != TicketStatus.Issued)
+        {
+            return Result.Failure(TicketErrors.NotExchangeable);
         }
 
         Status = TicketStatus.Exchanged;

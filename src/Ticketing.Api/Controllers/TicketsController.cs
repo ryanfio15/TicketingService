@@ -1,6 +1,7 @@
 using Asp.Versioning;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Ticketing.Api.Authentication;
 using Ticketing.Api.Tickets;
 using Ticketing.Application.Tickets;
 
@@ -10,6 +11,7 @@ namespace Ticketing.Api.Controllers;
 /// Issued admissions and their barcodes (spec section 10).
 /// </summary>
 /// <param name="tickets">Ticket use cases.</param>
+/// <param name="voids">Voiding use cases.</param>
 /// <remarks>
 /// Redemption lives on <c>POST /redemptions</c> rather than here, because a scan is an action a
 /// gate performs rather than an edit to a ticket, and spec section 10 makes rejection a normal
@@ -18,7 +20,9 @@ namespace Ticketing.Api.Controllers;
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/tickets")]
 [Authorize]
-public sealed class TicketsController(TicketService tickets) : TicketingControllerBase
+public sealed class TicketsController(
+    TicketService tickets,
+    VoidService voids) : TicketingControllerBase
 {
     /// <summary>Returns the signed payload a QR should encode.</summary>
     /// <param name="id">The ticket id.</param>
@@ -67,6 +71,45 @@ public sealed class TicketsController(TicketService tickets) : TicketingControll
         // No caching headers on purpose. The payload is a bearer credential, and a QR sitting in
         // a shared proxy is an admission sitting in a shared proxy.
         return File(QrPng.Render(result.Value), "image/png");
+    }
+
+    /// <summary>Withdraws a ticket, with no money movement.</summary>
+    /// <param name="id">The ticket id.</param>
+    /// <param name="request">Why it is being withdrawn.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The voided ticket.</returns>
+    /// <remarks>
+    /// A reason code is required: a void with no reason is indistinguishable from a mistake, and
+    /// the code is what makes "how many complimentary admissions did we withdraw" answerable.
+    /// No money moves — spec section 11 pairs a void with a refund when it must, which keeps
+    /// withdrawing an admission and returning its price as separate authorisations.
+    ///
+    /// Voiding returns the promo-code use the order consumed, per the maintainer's decision that
+    /// a void means the sale never really happened while a refund means the buyer changed their
+    /// mind. Units go back to the pool while the slot is still ahead.
+    /// </remarks>
+    /// <response code="200">The ticket is void.</response>
+    /// <response code="401">No token was supplied, or it failed validation.</response>
+    /// <response code="403">The caller may not perform after-sale actions.</response>
+    /// <response code="404">No such ticket in the caller's organization.</response>
+    /// <response code="409">Already redeemed, or no longer voidable.</response>
+    /// <response code="422">No reason code was supplied.</response>
+    [HttpPost("{id:guid}/void")]
+    [Authorize(Policy = Policies.AfterSale)]
+    [ProducesResponseType(typeof(TicketResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<ActionResult<TicketResponse>> Void(
+        Guid id,
+        [FromBody] VoidTicketRequest request,
+        CancellationToken cancellationToken)
+    {
+        var result = await voids.VoidAsync(id, request, cancellationToken).ConfigureAwait(false);
+
+        return result.IsFailure ? Problem(result.Error) : Ok(result.Value);
     }
 }
 
