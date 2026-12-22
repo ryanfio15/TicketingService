@@ -1,4 +1,5 @@
 using System.Globalization;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Scalar.AspNetCore;
 using Serilog;
 using Ticketing.Api.Authentication;
@@ -6,6 +7,7 @@ using Ticketing.Api.Configuration;
 using Ticketing.Api.Errors;
 using Ticketing.Api.Idempotency;
 using Ticketing.Api.Middleware;
+using Ticketing.Api.Observability;
 using Ticketing.Api.RateLimiting;
 using Ticketing.Api.Serialization;
 using Ticketing.Application.Abstractions;
@@ -64,6 +66,15 @@ try
     builder.Services.AddTicketingAuthentication(builder.Configuration, builder.Environment);
     builder.Services.AddTicketingHealthChecks();
     builder.Services.AddTicketingRateLimiting(builder.Configuration);
+    builder.Services.AddTicketingTelemetry(builder.Configuration, "ticketing-api");
+
+    // Spec section 13's 1 MB request limit. Set on the server rather than per endpoint, because
+    // the point is to reject an oversized body before it is buffered -- a per-action attribute
+    // runs after model binding has already read it. The largest legitimate request is an offline
+    // scan batch, which is a few hundred kilobytes of codes at the batch cap, so 1 MB leaves
+    // headroom without inviting anybody to post a file.
+    builder.Services.Configure<KestrelServerOptions>(kestrel =>
+        kestrel.Limits.MaxRequestBodySize = 1024 * 1024);
 
     builder.Services.AddTicketingSeeding(builder.Configuration);
     builder.Services.AddInfrastructure(builder.Configuration);
@@ -94,6 +105,10 @@ try
     // Correlation comes first so that everything after it, including the exception handler,
     // logs and returns the same id.
     app.UseMiddleware<CorrelationIdMiddleware>();
+
+    // Before the exception handler, so even a 500 carries them. A response that fails on the way
+    // out is exactly the one most likely to echo something back.
+    app.UseMiddleware<SecurityHeadersMiddleware>();
 
     app.UseExceptionHandler();
 

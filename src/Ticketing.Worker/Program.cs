@@ -5,6 +5,7 @@ using Ticketing.Worker.Catalog;
 using Ticketing.Worker.Idempotency;
 using Ticketing.Worker.Inventory;
 using Ticketing.Worker.Messaging;
+using Ticketing.Worker.Observability;
 using Ticketing.Worker.Orders;
 using Ticketing.Worker.Reconciliation;
 using Ticketing.Worker.Reporting;
@@ -59,6 +60,8 @@ builder.Services
     .Bind(builder.Configuration.GetSection(IdempotencyPurgeOptions.SectionName))
     .ValidateDataAnnotations()
     .ValidateOnStart();
+
+builder.Services.AddWorkerTelemetry(builder.Configuration);
 
 builder.Services.AddHostedService<HoldExpirySweep>();
 builder.Services.AddHostedService<AllotmentReleaseJob>();

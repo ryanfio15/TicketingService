@@ -89,6 +89,13 @@ public static class DependencyInjection
         // the composition root both the API and the worker call.
         services.TryAddSingleton(TimeProvider.System);
 
+        // Business metrics (spec section 13). Registered here rather than in either host's
+        // telemetry wiring because both hosts record them: the API when a hold is placed or a
+        // ticket scanned, the worker when a delivery is attempted. Where the numbers are
+        // *exported* is each host's own decision.
+        services.AddMetrics();
+        services.TryAddSingleton<TicketingMetrics>();
+
         // SeedOptions is bound by the composition root, not here: binding needs
         // Microsoft.Extensions.Options.ConfigurationExtensions, which the Web SDK provides to
         // the API but which this class library does not reference. See AddTicketingSeeding.

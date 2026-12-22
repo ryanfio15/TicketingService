@@ -12,12 +12,14 @@ namespace Ticketing.Application.Webhooks;
 /// <param name="partners">Subscriber lookup, for the signing secret.</param>
 /// <param name="secrets">Decryption for that secret.</param>
 /// <param name="sender">Posts the signed body.</param>
+/// <param name="metrics">Business metrics (spec section 13).</param>
 /// <param name="timeProvider">The clock.</param>
 public sealed class WebhookDispatchService(
     IWebhookDeliveryRepository deliveries,
     IPartnerRepository partners,
     ISecretProtector secrets,
     IWebhookSender sender,
+    TicketingMetrics metrics,
     TimeProvider timeProvider)
 {
     /// <summary>Attempts one batch of due deliveries.</summary>
@@ -86,16 +88,19 @@ public sealed class WebhookDispatchService(
             {
                 case WebhookDeliveryStatus.Delivered:
                     delivered++;
+                    metrics.WebhookDelivery("delivered");
 
                     break;
 
                 case WebhookDeliveryStatus.DeadLettered:
                     deadLettered++;
+                    metrics.WebhookDelivery("dead_lettered");
 
                     break;
 
                 default:
                     failed++;
+                    metrics.WebhookDelivery("retrying");
 
                     break;
             }
