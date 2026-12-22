@@ -6,6 +6,7 @@ using Ticketing.Api.Configuration;
 using Ticketing.Api.Errors;
 using Ticketing.Api.Idempotency;
 using Ticketing.Api.Middleware;
+using Ticketing.Api.RateLimiting;
 using Ticketing.Api.Serialization;
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Orders;
@@ -62,6 +63,7 @@ try
     builder.Services.AddTicketingApiVersioning();
     builder.Services.AddTicketingAuthentication(builder.Configuration, builder.Environment);
     builder.Services.AddTicketingHealthChecks();
+    builder.Services.AddTicketingRateLimiting(builder.Configuration);
 
     builder.Services.AddTicketingSeeding(builder.Configuration);
     builder.Services.AddInfrastructure(builder.Configuration);
@@ -113,8 +115,14 @@ try
     // succeed. It has to come after authentication because it keys off the token's subject.
     app.UseMiddleware<UserStatusMiddleware>();
 
-    // The rate limiter lands here in M6, between authentication and authorization, so limits
-    // can be partitioned by client_id.
+    // Between authentication and authorization, so limits partition by client_id (spec
+    // section 5) and a withdrawn user has already been refused above.
+    //
+    // The tier lookup runs first because the limiter's partition selection is synchronous and
+    // reading a channel's tier is I/O; this awaits it properly and parks the answer.
+    app.UseMiddleware<RateLimitTierMiddleware>();
+    app.UseRateLimiter();
+
     app.UseAuthorization();
 
     app.MapControllers();

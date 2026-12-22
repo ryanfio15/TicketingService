@@ -1,7 +1,9 @@
 using Asp.Versioning;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Ticketing.Api.Authentication;
+using Ticketing.Api.RateLimiting;
 using Ticketing.Application.Orders;
 
 namespace Ticketing.Api.Controllers;
@@ -18,6 +20,7 @@ namespace Ticketing.Api.Controllers;
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/orders")]
 [Authorize(Policy = Policies.AfterSale)]
+[EnableRateLimiting(RateLimitPolicies.Checkout)]
 public sealed class AfterSaleController(
     RefundService refunds,
     ExchangeService exchanges) : TicketingControllerBase

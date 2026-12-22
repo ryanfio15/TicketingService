@@ -1,7 +1,9 @@
 using Asp.Versioning;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Ticketing.Api.Authentication;
+using Ticketing.Api.RateLimiting;
 using Ticketing.Application.Catalog.Products;
 using Ticketing.Application.Common;
 using Ticketing.Domain.Catalog;
@@ -15,6 +17,7 @@ namespace Ticketing.Api.Controllers;
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/products")]
 [Authorize(Policy = Policies.ProductManager)]
+[EnableRateLimiting(RateLimitPolicies.Read)]
 public sealed class ProductsController(ProductService products) : TicketingControllerBase
 {
     /// <summary>Creates a product in Draft.</summary>

@@ -1,7 +1,9 @@
 using Asp.Versioning;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Ticketing.Api.Authentication;
+using Ticketing.Api.RateLimiting;
 using Ticketing.Application.Common;
 using Ticketing.Application.Partners;
 
@@ -19,6 +21,7 @@ namespace Ticketing.Api.Controllers;
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/partners")]
 [Authorize(Policy = Policies.OrgAdmin)]
+[EnableRateLimiting(RateLimitPolicies.Read)]
 public sealed class PartnersController(PartnerService partners) : TicketingControllerBase
 {
     /// <summary>Creates a partner.</summary>

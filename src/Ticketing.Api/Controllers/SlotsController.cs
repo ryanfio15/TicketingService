@@ -1,7 +1,9 @@
 using Asp.Versioning;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Ticketing.Api.Authentication;
+using Ticketing.Api.RateLimiting;
 using Ticketing.Application.Catalog.Slots;
 using Ticketing.Application.Common;
 
@@ -16,6 +18,7 @@ namespace Ticketing.Api.Controllers;
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}")]
 [Authorize(Policy = Policies.ProductManager)]
+[EnableRateLimiting(RateLimitPolicies.Read)]
 public sealed class SlotsController(SlotService slots, SlotCancellationService cancellations)
     : TicketingControllerBase
 {

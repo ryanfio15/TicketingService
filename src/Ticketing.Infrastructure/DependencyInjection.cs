@@ -37,6 +37,7 @@ using Ticketing.Infrastructure.Payments;
 using Ticketing.Infrastructure.Persistence;
 using Ticketing.Infrastructure.Persistence.Seeding;
 using Ticketing.Infrastructure.Pricing;
+using Ticketing.Infrastructure.RateLimiting;
 using Ticketing.Infrastructure.Security;
 using Ticketing.Infrastructure.Tickets;
 
@@ -151,6 +152,24 @@ public static class DependencyInjection
         });
 
         services.AddScoped<IAvailabilityCache, RedisAvailabilityCache>();
+
+        // Rate-limit counters (spec section 5). A singleton because the RateLimiter instances the
+        // framework caches outlive any one request, so a scoped store would be captured and stop
+        // working once the first request's scope was disposed.
+        //
+        // Redis when it is configured, so one client's limit holds across every instance; the
+        // in-process store otherwise, which is honest about being per-instance rather than
+        // silently allowing several times the configured rate.
+        services.AddSingleton<IRateLimitStore>(serviceProvider =>
+        {
+            var connection = serviceProvider.GetRequiredService<RedisConnection>();
+
+            return connection.Multiplexer is null
+                ? new InProcessRateLimitStore(serviceProvider.GetRequiredService<TimeProvider>())
+                : new RedisRateLimitStore(
+                    connection,
+                    serviceProvider.GetRequiredService<ILogger<RedisRateLimitStore>>());
+        });
 
         // Application services are plain classes called directly by controllers; there is no
         // mediator indirection (CLAUDE.md).

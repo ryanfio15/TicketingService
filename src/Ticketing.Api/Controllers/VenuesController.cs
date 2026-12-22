@@ -1,7 +1,9 @@
 using Asp.Versioning;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Ticketing.Api.Authentication;
+using Ticketing.Api.RateLimiting;
 using Ticketing.Application.Catalog.Venues;
 using Ticketing.Application.Common;
 
@@ -14,6 +16,7 @@ namespace Ticketing.Api.Controllers;
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/venues")]
 [Authorize(Policy = Policies.ProductManager)]
+[EnableRateLimiting(RateLimitPolicies.Read)]
 public sealed class VenuesController(VenueService venues) : TicketingControllerBase
 {
     /// <summary>Creates a venue.</summary>
