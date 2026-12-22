@@ -41,6 +41,57 @@ Getting that second one to pass took fixing three critical defects the suite had
       organization's key presented under this one's key id, an unknown key id, and six kinds of
       rubbish are all rejected, none of them by throwing.
 
+- [x] **Online redemption (invariant 2).** One guarded `UPDATE` decides and writes together, so
+      two gates scanning the same ticket cannot both admit — a read-then-write cannot promise that
+      at any isolation level short of serialisable, because both reads see `RedemptionCount = 0`.
+      Proven against real SQL Server: 1,000 parallel scans admit exactly once with the counter
+      landing on 1; 50 parallel scans of a three-entry pass admit exactly three, which is the
+      off-by-one a single-entry test cannot catch; a scan at another venue admits nobody **and
+      leaves the counter untouched**, so a wrong-gate scan cannot spend an entry the holder still
+      needs.
+
+      The admitting statement stays deliberately narrow and a second query explains refusals.
+      Anything added to the first statement is another way for it to be wrong under contention,
+      and the explain path runs only when nobody is getting in anyway. `Explain` falls through to
+      `AlreadyRedeemed` when every condition now holds, which means another scan won the race
+      between the update and the lookup — honest, because somebody *was* admitted, just not this
+      scan.
+
+      Every scan writes a `Redemption` row, rejections included, because the rejections are what a
+      gate report is made of. Rows for codes that matched nothing carry `Guid.Empty` for the
+      tenant, so `Redemptions` is deliberately not tenant-filtered; reads for one organization
+      filter explicitly.
+
+      **The venue guard needed a decision the spec assumes away.** Spec section 10's statement
+      scopes on `@DeviceVenueId`, but nothing mapped a device to a venue: `GateStaff` tokens
+      carried an organization only. Gate tokens now carry `venue_id` and the statement binds from
+      the claim, never the request body — a scanner that could assert its own venue would defeat
+      the guard entirely. A token with no venue is refused outright (`403
+      TICKET_GATE_VENUE_REQUIRED`) rather than admitted without the check.
+
+      That claim names a fixed venue in the development realm, so `DbSeeder` now provisions it,
+      pinned exactly as the organization id already is. It also **converges** rather than stopping
+      when the organization exists, because a database seeded before this change would otherwise
+      have the organization, no venue, and every scan answering `WrongVenue` on a machine that
+      looks correctly seeded.
+
+#### Fixed 2026-12-22: a duplicate webhook delivery answered 500
+
+Found in a real Stripe run, not a test. Two deliveries of one `payment_intent.succeeded` arrived
+concurrently; both passed the "is this order already confirmed" check before either committed, so
+the loser's `UPDATE` matched no rows and `EfUnitOfWork` translated that into
+`StaleResourceException` — a **500**, to a provider that responds by redelivering forever.
+
+The duplicate-key error logged beside it was a red herring: that is the inbox's unique index
+rejecting the second copy exactly as invariant 5 intends, logged by EF before the repository
+catches it. Diagnosing this cost two wrong theories before reading the stack.
+
+`IUnitOfWork` gained `TrySaveChangesAsync`, which reports a lost concurrency race as `false`
+instead of throwing, and the webhook path uses it. Losing that race is not a stale ETag to report
+— it means the other delivery applied the same outcome a millisecond earlier, so success is the
+honest answer. Kept separate from `SaveChangesAsync` rather than changing its behaviour, because
+on an admin edit a lost race genuinely is a `412` the caller must see.
+
 #### Known gap: who may read a ticket's code
 
 `GET /tickets/{id}/barcode` and `GET /orders/{id}/tickets` are `[Authorize]` with no role
@@ -54,7 +105,7 @@ left open rather than papered over with a role check that would also lock out th
 Recorded here because the authorization on these two endpoints is **not** finished, and reading it
 as finished would be the mistake.
 
-577 tests green (234 unit, 343 integration), `dotnet build -warnaserror` clean,
+641 tests green (234 unit, 407 integration), `dotnet build -warnaserror` clean,
 `dotnet format` clean.
 
 ### Fixed 2026-12-21: three defects found by running the Stripe demo by hand
@@ -518,6 +569,9 @@ Recorded here when small; as an ADR in `docs/design/adr/` when they shape the ar
 
 | Date | Decision | Rationale |
 | --- | --- | --- |
+| 2026-12-21 | Barcodes signed with per-organization ECDSA P-256 keys, private halves wrapped under a configured master key | Maintainer's choice over one service-level key. A single key makes every tenant's admissions forgeable from one secret, which matters more than usual here because an offline gate trusts the signature and its manifest and nothing else. Wrapping shifts the problem to one master key rather than removing it; a KMS is the destination and `ITicketSigner` is the seam. See [ADR 0008](design/adr/0008-barcode-signing-keys.md). |
+| 2026-12-21 | Tickets are issued inside the transaction that confirms the order | Spec §9 step 6, against an M4 note that said issuance would hang off the `order.confirmed` event. Event-driven issuance leaves a window where a buyer holds a confirmed order with nothing to scan, and nothing to reconcile if the consumer never runs. All three confirming paths issue: webhook, zero-total checkout, reconciler. |
+| 2026-12-22 | Gate tokens carry `venue_id`, and the redemption statement binds the venue from the claim | Maintainer's choice over modelling a device registry now or shipping without the guard. Spec §10 assumes a device-to-venue mapping that did not exist. Binding from the request body would let a scanner admit any venue's tickets by asking, which is the whole thing the guard prevents. A device registry is the better long-term answer and is deferred to M6, where partner onboarding needs one anyway. |
 | 2026-12-15 | SQL Server 2022, not PostgreSQL | Pinned in CLAUDE.md. Closes spec §14 open question. `rowversion` and the §6 `UPDATE ... OUTPUT` hold statement are T-SQL. |
 | 2026-12-15 | Keycloak (self-hosted) for OIDC | Pinned in CLAUDE.md compose stack. Closes spec §14 open question. |
 | 2026-12-15 | Microsoft.* packages held on the 10.x line | The 11.x line targets `net11.0` and will not restore against this repo's `net10.0`. |
