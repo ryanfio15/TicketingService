@@ -9,6 +9,7 @@ using Ticketing.Domain.Inventory;
 using Ticketing.Domain.Messaging;
 using Ticketing.Domain.Orders;
 using Ticketing.Domain.Organizations;
+using Ticketing.Domain.Partners;
 using Ticketing.Domain.Payments;
 using Ticketing.Domain.Pricing;
 using Ticketing.Domain.Tickets;
@@ -40,6 +41,9 @@ public sealed class TicketingDbContext : DbContext
 
     /// <summary>Routes to market. Every sale belongs to one (spec section 8).</summary>
     public DbSet<Channel> Channels => Set<Channel>();
+
+    /// <summary>Resellers that sell through their own channel (spec section 12.6).</summary>
+    public DbSet<Partner> Partners => Set<Partner>();
 
     /// <summary>Sellable products.</summary>
     public DbSet<Product> Products => Set<Product>();
@@ -141,6 +145,10 @@ public sealed class TicketingDbContext : DbContext
         // deliberately bypasses it, because the selling paths include ones with no ambient
         // tenant; that query binds the organization explicitly instead (see ChannelRepository).
         modelBuilder.Entity<Channel>().HasQueryFilter(c => c.OrganizationId == CurrentOrganizationId);
+
+        // Partners are filtered for administration. Reading one's webhook for delivery bypasses
+        // it, because the worker has no tenant; that query binds the organization explicitly.
+        modelBuilder.Entity<Partner>().HasQueryFilter(p => p.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<Product>().HasQueryFilter(p => p.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<TicketType>().HasQueryFilter(t => t.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<Slot>().HasQueryFilter(s => s.OrganizationId == CurrentOrganizationId);

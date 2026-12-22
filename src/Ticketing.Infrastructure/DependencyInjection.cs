@@ -3,6 +3,9 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Http;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using StackExchange.Redis;
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Admin;
@@ -16,6 +19,7 @@ using Ticketing.Application.Idempotency;
 using Ticketing.Application.Inventory;
 using Ticketing.Application.Messaging;
 using Ticketing.Application.Orders;
+using Ticketing.Application.Partners;
 using Ticketing.Application.Payments;
 using Ticketing.Application.Pricing;
 using Ticketing.Application.Tickets;
@@ -28,10 +32,12 @@ using Ticketing.Infrastructure.Idempotency;
 using Ticketing.Infrastructure.Inventory;
 using Ticketing.Infrastructure.Messaging;
 using Ticketing.Infrastructure.Orders;
+using Ticketing.Infrastructure.Partners;
 using Ticketing.Infrastructure.Payments;
 using Ticketing.Infrastructure.Persistence;
 using Ticketing.Infrastructure.Persistence.Seeding;
 using Ticketing.Infrastructure.Pricing;
+using Ticketing.Infrastructure.Security;
 using Ticketing.Infrastructure.Tickets;
 
 namespace Ticketing.Infrastructure;
@@ -86,6 +92,7 @@ public static class DependencyInjection
         services.AddScoped<IAuditQuery, EfAuditQuery>();
         services.AddScoped<IVenueRepository, VenueRepository>();
         services.AddScoped<IChannelRepository, ChannelRepository>();
+        services.AddScoped<IPartnerRepository, PartnerRepository>();
         services.AddScoped<IProductRepository, ProductRepository>();
         services.AddScoped<IProductReadinessReader, ProductReadinessReader>();
         services.AddScoped<ITicketTypeRepository, TicketTypeRepository>();
@@ -153,6 +160,69 @@ public static class DependencyInjection
         // ask this module whether a sale is allowed.
         services.AddScoped<ChannelService>();
         services.AddScoped<IChannelGuard, ChannelGuard>();
+
+        // Partner onboarding (spec section 12.6). The credential provisioner is selected by
+        // configuration in the composition root, because which one is right depends on whether a
+        // real identity provider is reachable -- see AddPartnerCredentialProvisioning.
+        services.AddScoped<PartnerService>();
+        services.AddSingleton<ISecretProtector, AesGcmSecretProtector>();
+
+        // The identity provider, selected by configuration for the same reasons the payment
+        // provider is: every automated test and most local development runs without a reachable
+        // Keycloak, and a host that cannot start is worse than one on a fake it declared.
+        // Enabled is an explicit switch rather than inferred from a present section, because
+        // treating missing configuration as "use the fake" is how a production deployment ends up
+        // issuing credentials nobody can authenticate with.
+        services
+            .AddOptions<KeycloakOptions>()
+            .Configure<IConfiguration>((keycloak, config) =>
+                config.GetSection(KeycloakOptions.SectionName).Bind(keycloak))
+            .Validate(
+                keycloak => !keycloak.Enabled
+                    || (!string.IsNullOrWhiteSpace(keycloak.BaseUrl)
+                        && !string.IsNullOrWhiteSpace(keycloak.AdminClientId)
+                        && !string.IsNullOrWhiteSpace(keycloak.AdminClientSecret)),
+                "Keycloak:Enabled is true but its base URL or administrative credentials are "
+                + "missing. Set them with dotnet user-secrets, or set Keycloak:Enabled to false "
+                + "to use the in-memory credential provisioner.")
+            .ValidateDataAnnotations()
+            .ValidateOnStart();
+
+        // Outbound HTTP gets the standard resilience handler per spec section 13: a timeout,
+        // retries with jitter, and a circuit breaker. Safe here because every admin call this
+        // adapter makes is either a lookup or a create that fails on a duplicate client id.
+        services
+            .AddHttpClient(
+                KeycloakPartnerCredentialProvisioner.HttpClientName,
+                (serviceProvider, client) =>
+                {
+                    var keycloak = serviceProvider
+                        .GetRequiredService<IOptions<KeycloakOptions>>().Value;
+
+                    if (!string.IsNullOrWhiteSpace(keycloak.BaseUrl))
+                    {
+                        client.BaseAddress = new Uri(keycloak.BaseUrl.TrimEnd('/') + "/");
+                    }
+                })
+            .AddStandardResilienceHandler();
+
+        services.AddScoped<IPartnerCredentialProvisioner>(serviceProvider =>
+        {
+            var keycloak = serviceProvider.GetRequiredService<IOptions<KeycloakOptions>>();
+
+            if (!keycloak.Value.Enabled)
+            {
+                return new FakePartnerCredentialProvisioner();
+            }
+
+            return new KeycloakPartnerCredentialProvisioner(
+                serviceProvider
+                    .GetRequiredService<IHttpClientFactory>()
+                    .CreateClient(KeycloakPartnerCredentialProvisioner.HttpClientName),
+                keycloak,
+                serviceProvider
+                    .GetRequiredService<ILogger<KeycloakPartnerCredentialProvisioner>>());
+        });
         services.AddScoped<ProductService>();
         services.AddScoped<TicketTypeService>();
         services.AddScoped<SlotService>();

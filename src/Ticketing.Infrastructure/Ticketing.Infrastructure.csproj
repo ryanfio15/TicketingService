@@ -34,6 +34,15 @@
     <PackageReference Include="Microsoft.Extensions.Options.DataAnnotations" />
   </ItemGroup>
 
+  <!--
+    Outbound HTTP to the identity provider's administration API, with the spec section 13
+    resilience handler. Both versions are already pinned in Directory.Packages.props.
+  -->
+  <ItemGroup Label="Outbound HTTP">
+    <PackageReference Include="Microsoft.Extensions.Http.Resilience" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\Ticketing.Application\Ticketing.Application.csproj" />
   </ItemGroup>

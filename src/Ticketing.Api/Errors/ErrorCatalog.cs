@@ -11,6 +11,7 @@ using Ticketing.Domain.Inventory;
 using Ticketing.Domain.Messaging;
 using Ticketing.Domain.Orders;
 using Ticketing.Domain.Organizations;
+using Ticketing.Domain.Partners;
 using Ticketing.Domain.Payments;
 using Ticketing.Domain.Pricing;
 using Ticketing.Domain.Tickets;
@@ -331,6 +332,31 @@ public static class ErrorCatalog
         [ChannelErrors.ProductNotInCatalog.Code] = HttpStatusCode.Conflict,
         [ChannelErrors.SalesWindowClosed.Code] = HttpStatusCode.Conflict,
         [ChannelErrors.OrderLimitExceeded.Code] = HttpStatusCode.Conflict,
+
+        // Partner onboarding (spec section 12.6).
+        [PartnerErrors.OrganizationRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [PartnerErrors.LegalNameRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [PartnerErrors.ContactEmailRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [PartnerErrors.ContactPhoneInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [PartnerErrors.PaymentModeInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [PartnerErrors.RateInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [PartnerErrors.WebhookUrlInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [PartnerErrors.WebhookUrlNotHttps.Code] = HttpStatusCode.UnprocessableEntity,
+        [PartnerErrors.WebhookSecretRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [PartnerErrors.NotFound.Code] = HttpStatusCode.NotFound,
+        [PartnerErrors.WebhookNotRegistered.Code] = HttpStatusCode.NotFound,
+
+        // Activation was asked for before credentials exist: a state conflict, since the body is
+        // correct and the fix is another call rather than a different request.
+        [PartnerErrors.NotReadyToActivate.Code] = HttpStatusCode.Conflict,
+
+        // The identity provider returned something unusable. Not the caller's fault, and not a
+        // bug in this service either, so 502 rather than 422 or 500.
+        [PartnerErrors.ClientIdInvalid.Code] = HttpStatusCode.BadGateway,
+
+        // The provider refused or was unreachable, and nothing was changed. 502 tells the
+        // operator to retry rather than to alter the request.
+        [PartnerErrors.CredentialProvisioningFailed.Code] = HttpStatusCode.BadGateway,
     };
 
     /// <summary>Every error code that has an explicit mapping.</summary>
