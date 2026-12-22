@@ -46,6 +46,19 @@ jobs:
       - name: Restore
         run: dotnet restore Ticketing.slnx
 
+      # Spec section 13's security baseline. Fails the run rather than warning: a known
+      # vulnerable dependency that only produces a warning is a vulnerable dependency nobody
+      # removes. --include-transitive matters because the advisory that caught this project out
+      # before (GHSA-jhxf-6qff-p2jg, via Microsoft.Data.SqlClient) was transitive.
+      - name: Scan dependencies for known vulnerabilities
+        run: |
+          dotnet list Ticketing.slnx package --vulnerable --include-transitive             > vulnerable.txt 2>&1 || true
+          cat vulnerable.txt
+          if grep -qiE '(Critical|High|Moderate|Low)$|has the following vulnerable' vulnerable.txt; then
+            echo "::error::Vulnerable packages found. See the listing above." >&2
+            exit 1
+          fi
+
       # Runs before the build so a formatting-only failure reports in seconds rather than
       # after the whole solution has compiled.
       - name: Verify formatting
@@ -102,6 +115,17 @@ jobs:
         env:
           ASPNETCORE_ENVIRONMENT: Development
 
+      # Spec section 14 from M6: the contract is committed, and CI proves the code still produces
+      # it. A breaking change therefore appears as a reviewable diff in the pull request rather
+      # than as a surprise for a partner, and an additive change fails with "commit the update",
+      # which is a one-line fix.
+      - name: Check the OpenAPI contract has not drifted
+        run: |
+          if ! diff -u openapi/v1.json artifacts/openapi-v1.json; then
+            echo "::error::The generated OpenAPI document differs from the committed contract.           Review the diff above. If the change is additive, commit the regenerated document;           if it is breaking, it needs a new API version and an ADR (CLAUDE.md)." >&2
+            exit 1
+          fi
+
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v5
@@ -117,3 +141,40 @@ jobs:
           name: openapi
           path: artifacts/openapi-v1.json
           if-no-files-found: warn
+
+  # Separate job so an image problem is distinguishable at a glance from a test failure, and so
+  # it runs in parallel rather than adding its minutes to the critical path.
+  container-images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v5
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # Built, not pushed. Publishing is a deployment decision and needs registry credentials,
+      # which this workflow deliberately has no access to -- `permissions: contents: read` above
+      # is the point. What this proves is that both images still build from a clean context,
+      # which is the failure that otherwise only shows up at deploy time.
+      - name: Build the API image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: src/Ticketing.Api/Dockerfile
+          push: false
+          tags: ticketing-api:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build the worker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: src/Ticketing.Worker/Dockerfile
+          push: false
+          tags: ticketing-worker:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

@@ -1,0 +1,23 @@
+# Keeps the build context small and, more importantly, keeps local secrets and build output out
+# of it. Without this, `bin/` and `obj/` from a host build are copied in and can shadow the
+# container's own restore, producing an image built from stale assemblies.
+
+**/bin/
+**/obj/
+**/TestResults/
+artifacts/
+
+.git/
+.github/
+.vs/
+.vscode/
+.idea/
+
+# Never in an image. .env is gitignored already; this makes the same promise to Docker.
+.env
+**/appsettings.Development.json
+**/*.user
+
+docs/
+tests/
+*.md
