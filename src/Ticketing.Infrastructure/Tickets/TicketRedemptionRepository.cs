@@ -43,7 +43,10 @@ internal sealed class TicketRedemptionRepository(ISqlConnectionFactory connectio
                Status = CASE
                             WHEN RedemptionCount + 1 >= MaxRedemptions THEN 'Redeemed'
                             ELSE Status
-                        END
+                        END,
+               -- Maintained here too, so an admission shows up in the next manifest delta and a
+               -- second gate working offline learns about it (spec section 10).
+               UpdatedAt = @Now
         OUTPUT inserted.Id,
                inserted.OrganizationId,
                inserted.TicketTypeId,

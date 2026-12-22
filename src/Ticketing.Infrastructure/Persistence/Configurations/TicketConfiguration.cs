@@ -39,6 +39,7 @@ internal sealed class TicketConfiguration : IEntityTypeConfiguration<Ticket>
         builder.Property(t => t.ValidFrom).IsRequired();
         builder.Property(t => t.ValidTo).IsRequired();
         builder.Property(t => t.IssuedAt).IsRequired();
+        builder.Property(t => t.UpdatedAt).IsRequired();
         builder.Property(t => t.ExchangedFromTicketId);
         builder.Property(t => t.VoidReason).HasMaxLength(500);
 
@@ -65,8 +66,9 @@ internal sealed class TicketConfiguration : IEntityTypeConfiguration<Ticket>
         // Reading an order's tickets for delivery (GET /orders/{id}/tickets).
         builder.HasIndex(t => new { t.OrganizationId, t.OrderId });
 
-        // The offline manifest for a slot, and refunds that name a line.
+        // The offline manifest for a slot, including its ?since= deltas.
         builder.HasIndex(t => new { t.OrganizationId, t.SlotId, t.Status });
+        builder.HasIndex(t => new { t.SlotId, t.UpdatedAt });
         builder.HasIndex(t => new { t.OrganizationId, t.OrderLineId });
     }
 }

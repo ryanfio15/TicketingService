@@ -106,6 +106,74 @@ public sealed class Product : AggregateRoot
     /// <summary>Current lifecycle state.</summary>
     public ProductStatus Status { get; private set; }
 
+    /// <summary>
+    /// Hours before a slot starts after which its tickets can no longer be refunded, or null
+    /// when the product is refundable right up to the end of its entry window.
+    /// </summary>
+    /// <remarks>
+    /// Spec section 11: "refundable until a cutoff (for example 24 hours before the slot)".
+    /// Null rather than zero for "no cutoff", because zero is a meaningful policy — refundable
+    /// until the moment it starts — and the two must not collapse into each other.
+    /// </remarks>
+    public int? RefundCutoffHours { get; private set; }
+
+    /// <summary>
+    /// What the organization keeps from each refunded ticket, in the product's currency. Zero
+    /// when the product charges nothing to refund.
+    /// </summary>
+    public decimal RefundFee { get; private set; }
+
+    /// <summary>What the organization charges to move an admission to another slot.</summary>
+    public decimal ExchangeFee { get; private set; }
+
+    /// <summary>Sets the exchange fee (spec section 11).</summary>
+    /// <param name="fee">What to charge per exchange. Must not be negative.</param>
+    /// <returns>Success, or a validation error.</returns>
+    public Result SetExchangeFee(decimal fee)
+    {
+        if (fee < 0m)
+        {
+            return Result.Failure(ProductErrors.RefundPolicyInvalid);
+        }
+
+        ExchangeFee = fee;
+
+        return Result.Success();
+    }
+
+    /// <summary>Sets the refund policy (spec section 11).</summary>
+    /// <param name="cutoffHours">Hours before start after which refunds stop, or null for none.</param>
+    /// <param name="fee">What to keep per refunded ticket. Must not be negative.</param>
+    /// <returns>Success, or a validation error.</returns>
+    public Result SetRefundPolicy(int? cutoffHours, decimal fee)
+    {
+        if (cutoffHours is < 0)
+        {
+            return Result.Failure(ProductErrors.RefundPolicyInvalid);
+        }
+
+        if (fee < 0m)
+        {
+            return Result.Failure(ProductErrors.RefundPolicyInvalid);
+        }
+
+        RefundCutoffHours = cutoffHours;
+        RefundFee = fee;
+
+        return Result.Success();
+    }
+
+    /// <summary>Whether a slot starting at the given time may still be refunded.</summary>
+    /// <param name="slotStartsAt">When the slot starts.</param>
+    /// <param name="now">The current instant.</param>
+    /// <returns>True when the policy still allows a refund.</returns>
+    /// <remarks>
+    /// A domain rule rather than a query, because "may this be refunded" is asked by the refund
+    /// service before it does anything and by a client deciding whether to offer the button.
+    /// </remarks>
+    public bool IsRefundableAt(DateTimeOffset slotStartsAt, DateTimeOffset now) =>
+        RefundCutoffHours is not { } cutoff || now <= slotStartsAt.AddHours(-cutoff);
+
     /// <summary>Creates a product in <see cref="ProductStatus.Draft"/>.</summary>
     /// <param name="organizationId">Owning tenant. Must not be empty.</param>
     /// <param name="venueId">Owning venue. Must not be empty.</param>
@@ -311,6 +379,11 @@ public sealed record ProductReadiness(
 /// <summary>Error codes raised by <see cref="Product"/>.</summary>
 public static class ProductErrors
 {
+    /// <summary>A refund cutoff or fee was negative.</summary>
+    public static readonly Error RefundPolicyInvalid = new(
+        "PRODUCT_REFUND_POLICY_INVALID",
+        "A refund cutoff and fee must not be negative.");
+
     /// <summary>No owning organization was supplied.</summary>
     public static readonly Error OrganizationRequired = new(
         "PRODUCT_ORGANIZATION_REQUIRED",

@@ -15,6 +15,18 @@ public interface ISlotRepository
     /// <returns>The tracked slot, or null when it does not exist in this organization.</returns>
     Task<Slot?> GetAsync(Guid id, CancellationToken cancellationToken);
 
+    /// <summary>Whether a slot belongs to a venue.</summary>
+    /// <param name="slotId">The slot.</param>
+    /// <param name="venueId">The venue a gate device is stationed at.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>True when the slot's product belongs to that venue.</returns>
+    /// <remarks>
+    /// For the manifest, which must not hand a device another building's admission list. Answers
+    /// without the tenant filter because a gate token carries a venue rather than an
+    /// organization, and the venue is the narrower claim.
+    /// </remarks>
+    Task<bool> IsAtVenueAsync(Guid slotId, Guid venueId, CancellationToken cancellationToken);
+
     /// <summary>Loads a slot without the tenant filter.</summary>
     /// <param name="id">The slot id.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>

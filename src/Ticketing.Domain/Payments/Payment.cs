@@ -95,6 +95,33 @@ public sealed class Payment : AggregateRoot
     /// <summary>Why the provider declined it, if it did.</summary>
     public string? FailureReason { get; private set; }
 
+    /// <summary>What this payment is for.</summary>
+    /// <remarks>
+    /// A provider webhook arrives knowing only a provider reference, so the handler has to decide
+    /// from the row what applying it means. Without this an exchange top-up would be treated as
+    /// the original sale and confirm an order that was already confirmed.
+    /// </remarks>
+    public PaymentPurpose Purpose { get; private set; } = PaymentPurpose.OrderCheckout;
+
+    /// <summary>The exchange this payment tops up, when that is its purpose.</summary>
+    public Guid? ExchangeId { get; private set; }
+
+    /// <summary>Marks this payment as an exchange top-up rather than the original sale.</summary>
+    /// <param name="exchangeId">The exchange it belongs to.</param>
+    /// <returns>Success, or a validation error.</returns>
+    public Result ForExchange(Guid exchangeId)
+    {
+        if (exchangeId == Guid.Empty)
+        {
+            return Result.Failure(PaymentErrors.Incomplete);
+        }
+
+        Purpose = PaymentPurpose.ExchangeTopUp;
+        ExchangeId = exchangeId;
+
+        return Result.Success();
+    }
+
     /// <summary>Records an intent created at the provider.</summary>
     /// <param name="organizationId">Owning tenant. Must not be empty.</param>
     /// <param name="orderId">The order being paid for. Must not be empty.</param>
@@ -221,6 +248,21 @@ public sealed class Payment : AggregateRoot
 
         return Result.Success();
     }
+}
+
+/// <summary>What a payment is collecting (docs/design/phase1.md sections 9 and 11).</summary>
+/// <remarks>
+/// A provider webhook arrives knowing only a provider reference, so the handler decides from the
+/// row what applying it means. Without this an exchange top-up would be read as the original sale
+/// and would try to confirm an order that is already confirmed.
+/// </remarks>
+public enum PaymentPurpose
+{
+    /// <summary>The original sale.</summary>
+    OrderCheckout = 1,
+
+    /// <summary>The difference owed on an exchange.</summary>
+    ExchangeTopUp = 2,
 }
 
 /// <summary>Error codes raised by <see cref="Payment"/>.</summary>

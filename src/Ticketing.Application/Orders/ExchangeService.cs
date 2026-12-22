@@ -1,0 +1,473 @@
+using System.Globalization;
+using Ticketing.Application.Abstractions;
+using Ticketing.Application.Catalog.Products;
+using Ticketing.Application.Catalog.Slots;
+using Ticketing.Application.Common;
+using Ticketing.Application.Inventory;
+using Ticketing.Application.Messaging;
+using Ticketing.Application.Payments;
+using Ticketing.Application.Pricing;
+using Ticketing.Application.Tickets;
+using Ticketing.Domain.Common;
+using Ticketing.Domain.Inventory;
+using Ticketing.Domain.Orders;
+using Ticketing.Domain.Payments;
+using Ticketing.Domain.Tickets;
+
+namespace Ticketing.Application.Orders;
+
+/// <summary>
+/// Moving admissions between slots (docs/design/phase1.md section 11).
+/// </summary>
+/// <remarks>
+/// Spec section 11's four steps. The order of the first two is what protects the buyer: the
+/// target units are held <em>before</em> anything is priced or surrendered, so an exchange that
+/// cannot be satisfied returns a 409 with the original tickets untouched. Giving up the old
+/// admissions first would leave a buyer with neither when the target turns out to be full.
+/// </remarks>
+/// <param name="orders">Order lookup.</param>
+/// <param name="tickets">Ticket persistence.</param>
+/// <param name="exchanges">Exchange persistence.</param>
+/// <param name="payments">Payment persistence, for a top-up.</param>
+/// <param name="slots">Slot lookup.</param>
+/// <param name="products">Product lookup, for the exchange fee.</param>
+/// <param name="inventory">Holds and counter movements.</param>
+/// <param name="quotes">Prices the replacement admissions.</param>
+/// <param name="gateway">The payment provider.</param>
+/// <param name="outbox">Events, in the same transaction (invariant 5).</param>
+/// <param name="auditLog">Sensitive actions are audited (invariant 9).</param>
+/// <param name="currentActor">Who is asking.</param>
+/// <param name="unitOfWork">Commits each step.</param>
+/// <param name="timeProvider">Clock.</param>
+public sealed class ExchangeService(
+    IOrderRepository orders,
+    ITicketRepository tickets,
+    IExchangeRepository exchanges,
+    IPaymentRepository payments,
+    ISlotRepository slots,
+    IProductRepository products,
+    IInventoryRepository inventory,
+    QuoteService quotes,
+    IPaymentGateway gateway,
+    IOutbox outbox,
+    IAuditLog auditLog,
+    ICurrentActor currentActor,
+    IUnitOfWork unitOfWork,
+    TimeProvider timeProvider)
+{
+    /// <summary>Starts an exchange, applying it immediately when nothing is owed.</summary>
+    /// <param name="orderId">The order being exchanged against.</param>
+    /// <param name="request">Which tickets, and what to move them to.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>
+    /// The exchange. <c>Applied</c> when it needed no money; <c>AwaitingPayment</c> with a client
+    /// secret when the buyer owes the difference.
+    /// </returns>
+    public async Task<Result<ExchangeResponse>> StartAsync(
+        Guid orderId,
+        ExchangeRequest request,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        if (request.TicketIds is not { Count: > 0 })
+        {
+            return Result<ExchangeResponse>.Failure(ExchangeErrors.NoTickets);
+        }
+
+        var order = await orders.GetAsync(orderId, cancellationToken).ConfigureAwait(false);
+        if (order is null)
+        {
+            return Result<ExchangeResponse>.Failure(OrderErrors.NotFound);
+        }
+
+        var issued = await tickets.ListByOrderAsync(orderId, cancellationToken).ConfigureAwait(false);
+        var requested = request.TicketIds.Distinct().ToList();
+        var surrendered = issued.Where(t => requested.Contains(t.Id)).ToList();
+
+        if (surrendered.Count != requested.Count)
+        {
+            return Result<ExchangeResponse>.Failure(ExchangeErrors.TicketsNotOnOrder);
+        }
+
+        if (surrendered.Exists(t => t.RedemptionCount > 0))
+        {
+            return Result<ExchangeResponse>.Failure(TicketErrors.AlreadyRedeemed);
+        }
+
+        var target = await slots
+            .GetAsync(request.TargetSlotId, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (target is null)
+        {
+            return Result<ExchangeResponse>.Failure(OrderErrors.NotFound);
+        }
+
+        var product = await products
+            .GetAsync(target.ProductId, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (product is null)
+        {
+            return Result<ExchangeResponse>.Failure(OrderErrors.NotFound);
+        }
+
+        // Step 1: hold the target units first, with the ordinary atomic statement. Nothing about
+        // the original tickets changes until this succeeds.
+        var pool = await inventory
+            .FindPoolAsync(request.TargetSlotId, null, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (pool is null)
+        {
+            return Result<ExchangeResponse>.Failure(ExchangeErrors.TargetUnavailable);
+        }
+
+        var now = timeProvider.GetUtcNow();
+
+        var hold = Hold.Place(
+            order.OrganizationId,
+            pool.PoolId,
+            request.TargetSlotId,
+            request.TargetTicketTypeId,
+            surrendered.Count,
+            now,
+            now.AddMinutes(Hold.CheckoutHoldMinutes));
+
+        if (hold.IsFailure)
+        {
+            return Result<ExchangeResponse>.Failure(hold.Error);
+        }
+
+        var placed = await inventory
+            .PlaceHoldAsync(hold.Value, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (placed is null)
+        {
+            // Spec section 11 step 1: "If there's no inventory, return 409; the original tickets
+            // are untouched." Nothing has been written at this point, so that is automatic.
+            return Result<ExchangeResponse>.Failure(ExchangeErrors.TargetUnavailable);
+        }
+
+        // Step 2: price the replacements today, and compare with what was paid.
+        var quote = await quotes
+            .QuoteAsync(
+                new QuoteRequest([
+                    new QuoteLineRequest(
+                        request.TargetSlotId,
+                        request.TargetTicketTypeId,
+                        surrendered.Count),
+                ]),
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        if (quote.IsFailure)
+        {
+            return Result<ExchangeResponse>.Failure(quote.Error);
+        }
+
+        var surrenderedValue = SurrenderedValue(order, surrendered);
+        var replacementValue = decimal.Parse(
+            quote.Value.Total.Amount, CultureInfo.InvariantCulture);
+
+        var exchange = Exchange.Start(
+            order.OrganizationId,
+            order.Id,
+            request.TargetSlotId,
+            request.TargetTicketTypeId,
+            placed.HoldId,
+            surrendered.Count,
+            surrenderedValue,
+            replacementValue,
+            product.ExchangeFee,
+            order.Currency,
+            currentActor.ActorId,
+            now);
+
+        if (exchange.IsFailure)
+        {
+            return Result<ExchangeResponse>.Failure(exchange.Error);
+        }
+
+        foreach (var ticket in surrendered)
+        {
+            exchange.Value.Surrender(ticket.Id);
+        }
+
+        exchanges.Add(exchange.Value);
+        await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+        // Step 3. Owing nothing is the common case and finishes here; owing money hands the
+        // buyer back to the payment saga and finishes on the webhook.
+        if (exchange.Value.Difference <= 0m)
+        {
+            var applied = await ApplyAsync(exchange.Value, cancellationToken).ConfigureAwait(false);
+
+            return applied.IsFailure
+                ? Result<ExchangeResponse>.Failure(applied.Error)
+                : Result<ExchangeResponse>.Success(applied.Value);
+        }
+
+        return await RequestTopUpAsync(exchange.Value, order, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>Applies an exchange whose money is settled (spec section 11 step 4).</summary>
+    /// <param name="exchange">The exchange to apply.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The applied exchange.</returns>
+    /// <remarks>
+    /// Called either directly, when nothing was owed, or from the webhook when a top-up settles.
+    /// Idempotent at the aggregate, so a redelivered event cannot issue a second set of
+    /// admissions.
+    /// </remarks>
+    public async Task<Result<ExchangeResponse>> ApplyAsync(
+        Exchange exchange,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(exchange);
+
+        if (exchange.Status == ExchangeStatus.Applied)
+        {
+            var existing = await IssuedTicketIdsAsync(exchange, cancellationToken)
+                .ConfigureAwait(false);
+
+            return Result<ExchangeResponse>.Success(
+                ToResponse(exchange, existing, clientSecret: null));
+        }
+
+        var order = await orders
+            .GetCrossTenantAsync(exchange.OrderId, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (order is null)
+        {
+            return Result<ExchangeResponse>.Failure(OrderErrors.NotFound);
+        }
+
+        var now = timeProvider.GetUtcNow();
+
+        var surrendered = await tickets
+            .ListByOrderCrossTenantAsync(exchange.OrderId, cancellationToken)
+            .ConfigureAwait(false);
+
+        var giving = surrendered
+            .Where(t => exchange.Surrendered.Any(s => s.TicketId == t.Id))
+            .ToList();
+
+        foreach (var ticket in giving)
+        {
+            var marked = ticket.MarkExchanged(now);
+            if (marked.IsFailure)
+            {
+                return Result<ExchangeResponse>.Failure(marked.Error);
+            }
+        }
+
+        // The old units go back to their own pools, and the new hold becomes a sale. Both are
+        // conditional statements on their own connections, as everywhere else.
+        foreach (var bySlot in giving.GroupBy(t => t.SlotId))
+        {
+            await inventory
+                .ReturnSoldUnitsAsync(
+                    bySlot.Key,
+                    exchange.OrganizationId,
+                    bySlot.Count(),
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        await inventory
+            .ConvertHoldAsync(exchange.HoldId, exchange.OrganizationId, now, cancellationToken)
+            .ConfigureAwait(false);
+
+        var target = await slots
+            .GetCrossTenantAsync(exchange.TargetSlotId, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (target is null)
+        {
+            return Result<ExchangeResponse>.Failure(OrderErrors.NotFound);
+        }
+
+        var unitPrice = exchange.Quantity == 0
+            ? 0m
+            : decimal.Round(exchange.ReplacementValue / exchange.Quantity, 2);
+
+        var line = OrderLine.Freeze(
+            exchange.TargetSlotId,
+            exchange.TargetTicketTypeId,
+            exchange.HoldId,
+            exchange.Quantity,
+            unitPrice,
+            exchange.ReplacementValue,
+            exchange.Currency,
+            $$"""{"exchangedFrom":"{{exchange.Id}}"}""");
+
+        if (line.IsFailure)
+        {
+            return Result<ExchangeResponse>.Failure(line.Error);
+        }
+
+        var added = order.AddExchangedLines([line.Value], exchange.Difference);
+        if (added.IsFailure)
+        {
+            return Result<ExchangeResponse>.Failure(added.Error);
+        }
+
+        var replacements = new List<Guid>();
+        var validFrom = target.StartsAt.AddMinutes(-TicketIssuer.DefaultEntryWindowMinutes);
+
+        for (var unit = 0; unit < exchange.Quantity; unit++)
+        {
+            var issuedFrom = giving.ElementAtOrDefault(unit)?.Id;
+
+            var replacement = Ticket.Issue(
+                exchange.OrganizationId,
+                order.Id,
+                line.Value.Id,
+                exchange.TargetSlotId,
+                exchange.TargetTicketTypeId,
+                validFrom,
+                target.EndsAt,
+                now,
+                exchangedFromTicketId: issuedFrom);
+
+            if (replacement.IsFailure)
+            {
+                return Result<ExchangeResponse>.Failure(replacement.Error);
+            }
+
+            tickets.Add(replacement.Value);
+            replacements.Add(replacement.Value.Id);
+        }
+
+        exchange.Apply(now);
+
+        outbox.Queue(exchange.OrganizationId, "order.exchanged", ExchangeEvent(exchange));
+
+        // Explicit tenant and actor: this runs from the provider webhook as often as from a
+        // request, and that path has neither. Recording "payment-webhook" is more honest than
+        // attributing it to whoever happens to be in ambient context.
+        auditLog.RecordFor(
+            exchange.OrganizationId,
+            string.IsNullOrWhiteSpace(currentActor.ActorId) ? "payment-webhook" : currentActor.ActorId,
+            nameof(Exchange),
+            exchange.Id.ToString(),
+            "Applied",
+            after: ExchangeEvent(exchange));
+
+        await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+        return Result<ExchangeResponse>.Success(
+            ToResponse(exchange, replacements, clientSecret: null));
+    }
+
+    private async Task<Result<ExchangeResponse>> RequestTopUpAsync(
+        Exchange exchange,
+        Order order,
+        CancellationToken cancellationToken)
+    {
+        var currency = Currency.FromCode(exchange.Currency);
+        var owed = Money.Of(exchange.Difference, currency.Value);
+
+        var intent = await gateway
+            // Keyed on the exchange, so a retried request reuses the same intent rather than
+            // asking the buyer to pay twice.
+            .CreateTopUpIntentAsync(
+                exchange.OrganizationId,
+                order.Id,
+                owed,
+                exchange.Id.ToString(),
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        if (intent.IsFailure)
+        {
+            return Result<ExchangeResponse>.Failure(intent.Error);
+        }
+
+        var payment = Payment.Start(
+            exchange.OrganizationId,
+            order.Id,
+            gateway.Provider,
+            intent.Value.ProviderRef,
+            owed.Amount,
+            exchange.Currency,
+            timeProvider.GetUtcNow());
+
+        if (payment.IsFailure)
+        {
+            return Result<ExchangeResponse>.Failure(payment.Error);
+        }
+
+        var marked = payment.Value.ForExchange(exchange.Id);
+        if (marked.IsFailure)
+        {
+            return Result<ExchangeResponse>.Failure(marked.Error);
+        }
+
+        payments.Add(payment.Value);
+        await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+        return Result<ExchangeResponse>.Success(
+            ToResponse(exchange, [], intent.Value.ClientSecret));
+    }
+
+    private async Task<IReadOnlyList<Guid>> IssuedTicketIdsAsync(
+        Exchange exchange,
+        CancellationToken cancellationToken)
+    {
+        var all = await tickets
+            .ListByOrderCrossTenantAsync(exchange.OrderId, cancellationToken)
+            .ConfigureAwait(false);
+
+        return [.. all.Where(t => t.SlotId == exchange.TargetSlotId).Select(t => t.Id)];
+    }
+
+    /// <summary>What the surrendered tickets were sold for, from their frozen lines.</summary>
+    private static decimal SurrenderedValue(Order order, IReadOnlyList<Ticket> surrendered)
+    {
+        var total = 0m;
+
+        foreach (var ticket in surrendered)
+        {
+            var line = order.Lines.FirstOrDefault(l => l.Id == ticket.OrderLineId);
+            if (line is not null)
+            {
+                total += line.UnitPrice;
+            }
+        }
+
+        return total;
+    }
+
+    private static ExchangeResponse ToResponse(
+        Exchange exchange,
+        IReadOnlyList<Guid> issuedTicketIds,
+        string? clientSecret)
+    {
+        var currency = Currency.FromCode(exchange.Currency).Value;
+
+        return new ExchangeResponse(
+            exchange.Id,
+            exchange.OrderId,
+            exchange.Status,
+            [.. exchange.Surrendered.Select(t => t.TicketId)],
+            issuedTicketIds,
+            exchange.TargetSlotId,
+            exchange.Quantity,
+            MoneyDto.From(Money.Of(exchange.Difference, currency)),
+            MoneyDto.From(Money.Of(exchange.Fee, currency)),
+            clientSecret,
+            exchange.CreatedAt,
+            exchange.AppliedAt);
+    }
+
+    private static string ExchangeEvent(Exchange exchange) =>
+        $$"""
+        {"exchangeId":"{{exchange.Id}}","orderId":"{{exchange.OrderId}}","organizationId":"{{exchange.OrganizationId}}","targetSlotId":"{{exchange.TargetSlotId}}","quantity":{{exchange.Quantity}},"difference":{{exchange.Difference.ToString(CultureInfo.InvariantCulture)}},"currency":"{{exchange.Currency}}","status":"{{exchange.Status}}"}
+        """;
+}

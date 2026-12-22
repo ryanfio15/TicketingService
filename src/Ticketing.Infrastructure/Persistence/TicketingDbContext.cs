@@ -72,6 +72,15 @@ public sealed class TicketingDbContext : DbContext
     /// <summary>Payments at external providers. Never card data.</summary>
     public DbSet<Payment> Payments => Set<Payment>();
 
+    /// <summary>Cancelled slots and how far their clean-up has got (spec section 11).</summary>
+    public DbSet<SlotCancellation> SlotCancellations => Set<SlotCancellation>();
+
+    /// <summary>Admissions moved between slots (spec section 11).</summary>
+    public DbSet<Exchange> Exchanges => Set<Exchange>();
+
+    /// <summary>Money returned for specific tickets (spec section 11).</summary>
+    public DbSet<Refund> Refunds => Set<Refund>();
+
     /// <summary>Issued admissions, one row per unit.</summary>
     public DbSet<Ticket> Tickets => Set<Ticket>();
 
@@ -139,6 +148,10 @@ public sealed class TicketingDbContext : DbContext
         // statement resolves the organization *from* the ticket rather than requiring it up
         // front. That path is raw SQL in TicketRepository, which is also what invariant 2 needs.
         modelBuilder.Entity<Ticket>().HasQueryFilter(t => t.OrganizationId == CurrentOrganizationId);
+        modelBuilder.Entity<Refund>().HasQueryFilter(r => r.OrganizationId == CurrentOrganizationId);
+        modelBuilder.Entity<Exchange>().HasQueryFilter(e => e.OrganizationId == CurrentOrganizationId);
+        modelBuilder.Entity<SlotCancellation>()
+            .HasQueryFilter(c => c.OrganizationId == CurrentOrganizationId);
 
         // Signing keys are filtered for ordinary reads, but verification deliberately bypasses
         // it: a gate presents a token carrying a key id and no tenant, so the key is resolved

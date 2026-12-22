@@ -149,8 +149,10 @@ public sealed class Slot : AggregateRoot
     /// <summary>Calls the occurrence off.</summary>
     /// <returns>Success. Idempotent.</returns>
     /// <remarks>
-    /// Voiding tickets and refunding orders for a cancelled slot is the worker's job in M5. This
-    /// only records that the occurrence is not happening.
+    /// Only records that the occurrence is not happening, which is what stops it selling. Voiding
+    /// its tickets and refunding its orders is a <see cref="SlotCancellation"/> the worker then
+    /// works through in batches; a slot carrying thousands of admissions cannot settle them all
+    /// inside the request that called it off.
     /// </remarks>
     public Result Cancel()
     {
@@ -200,6 +202,26 @@ public sealed class Slot : AggregateRoot
 /// <summary>Error codes raised by <see cref="Slot"/> and <see cref="SlotRecurrence"/>.</summary>
 public static class SlotErrors
 {
+    /// <summary>A cancellation was requested without its slot, tenant or counts.</summary>
+    public static readonly Error CancellationIncomplete = new(
+        "SLOT_CANCELLATION_INCOMPLETE",
+        "A slot cancellation needs an organization, a slot and non-negative counts.");
+
+    /// <summary>A cancellation was requested with no reason or requester.</summary>
+    public static readonly Error CancellationReasonRequired = new(
+        "SLOT_CANCELLATION_REASON_REQUIRED",
+        "Cancelling a slot requires a reason and a requester.");
+
+    /// <summary>The clean-up has already finished.</summary>
+    public static readonly Error CancellationFinished = new(
+        "SLOT_CANCELLATION_FINISHED",
+        "This slot cancellation has already finished.");
+
+    /// <summary>No cancellation is recorded for that slot.</summary>
+    public static readonly Error CancellationNotFound = new(
+        "SLOT_CANCELLATION_NOT_FOUND",
+        "That slot has not been cancelled.");
+
     /// <summary>No owning organization was supplied.</summary>
     public static readonly Error OrganizationRequired = new(
         "SLOT_ORGANIZATION_REQUIRED",

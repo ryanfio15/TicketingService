@@ -46,6 +46,30 @@ internal sealed class FakePaymentGateway : IPaymentGateway
     public string Provider => "fake";
 
     /// <inheritdoc />
+    public Task<Result<PaymentIntentResult>> CreateTopUpIntentAsync(
+        Guid organizationId,
+        Guid orderId,
+        Money amount,
+        string idempotencyKey,
+        CancellationToken cancellationToken)
+    {
+        // Same shape as an order intent; only where the amount comes from differs.
+        var providerRef = KeyToRef.GetOrAdd(
+            idempotencyKey, _ => "pi_fake_" + Guid.CreateVersion7().ToString("N"));
+
+        var intent = Intents.GetOrAdd(providerRef, _ => new Intent(
+            amount.Amount,
+            amount.Currency.Code,
+            PaymentStatus.Pending,
+            0m));
+
+        return Task.FromResult(Result<PaymentIntentResult>.Success(new PaymentIntentResult(
+            providerRef,
+            "secret_" + providerRef,
+            intent.Status)));
+    }
+
+    /// <inheritdoc />
     public Task<Result<PaymentIntentResult>> CreateIntentAsync(
         Order order,
         string idempotencyKey,
@@ -84,6 +108,15 @@ internal sealed class FakePaymentGateway : IPaymentGateway
         string idempotencyKey,
         CancellationToken cancellationToken)
     {
+        if (RefuseRefunds)
+        {
+            // Spec section 11 sends a refused refund to a finance queue with the tickets left
+            // invalid, and that branch is unreachable in a test otherwise: a real provider
+            // refuses for reasons a fake cannot reproduce from the basket alone.
+            return Task.FromResult(
+                Result<RefundResult>.Failure(PaymentErrors.ProviderUnavailable));
+        }
+
         if (!Intents.TryGetValue(providerRef, out var intent))
         {
             return Task.FromResult(Result<RefundResult>.Failure(PaymentErrors.NotFound));
@@ -141,6 +174,13 @@ internal sealed class FakePaymentGateway : IPaymentGateway
 
     /// <summary>Header the fake carries its signature in.</summary>
     public const string SignatureHeader = "X-Fake-Signature";
+
+    /// <summary>Makes every refund attempt fail, for the finance-queue path.</summary>
+    /// <remarks>
+    /// A switch rather than a magic amount, unlike the decline rule, because a refund has no
+    /// basket of its own to encode a signal in. Reset between tests by <see cref="Reset"/>.
+    /// </remarks>
+    public static bool RefuseRefunds { get; set; }
 
     /// <summary>Shared secret the fake signs with. Test-only by construction.</summary>
     public const string Secret = "fake-payment-gateway-secret";
@@ -209,6 +249,7 @@ internal sealed class FakePaymentGateway : IPaymentGateway
     {
         Intents.Clear();
         KeyToRef.Clear();
+        RefuseRefunds = false;
     }
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);

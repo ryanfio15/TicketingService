@@ -159,6 +159,12 @@ public static class DependencyInjection
         services.AddScoped<PriceRuleService>();
         services.AddScoped<QuoteService>();
 
+        // Slot cancellation (spec section 11). The request-side service is the admin API's; the
+        // processor is the worker's, and is registered here because both hosts share this file.
+        services.AddScoped<ISlotCancellationRepository, SlotCancellationRepository>();
+        services.AddScoped<SlotCancellationService>();
+        services.AddScoped<SlotCancellationProcessor>();
+
         // Orders and payments (spec section 9).
         services.AddScoped<ICartRepository, CartRepository>();
         services.AddScoped<IOrderRepository, OrderRepository>();
@@ -171,6 +177,10 @@ public static class DependencyInjection
         services.AddScoped<OrderService>();
         services.AddScoped<PaymentWebhookService>();
         services.AddScoped<OrderReconciler>();
+        services.AddScoped<IRefundRepository, RefundRepository>();
+        services.AddScoped<RefundService>();
+        services.AddScoped<IExchangeRepository, ExchangeRepository>();
+        services.AddScoped<ExchangeService>();
 
         // Tickets (spec section 10). Issuance runs inside the confirmation transaction, so it is
         // registered alongside the order services rather than behind a consumer.
@@ -181,6 +191,10 @@ public static class DependencyInjection
         services.AddScoped<ITicketRedemptionRepository, TicketRedemptionRepository>();
         services.AddScoped<IRedemptionLog, RedemptionLog>();
         services.AddScoped<RedemptionService>();
+        services.AddScoped<VoidService>();
+        services.AddScoped<ISigningKeyReader, SigningKeyReader>();
+        services.AddScoped<ManifestService>();
+        services.AddScoped<BatchRedemptionService>();
 
         services
             .AddOptions<SigningOptions>()

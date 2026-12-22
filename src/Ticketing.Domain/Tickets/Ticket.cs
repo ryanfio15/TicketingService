@@ -80,6 +80,7 @@ public sealed class Ticket : AggregateRoot
         Status = TicketStatus.Issued;
         Version = 1;
         RedemptionCount = 0;
+        UpdatedAt = issuedAt;
     }
 
     private Ticket()
@@ -128,6 +129,18 @@ public sealed class Ticket : AggregateRoot
 
     /// <summary>When it was issued, in UTC.</summary>
     public DateTimeOffset IssuedAt { get; private set; }
+
+    /// <summary>
+    /// When this ticket last changed, in UTC.
+    /// </summary>
+    /// <remarks>
+    /// Exists for the offline manifest. Spec section 10 has scanners pull <c>?since=</c> deltas
+    /// "every few seconds while online", and a delta needs something to compare against:
+    /// <c>RowVersion</c> orders changes but is not a time, and <c>IssuedAt</c> never moves. The
+    /// redemption statement maintains this too, so a scan makes the ticket appear in the next
+    /// delta — which is how a second gate learns about the first gate's admission.
+    /// </remarks>
+    public DateTimeOffset UpdatedAt { get; private set; }
 
     /// <summary>
     /// The ticket this one replaced, when it came from an exchange. The chain lets support and
@@ -211,13 +224,14 @@ public sealed class Ticket : AggregateRoot
 
     /// <summary>Invalidates the ticket with no money movement (spec section 11).</summary>
     /// <param name="reason">Why, for the audit trail. Required.</param>
+    /// <param name="at">When, from the caller's TimeProvider (CLAUDE.md: never UtcNow here).</param>
     /// <returns>Success, or a state or validation error.</returns>
     /// <remarks>
     /// Refused once the ticket has been admitted: spec section 11 says after-sale actions do not
     /// apply to a redeemed ticket by default, and voiding one that already got somebody through
     /// the gate rewrites history rather than changing anything.
     /// </remarks>
-    public Result Void(string? reason)
+    public Result Void(string? reason, DateTimeOffset at)
     {
         if (string.IsNullOrWhiteSpace(reason))
         {
@@ -229,18 +243,22 @@ public sealed class Ticket : AggregateRoot
             return Result.Success();
         }
 
-        if (Status != TicketStatus.Issued)
-        {
-            return Result.Failure(TicketErrors.NotVoidable);
-        }
-
+        // Redemption is checked first on purpose. A single-entry ticket that has been used sits
+        // at Redeemed, so a status check alone would answer "not voidable" to an operator whose
+        // actual problem is that somebody already walked in on it.
         if (RedemptionCount > 0)
         {
             return Result.Failure(TicketErrors.AlreadyRedeemed);
         }
 
+        if (Status != TicketStatus.Issued)
+        {
+            return Result.Failure(TicketErrors.NotVoidable);
+        }
+
         Status = TicketStatus.Voided;
         VoidReason = reason.Trim();
+        UpdatedAt = at;
 
         return Result.Success();
     }
@@ -251,11 +269,16 @@ public sealed class Ticket : AggregateRoot
     /// Idempotent, because a refund's three steps can be retried after a crash between them and
     /// the second attempt must not fail on a ticket it already marked.
     /// </remarks>
-    public Result MarkRefunded()
+    public Result MarkRefunded(DateTimeOffset at)
     {
         if (Status == TicketStatus.Refunded)
         {
             return Result.Success();
+        }
+
+        if (RedemptionCount > 0)
+        {
+            return Result.Failure(TicketErrors.AlreadyRedeemed);
         }
 
         if (Status != TicketStatus.Issued)
@@ -263,23 +286,24 @@ public sealed class Ticket : AggregateRoot
             return Result.Failure(TicketErrors.NotRefundable);
         }
 
-        if (RedemptionCount > 0)
-        {
-            return Result.Failure(TicketErrors.AlreadyRedeemed);
-        }
-
         Status = TicketStatus.Refunded;
+        UpdatedAt = at;
 
         return Result.Success();
     }
 
     /// <summary>Marks the ticket given up as part of an exchange.</summary>
     /// <returns>Success, or a state error.</returns>
-    public Result MarkExchanged()
+    public Result MarkExchanged(DateTimeOffset at)
     {
         if (Status == TicketStatus.Exchanged)
         {
             return Result.Success();
+        }
+
+        if (RedemptionCount > 0)
+        {
+            return Result.Failure(TicketErrors.AlreadyRedeemed);
         }
 
         if (Status != TicketStatus.Issued)
@@ -287,12 +311,8 @@ public sealed class Ticket : AggregateRoot
             return Result.Failure(TicketErrors.NotExchangeable);
         }
 
-        if (RedemptionCount > 0)
-        {
-            return Result.Failure(TicketErrors.AlreadyRedeemed);
-        }
-
         Status = TicketStatus.Exchanged;
+        UpdatedAt = at;
 
         return Result.Success();
     }
@@ -305,7 +325,7 @@ public sealed class Ticket : AggregateRoot
     /// itself is unchanged, so a reissue does not break anything holding the code — only the
     /// signed payload, which carries the version.
     /// </remarks>
-    public Result Reissue()
+    public Result Reissue(DateTimeOffset at)
     {
         if (Status != TicketStatus.Issued)
         {
@@ -318,6 +338,7 @@ public sealed class Ticket : AggregateRoot
         }
 
         Version++;
+        UpdatedAt = at;
 
         return Result.Success();
     }

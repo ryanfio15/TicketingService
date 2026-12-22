@@ -63,6 +63,50 @@ internal sealed class StripePaymentGateway : IPaymentGateway
     public string Provider => "stripe";
 
     /// <inheritdoc />
+    public async Task<Result<PaymentIntentResult>> CreateTopUpIntentAsync(
+        Guid organizationId,
+        Guid orderId,
+        Money amount,
+        string idempotencyKey,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var intent = await _intents
+                .CreateAsync(
+                    new PaymentIntentCreateOptions
+                    {
+                        Amount = ToMinorUnits(amount.Amount, amount.Currency),
+                        Currency = amount.Currency.Code.ToLowerInvariant(),
+                        Metadata = new Dictionary<string, string>(StringComparer.Ordinal)
+                        {
+                            ["order_id"] = orderId.ToString(),
+                            ["organization_id"] = organizationId.ToString(),
+
+                            // So the reconciler and any human reading the dashboard can tell a
+                            // top-up from the original sale without joining back to this API.
+                            ["purpose"] = "exchange_top_up",
+                        },
+                        AutomaticPaymentMethods = new PaymentIntentAutomaticPaymentMethodsOptions
+                        {
+                            Enabled = true,
+                        },
+                    },
+                    new RequestOptions { IdempotencyKey = idempotencyKey },
+                    cancellationToken).ConfigureAwait(false);
+
+            return Result<PaymentIntentResult>.Success(new PaymentIntentResult(
+                intent.Id,
+                intent.ClientSecret,
+                ToDomainStatus(intent.Status)));
+        }
+        catch (StripeException)
+        {
+            return Result<PaymentIntentResult>.Failure(PaymentErrors.ProviderUnavailable);
+        }
+    }
+
+    /// <inheritdoc />
     public async Task<Result<PaymentIntentResult>> CreateIntentAsync(
         Order order,
         string idempotencyKey,

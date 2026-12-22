@@ -26,6 +26,18 @@ public interface ITicketRepository
     /// <returns>Its tickets, oldest first, or empty when it has none.</returns>
     Task<IReadOnlyList<Ticket>> ListByOrderAsync(Guid orderId, CancellationToken cancellationToken);
 
+    /// <summary>Lists a slot's tickets for an offline manifest (spec section 10).</summary>
+    /// <param name="slotId">The slot being worked.</param>
+    /// <param name="since">
+    /// Only tickets changed at or after this instant, or null for the whole slot.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The tickets, oldest change first.</returns>
+    Task<IReadOnlyList<Ticket>> ListForManifestAsync(
+        Guid slotId,
+        DateTimeOffset? since,
+        CancellationToken cancellationToken);
+
     /// <summary>
     /// Reads an order's tickets without the tenant filter, for the confirmation paths that have
     /// no tenant.
@@ -42,5 +54,30 @@ public interface ITicketRepository
     /// </remarks>
     Task<IReadOnlyList<Ticket>> ListByOrderCrossTenantAsync(
         Guid orderId,
+        CancellationToken cancellationToken);
+
+    /// <summary>Counts a slot's still-live admissions, for a cancellation's total.</summary>
+    /// <param name="slotId">The slot.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>How many tickets are still issued and unredeemed.</returns>
+    Task<int> CountLiveForSlotAsync(Guid slotId, CancellationToken cancellationToken);
+
+    /// <summary>Takes one batch of a slot's still-live admissions, for cancellation clean-up.</summary>
+    /// <param name="slotId">The slot being cancelled.</param>
+    /// <param name="limit">Most tickets to return. Spec section 11 uses 100.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>Up to <paramref name="limit"/> tracked, unredeemed tickets awaiting the void.</returns>
+    /// <remarks>
+    /// Cross-tenant, because the worker has no tenant and the buyers of a cancelled slot are owed
+    /// their admissions back whichever organization sold them (ADR 0007). The slot id comes from a
+    /// cancellation row this host wrote, never from a client.
+    ///
+    /// Each pass asks for the live ones rather than paging by cursor, so a batch that fails part
+    /// way is simply picked up again on the next tick: progress is the ticket's own status, which
+    /// is the only thing a retry can trust.
+    /// </remarks>
+    Task<IReadOnlyList<Ticket>> ListLiveForSlotCrossTenantAsync(
+        Guid slotId,
+        int limit,
         CancellationToken cancellationToken);
 }

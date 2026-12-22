@@ -8,6 +8,7 @@ using Ticketing.Api.Idempotency;
 using Ticketing.Api.Middleware;
 using Ticketing.Api.Serialization;
 using Ticketing.Application.Abstractions;
+using Ticketing.Application.Orders;
 using Ticketing.Infrastructure;
 using Ticketing.Infrastructure.Persistence.Seeding;
 
@@ -51,6 +52,9 @@ try
     builder.Services.AddHttpContextAccessor();
     builder.Services.AddScoped<ITenantContext, HttpContextTenantContext>();
     builder.Services.AddScoped<ICurrentActor, HttpContextCurrentActor>();
+
+    // Reads roles, so it lives here rather than in Infrastructure (spec section 11).
+    builder.Services.AddScoped<IRefundAuthority, RoleRefundAuthority>();
 
     builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
     builder.Services.AddProblemDetails();

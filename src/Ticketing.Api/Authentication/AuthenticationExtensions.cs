@@ -57,7 +57,14 @@ public static class AuthenticationExtensions
             .AddPolicy(Policies.RedeemTickets, policy =>
                 policy.RequireAssertion(context =>
                     context.User.IsInRole(Roles.GateStaff)
-                    || HasScope(context.User, Scopes.TicketsRedeem)));
+                    || HasScope(context.User, Scopes.TicketsRedeem)))
+
+            // Who may start an after-sale action at all. How much they may approve is a separate
+            // question, answered per amount by IRefundAuthority -- a role check cannot express
+            // "Support up to a limit, Finance without one" (spec section 11).
+            .AddPolicy(Policies.AfterSale, policy =>
+                policy.RequireRole(
+                    Roles.OrgAdmin, Roles.Finance, Roles.Support, Roles.BoxOffice));
 
         return services;
     }
@@ -123,4 +130,12 @@ public static class Policies
 
     /// <summary>Gate staff, or a machine client holding tickets:redeem.</summary>
     public const string RedeemTickets = nameof(RedeemTickets);
+
+    /// <summary>Starting a refund, void or exchange (spec section 11).</summary>
+    /// <remarks>
+    /// Membership only. How much a caller may approve is answered per amount by
+    /// <c>IRefundAuthority</c>, because "Support up to a limit, Finance without one" is not a
+    /// role check.
+    /// </remarks>
+    public const string AfterSale = nameof(AfterSale);
 }

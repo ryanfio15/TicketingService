@@ -88,6 +88,25 @@ internal sealed class InventoryRepository(
     /// The batched expiry sweep below is the same shape, differing only in the terminal status it
     /// writes and in selecting many rows rather than one.
     /// </remarks>
+    /// <summary>Credits sold units back to a pool (spec section 11).</summary>
+    /// <remarks>
+    /// Guarded by <c>Sold &gt;= @Quantity</c> so a double refund cannot credit twice, and by the
+    /// organization so one tenant cannot return units into another's pool. The slot is resolved
+    /// in the statement rather than passed as a pool id, because the caller has an order line and
+    /// a line knows its slot.
+    /// </remarks>
+    private const string ReturnSoldUnitsSql = """
+        SET NOCOUNT ON;
+
+        UPDATE InventoryPools
+        SET    Sold = Sold - @Quantity
+        WHERE  SlotId = @SlotId
+          AND  OrganizationId = @OrganizationId
+          AND  Sold >= @Quantity;
+
+        SELECT @@ROWCOUNT;
+        """;
+
     private const string ReleaseHoldSql = """
         SET NOCOUNT ON;
         SET XACT_ABORT ON;
@@ -599,6 +618,35 @@ internal sealed class InventoryRepository(
                 ReleaseAllotmentsSql,
                 new { AsOf = asOf, BatchSize = batchSize },
                 cancellationToken: cancellationToken)).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> ReturnSoldUnitsAsync(
+        Guid slotId,
+        Guid organizationId,
+        int quantity,
+        CancellationToken cancellationToken)
+    {
+        if (quantity <= 0)
+        {
+            return false;
+        }
+
+        await using var connection = await connections.OpenAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        var returned = await connection.ExecuteScalarAsync<int>(
+            new CommandDefinition(
+                ReturnSoldUnitsSql,
+                new
+                {
+                    SlotId = slotId,
+                    OrganizationId = organizationId,
+                    Quantity = quantity,
+                },
+                cancellationToken: cancellationToken)).ConfigureAwait(false);
+
+        return returned == 1;
     }
 
     /// <inheritdoc />

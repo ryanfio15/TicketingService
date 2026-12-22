@@ -5,8 +5,10 @@ Spec: `docs/design/phase1.md`.
 
 ## Current milestone
 
-**M5 Tickets and after-sale** — in progress. Slices 1 and 2 of 8 are done: issuance and signed
-barcodes. Next is online redemption, which carries invariant 2.
+**M5 Tickets and after-sale** — all 8 slices implemented. Issuance, signed barcodes, online
+redemption, refunds, voids, exchanges, the offline manifest and batch upload, and slot
+cancellation. The exit criterion — buy, scan once, reject the second scan, refund or exchange
+before use — has a passing test for every step.
 
 **M4 Orders and payments** — **complete 2026-12-21.** Both exit criteria met: every spec section 9
 failure row has a passing test, and an end-to-end purchase ran against live Stripe test mode.
@@ -75,6 +77,102 @@ Getting that second one to pass took fixing three critical defects the suite had
       have the organization, no venue, and every scan answering `WrongVenue` on a machine that
       looks correctly seeded.
 
+- [x] **Refunds against the frozen breakdown (invariant 4).** Three steps in the order spec
+      section 11 gives them, and the order is the point: the tickets are invalidated and the
+      refund row written in one transaction *before* the provider is called. A crash in between
+      leaves a `Pending` refund that retries under the same idempotency key — the refund's own id
+      — rather than a valid admission for money already returned. A line of four at 25.00 refunds
+      25.00 a ticket even if the product now sells at 30.00, because the amount comes from
+      `OrderLine.UnitPrice` and never from the pricing engine.
+
+      Per-product policy: `RefundCutoffHours` (null is "no cutoff", which is not the same as zero)
+      and `RefundFee`. Authority is a port, `IRefundAuthority`, implemented in the API where roles
+      are known — Support within 500.00, Finance without limit — so the use case stays testable
+      without a principal. A refused refund changes nothing. A refund the provider refuses leaves
+      the tickets invalid and the row `Failed`, which is the finance queue: money is owed, not
+      tickets.
+
+- [x] **Voids.** No money moves, deliberately: withdrawing an admission and returning its price
+      are different authorisations, and one role doing both by accident is what spec section 11
+      separates them to prevent. A void returns the promo-code use; a refund does not
+      (maintainer's decision) — a void means the sale never really happened. Units go back while
+      the slot is still ahead.
+
+      Two fixes the tests drove out: `[Required]` on the reason DTO gave 400 where the contract
+      says 422, and voiding a redeemed ticket reported "not voidable" because the status check ran
+      before the redemption check. Redemption is now checked first in all three transitions, so
+      the reason a used ticket cannot be withdrawn is the reason reported.
+
+- [x] **Exchanges between slots, including upcharges.** Surrender, re-price, re-issue: the
+      surrendered admissions are marked `Exchanged` and new ones issued against the target slot,
+      with `ExchangedFromTicketId` keeping the chain. A difference in the buyer's favour is a
+      refund; a difference owed is a second payment intent, so `Payment` gained a `PaymentPurpose`
+      (`OrderCheckout` or `ExchangeTopUp`) and the webhook takes the top-up branch instead of
+      trying to confirm an order that is already confirmed.
+
+      The audit entry on that path exposed the sixth ADR 0007 instance: `IAuditLog.Record` reads
+      the organization and actor from ambient context, and the provider webhook is anonymous, so
+      the row had neither and the insert threw a 500. `RecordFor` now takes both explicitly and
+      attributes the entry to `payment-webhook`.
+
+- [x] **Offline manifest and batch upload (spec section 10).** `GET /slots/{id}/manifest` hands a
+      scanner every admission's state plus the organization's public verification keys, so a gate
+      with no network can verify signatures from the manifest alone. `?since=` returns only what
+      changed, against an `UpdatedAt` watermark the response itself carries.
+
+      `POST /redemptions/batch` applies queued scans **in `ScannedAt` order, not upload order**, so
+      spec section 10's "the earliest scan wins and the duplicate is flagged" holds even for a
+      device that serialised its queue backwards. Unreadable scans — a device offline for hours
+      reads car park passes and supermarket codes — are recorded with their outcome and do not
+      fail the batch the real admissions are in.
+
+      Across batches the rule is honoured only as far as it honestly can be, and the limitation is
+      recorded rather than hidden: if another device already uploaded an admission for the same
+      ticket, this scan is flagged a duplicate even when its own timestamp is earlier.
+      Re-attributing an admission would rewrite a gate report somebody may already have read, and
+      the clocks those timestamps come from are not synchronised anyway. Both scans appear in the
+      report with their own times, so a human can see which gate was first.
+
+      Both endpoints scope to the device's venue from its token. My first version of the test set
+      `TenantOverride`, which masked that claim — ADR 0007's own trap, in a test written after the
+      ADR. All five tests answered 403 until the override came out, which is the ADR working.
+
+- [x] **Slot cancellation (spec section 11).** `POST /slots/{id}/cancel` answers **202**: the slot
+      stops selling and `slot.cancelled` is queued in the same transaction, but voiding every
+      ticket and refunding every order runs in the worker, in batches of 100. A sold-out slot
+      carries thousands of admissions and as many provider calls; one transaction across all of
+      them fails at the first refusal with no record of what already succeeded.
+
+      Progress is a `SlotCancellation` row, readable at `GET /slots/{id}/cancellation` — spec
+      section 11 asks for it, and an operator who has just called off a sold-out show will ask how
+      far it has got. A count in a log file is not an answer anybody can act on. Cancelling an
+      already-cancelled slot returns the existing progress rather than starting a second clean-up,
+      because the obvious reaction to a slow request is to send it again.
+
+      Each batch commits the voids, the returned units and the `Pending` refunds together, then
+      calls the provider — the same ordering as a single refund, for the same reason. Redeemed
+      admissions are **excluded from the batch query** rather than skipped after loading: they
+      cannot be voided, so leaving them in would hand every pass the same unvoidable rows, and a
+      full batch of them would never finish. Completion is a short batch, so the final pass never
+      declares victory on a count it only assumed.
+
+      The clean-up charges no fee — the venue called the event off, so keeping part of the buyer's
+      money for the privilege would be indefensible — and skips an order a support agent already
+      refunded in full rather than refunding it twice.
+
+#### Fixed 2026-12-22: the promo-code return bound the ambient tenant — ADR 0007, seventh instance
+
+Writing the slot-cancellation job surfaced it. `IPromoCodeStore.ReturnForOrderAsync` bound
+`@OrganizationId` from `ITenantContext`, and the job has no tenant, so the statement would have
+matched zero rows and returned zero — which is also exactly what "this order used no promo code"
+looks like. An undercounted campaign has **no symptom anyone would notice**, unlike the M4 hold
+defect that at least threw. The organization is now an explicit parameter on the port, taken from
+the ticket or order the caller already loaded, as `ConvertHoldAsync` and `ReleaseHoldAsync` were
+fixed in M4.
+
+Found by reading the implementation before calling it rather than by a failing test, which is the
+uncomfortable part: nothing in the suite would have caught it.
+
 #### Fixed 2026-12-22: a duplicate webhook delivery answered 500
 
 Found in a real Stripe run, not a test. Two deliveries of one `payment_intent.succeeded` arrived
@@ -105,7 +203,34 @@ left open rather than papered over with a role check that would also lock out th
 Recorded here because the authorization on these two endpoints is **not** finished, and reading it
 as finished would be the mistake.
 
-641 tests green (234 unit, 407 integration), `dotnet build -warnaserror` clean,
+#### Known gap: a refund left `Pending` by a crash has nothing that retries it
+
+Every refund path — single, exchange, slot cancellation — writes the row, commits, then calls the
+provider. That ordering is deliberate and is what makes a crash *recoverable*: the id is the
+provider's idempotency key, so the call can safely be made again. But nothing makes it again.
+`IRefundRepository.ListFailedAsync` is the finance queue for refunds the provider **refused**; a
+refund still `Pending` because the host died between the commit and the call is in no queue at
+all, and the order already reads as refunded so no later pass will try.
+
+The fix is a reconciler pass over `Pending` refunds older than a few minutes, which belongs
+alongside the other reconcilers in M6 rather than bolted onto M5. Recorded here because the
+window is real, small, and silent: the buyer's tickets are void and their money has not moved.
+
+#### Known gap: `MaxRedemptions` is always 1
+
+The aggregate, the guarded `UPDATE` and the manifest all carry `MaxRedemptions` and the
+three-entry case is tested directly, but nothing configures it: `TicketType` has no multi-entry
+setting, so every issued ticket gets 1. Multi-day and multi-entry passes are a product-catalogue
+feature, not a ticket one, and belong with the per-product entry window that is also still
+missing.
+
+#### Known gap: no per-product entry window
+
+`ValidFrom`/`ValidTo` come from the slot's own start and end. A venue that admits from an hour
+before doors, or a day pass valid until closing, cannot express that yet — the setting would live
+on `Product`, and adding it now would change the catalogue schema outside this milestone.
+
+715 tests green (274 unit, 441 integration), `dotnet build -warnaserror` clean,
 `dotnet format` clean.
 
 ### Fixed 2026-12-21: three defects found by running the Stripe demo by hand
@@ -560,7 +685,7 @@ Deferred deliberately, each with the milestone that picks it up:
 | M2 Catalog and admin | Complete 2026-12-19. Exit criterion met. |
 | M3 Inventory and pricing | Complete 2026-12-19. Exit criterion met. |
 | M4 Orders and payments | Complete 2026-12-21. Both exit criteria met; Stripe test-mode purchase verified live. |
-| M5 Tickets and after-sale | Next |
+| M5 Tickets and after-sale | All 8 slices implemented 2026-12-22. Exit criterion tested end to end; three known gaps recorded above. |
 | M6 Channels and readiness | Not started |
 
 ## Decisions made
@@ -572,6 +697,8 @@ Recorded here when small; as an ADR in `docs/design/adr/` when they shape the ar
 | 2026-12-21 | Barcodes signed with per-organization ECDSA P-256 keys, private halves wrapped under a configured master key | Maintainer's choice over one service-level key. A single key makes every tenant's admissions forgeable from one secret, which matters more than usual here because an offline gate trusts the signature and its manifest and nothing else. Wrapping shifts the problem to one master key rather than removing it; a KMS is the destination and `ITicketSigner` is the seam. See [ADR 0008](design/adr/0008-barcode-signing-keys.md). |
 | 2026-12-21 | Tickets are issued inside the transaction that confirms the order | Spec §9 step 6, against an M4 note that said issuance would hang off the `order.confirmed` event. Event-driven issuance leaves a window where a buyer holds a confirmed order with nothing to scan, and nothing to reconcile if the consumer never runs. All three confirming paths issue: webhook, zero-total checkout, reconciler. |
 | 2026-12-22 | Gate tokens carry `venue_id`, and the redemption statement binds the venue from the claim | Maintainer's choice over modelling a device registry now or shipping without the guard. Spec §10 assumes a device-to-venue mapping that did not exist. Binding from the request body would let a scanner admit any venue's tickets by asking, which is the whole thing the guard prevents. A device registry is the better long-term answer and is deferred to M6, where partner onboarding needs one anyway. |
+| 2026-12-22 | Slot cancellation answers 202 and the clean-up is a worker job with a readable progress row | Spec §11 specifies batches of 100 and progress readable through the admin API, which only works if the request and the work are separate records. A synchronous cancel would hold one transaction across thousands of provider calls and leave nothing behind when the first refused. The cancellation row is also what makes a retry safe: progress is the tickets' own status, so a pass that dies mid-batch resumes exactly where it stopped. |
+| 2026-12-22 | A cancelled slot's clean-up charges no refund fee and ignores the per-product cutoff | The product's `RefundFee` and `RefundCutoffHours` exist to price a buyer changing their mind. Applying them when the venue calls the event off would charge people for the venue's own decision, and a cutoff would refuse refunds outright on exactly the slots that most need them. |
 | 2026-12-15 | SQL Server 2022, not PostgreSQL | Pinned in CLAUDE.md. Closes spec §14 open question. `rowversion` and the §6 `UPDATE ... OUTPUT` hold statement are T-SQL. |
 | 2026-12-15 | Keycloak (self-hosted) for OIDC | Pinned in CLAUDE.md compose stack. Closes spec §14 open question. |
 | 2026-12-15 | Microsoft.* packages held on the 10.x line | The 11.x line targets `net11.0` and will not restore against this repo's `net10.0`. |
