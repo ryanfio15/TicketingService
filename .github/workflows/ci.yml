@@ -159,6 +159,10 @@ jobs:
   # nothing, because the work falls through. An empty shard exits 8 ("zero tests ran") and fails
   # the job, so a filter that matches nothing is loud rather than green.
   integration-tests:
+    # Named explicitly, or GitHub builds the title from every matrix value and the whole filter
+    # string lands in it -- unreadable in the checks list, and unusable in branch protection,
+    # where the name becomes an identifier that changes whenever a filter does.
+    name: integration-tests (${{ matrix.name }})
     runs-on: ubuntu-latest
     # Generous on purpose. The full suite's true duration on a runner is still unknown -- it was
     # cancelled before finishing -- so a quarter of it cannot be sized honestly yet. Tighten once

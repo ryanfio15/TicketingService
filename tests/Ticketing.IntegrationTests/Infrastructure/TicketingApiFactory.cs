@@ -43,6 +43,28 @@ public sealed class TicketingApiFactory : WebApplicationFactory<Program>
     static TicketingApiFactory() =>
         Environment.SetEnvironmentVariable("DOTNET_hostBuilder__reloadConfigOnChange", "false");
 
+    /// <summary>
+    /// Redis the hosts this factory builds should use. Set once by <see cref="DatabaseFixture"/>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Static because a host is built per test and none of them can reach the collection fixture,
+    /// while every one of them needs the container rather than <c>appsettings.json</c>'s
+    /// <c>localhost:6379</c>.
+    /// </para>
+    /// <para>
+    /// This exists because leaving the default in place does not fail, it lies. A developer
+    /// running `docker compose up -d` has Redis on 6379, so the suite passed locally while every
+    /// API host quietly used the compose container instead of the fixture's; on a runner nothing
+    /// listens there, the rate limiter fails open as designed, and the five RateLimitingTests
+    /// cases that assert a 429 failed — after every rate-limited request had spent the
+    /// five-second Redis backlog timeout, which turned one shard into a 28-minute job. The
+    /// environment supplied the value and the tests never noticed, which is the hazard ADR 0007
+    /// is about.
+    /// </para>
+    /// </remarks>
+    public static string? RedisConnectionString { get; set; }
+
     /// <summary>Signing key used only by this factory. Must be at least 256 bits for HS256.</summary>
     public const string SigningKey = "integration-test-signing-key-which-is-long-enough-for-hs256";
 
@@ -198,6 +220,13 @@ public sealed class TicketingApiFactory : WebApplicationFactory<Program>
                 // with the container.
                 ["Signing:MasterKey"] = "integration-test-signing-master-key-not-a-secret",
             };
+
+            // Before the per-test overrides, so a test that wants a deliberately unreachable
+            // Redis -- proving the limiter fails open -- can still say so.
+            if (RedisConnectionString is not null)
+            {
+                settings["ConnectionStrings:Redis"] = RedisConnectionString;
+            }
 
             foreach (var (key, value) in ConfigurationOverrides)
             {
