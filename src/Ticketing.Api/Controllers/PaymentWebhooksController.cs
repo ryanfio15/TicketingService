@@ -1,6 +1,7 @@
 using Asp.Versioning;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Ticketing.Application.Payments;
 using Ticketing.Domain.Payments;
 
@@ -26,6 +27,14 @@ namespace Ticketing.Api.Controllers;
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/webhooks/payments/{provider}")]
 [AllowAnonymous]
+// Deliberately exempt from the anonymous per-IP limit. A provider delivers from a small pool of
+// addresses and can burst well past 60/min after an outage, so that limit would start refusing
+// payment events: they would be retried, but a 429 is indistinguishable to the provider from us
+// being broken, and the backlog would grow faster than it drained. The endpoint is already
+// protected by HMAC signature verification and by the inbox's unique index, which are stronger
+// guarantees than a rate limit anyway. Volumetric defence belongs at the reverse proxy
+// (spec section 5).
+[DisableRateLimiting]
 public sealed class PaymentWebhooksController(
     PaymentWebhookService webhooks) : TicketingControllerBase
 {

@@ -1,4 +1,5 @@
 using Ticketing.Application.Abstractions;
+using Ticketing.Application.Channels;
 using Ticketing.Application.Common;
 using Ticketing.Application.Inventory;
 using Ticketing.Application.Pricing;
@@ -12,6 +13,7 @@ namespace Ticketing.Application.Orders;
 /// (docs/design/phase1.md section 9).
 /// </summary>
 /// <param name="carts">Cart persistence.</param>
+/// <param name="channelGuard">The Channels module's answer to whether this channel may sell.</param>
 /// <param name="inventory">Hold placement and release.</param>
 /// <param name="quotes">Pricing, so a line can show a price when it is added.</param>
 /// <param name="unitOfWork">Commit point.</param>
@@ -19,6 +21,7 @@ namespace Ticketing.Application.Orders;
 /// <param name="timeProvider">The clock.</param>
 public sealed class CartService(
     ICartRepository carts,
+    IChannelGuard channelGuard,
     InventoryService inventory,
     QuoteService quotes,
     IUnitOfWork unitOfWork,
@@ -34,6 +37,21 @@ public sealed class CartService(
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
+
+        // Suspending a channel rejects new carts immediately (spec section 8). This is the only
+        // place that check belongs: later steps act on a cart that already holds inventory, and
+        // refusing them would strand units and possibly a payment to no benefit.
+        var policy = await channelGuard
+            .ForNewCartAsync(
+                tenantContext.OrganizationId,
+                tenantContext.ChannelId,
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        if (policy.IsFailure)
+        {
+            return Result<CartResponse>.Failure(policy.Error);
+        }
 
         var cart = Cart.Open(
             tenantContext.OrganizationId,
@@ -101,6 +119,28 @@ public sealed class CartService(
         if (cart.Status != CartStatus.Open)
         {
             return Result<CartResponse>.Failure(CartErrors.NotOpen);
+        }
+
+        // The channel's per-order cap, checked against the basket this line would make rather
+        // than against the line alone, and from the cart's own channel rather than the caller's
+        // claim: the cart bound its channel when it opened, and that is what it will be checked
+        // out on. The catalogue and sales-window checks live on the hold path, where the slot is
+        // known.
+        var policy = await channelGuard
+            .ResolveAsync(cart.OrganizationId, cart.ChannelId, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (policy.IsFailure)
+        {
+            return Result<CartResponse>.Failure(policy.Error);
+        }
+
+        var basketAfterAdd = cart.Items.Sum(item => item.Quantity) + request.Quantity;
+
+        var withinLimit = channelGuard.WithinOrderLimit(policy.Value, basketAfterAdd);
+        if (withinLimit.IsFailure)
+        {
+            return Result<CartResponse>.Failure(withinLimit.Error);
         }
 
         // Priced before the hold, so a basket that cannot be priced never takes inventory out of

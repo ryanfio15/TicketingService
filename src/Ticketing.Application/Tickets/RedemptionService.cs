@@ -10,6 +10,7 @@ namespace Ticketing.Application.Tickets;
 /// <param name="signer">Barcode verification.</param>
 /// <param name="tenantContext">The device's venue, from its token.</param>
 /// <param name="unitOfWork">Commits the audit row.</param>
+/// <param name="metrics">Business metrics (spec section 13).</param>
 /// <param name="timeProvider">Clock.</param>
 public sealed class RedemptionService(
     ITicketRedemptionRepository redemptions,
@@ -17,6 +18,7 @@ public sealed class RedemptionService(
     ITicketSigner signer,
     ITenantContext tenantContext,
     IUnitOfWork unitOfWork,
+    TicketingMetrics metrics,
     TimeProvider timeProvider)
 {
     /// <summary>Scans a ticket.</summary>
@@ -231,6 +233,14 @@ public sealed class RedemptionService(
         scans.Add(row.Value);
 
         await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+        // Recorded here rather than at each call site, so every outcome is counted exactly once
+        // and a new refusal reason cannot be added without the dashboard seeing it. A dry run is
+        // excluded: it is a device asking a question, not somebody at a gate.
+        if (!request.DryRun)
+        {
+            metrics.Redemption(result.ToString());
+        }
 
         var firstScan = ticketId is null || result != RedemptionResult.AlreadyRedeemed
             ? null

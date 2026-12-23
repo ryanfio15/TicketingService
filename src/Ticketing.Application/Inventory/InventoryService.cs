@@ -2,6 +2,7 @@ using Ticketing.Application.Abstractions;
 using Ticketing.Application.Catalog.Products;
 using Ticketing.Application.Catalog.Slots;
 using Ticketing.Application.Catalog.TicketTypes;
+using Ticketing.Application.Channels;
 using Ticketing.Domain.Auditing;
 using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Common;
@@ -15,6 +16,8 @@ namespace Ticketing.Application.Inventory;
 /// <param name="products">Product persistence, for the product's configured hold duration.</param>
 /// <param name="ticketTypes">Ticket type persistence, for per-order quantity limits.</param>
 /// <param name="availability">Short-lived cache in front of availability reads.</param>
+/// <param name="channelGuard">The Channels module's answer to what this channel may sell.</param>
+/// <param name="metrics">Business metrics (spec section 13).</param>
 /// <param name="currentActor">Who is acting, recorded on a capacity change.</param>
 /// <remarks>
 /// Note the absence of <c>IAuditLog</c> and <c>IUnitOfWork</c>. A capacity change writes its own
@@ -29,6 +32,8 @@ public sealed class InventoryService(
     IProductRepository products,
     ITicketTypeRepository ticketTypes,
     IAvailabilityCache availability,
+    IChannelGuard channelGuard,
+    TicketingMetrics metrics,
     ICurrentActor currentActor,
     ITenantContext tenantContext,
     TimeProvider timeProvider)
@@ -70,9 +75,32 @@ public sealed class InventoryService(
         // last seat for the duration of the round trip.
         if (!slot.IsOnSale(now))
         {
+            metrics.HoldRefused(
+                slot.Status == SlotStatus.Cancelled ? "slot_cancelled" : "not_on_sale");
+
             return Result<HoldResponse>.Failure(slot.Status == SlotStatus.Cancelled
                 ? SlotErrors.CancelledIsReadOnly
                 : InventoryErrors.NotOnSale);
+        }
+
+        // The channel's own restrictions, checked here for the same reason and in the same place
+        // as the slot's: before any units move (spec section 8). A suspended channel is not
+        // refused here — suspension stops new carts, and by this point the buyer already has one.
+        var policy = await channelGuard
+            .ResolveAsync(tenantContext.OrganizationId, tenantContext.ChannelId, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (policy.IsFailure)
+        {
+            return Result<HoldResponse>.Failure(policy.Error);
+        }
+
+        var maySell = channelGuard.MaySellSlot(policy.Value, slot.ProductId, slot.StartsAt, now);
+        if (maySell.IsFailure)
+        {
+            metrics.HoldRefused("channel_rules");
+
+            return Result<HoldResponse>.Failure(maySell.Error);
         }
 
         var ticketType = await ticketTypes
@@ -110,7 +138,13 @@ public sealed class InventoryService(
             .GetAsync(slot.ProductId, cancellationToken)
             .ConfigureAwait(false);
 
-        var holdMinutes = product?.HoldMinutes ?? Product.DefaultHoldMinutes;
+        // The channel may shorten or lengthen it within the same 60-minute ceiling the product
+        // obeys (spec section 8): a box office wants a short hold because the buyer is standing
+        // there, a partner filling in a long booking form wants longer. The ceiling is enforced
+        // by Channel itself, so no configuration reaching here can exceed it.
+        var holdMinutes = policy.Value?.HoldMinutesOverride
+            ?? product?.HoldMinutes
+            ?? Product.DefaultHoldMinutes;
 
         // Try each pool in turn: the channel's own allotment first, then the shared pool if the
         // allotment permits fallback. One statement per pool, each atomic -- never a read of both
@@ -149,6 +183,12 @@ public sealed class InventoryService(
         {
             // Every pool refused. The expected answer when someone else got there first, or when
             // an allotment is exhausted and has no fallback -- not an exception.
+            //
+            // Counted, because the ratio of this to holds.placed is the sold-out rate spec
+            // section 13 asks for, and it is the number that says whether capacity or pricing
+            // needs looking at.
+            metrics.HoldRefused("insufficient");
+
             return Result<HoldResponse>.Failure(InventoryErrors.Insufficient);
         }
 
@@ -156,6 +196,8 @@ public sealed class InventoryService(
         // buyers most need to see, and waiting out the TTL would keep offering units that are
         // gone.
         await availability.EvictAsync(slotId, cancellationToken).ConfigureAwait(false);
+
+        metrics.HoldPlaced(request.Quantity);
 
         return Result<HoldResponse>.Success(new HoldResponse(
             placement.HoldId,

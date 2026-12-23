@@ -3,15 +3,20 @@ using Ticketing.Application.Abstractions;
 using Ticketing.Domain.Admin;
 using Ticketing.Domain.Auditing;
 using Ticketing.Domain.Catalog;
+using Ticketing.Domain.Channels;
 using Ticketing.Domain.Idempotency;
 using Ticketing.Domain.Inventory;
 using Ticketing.Domain.Messaging;
 using Ticketing.Domain.Orders;
 using Ticketing.Domain.Organizations;
+using Ticketing.Domain.Partners;
 using Ticketing.Domain.Payments;
 using Ticketing.Domain.Pricing;
+using Ticketing.Domain.Reconciliation;
+using Ticketing.Domain.Reporting;
 using Ticketing.Domain.Tickets;
 using Ticketing.Domain.Venues;
+using Ticketing.Domain.Webhooks;
 
 namespace Ticketing.Infrastructure.Persistence;
 
@@ -36,6 +41,21 @@ public sealed class TicketingDbContext : DbContext
 
     /// <summary>Venues.</summary>
     public DbSet<Venue> Venues => Set<Venue>();
+
+    /// <summary>Routes to market. Every sale belongs to one (spec section 8).</summary>
+    public DbSet<Channel> Channels => Set<Channel>();
+
+    /// <summary>Resellers that sell through their own channel (spec section 12.6).</summary>
+    public DbSet<Partner> Partners => Set<Partner>();
+
+    /// <summary>Events owed to subscribers, with their retry state (spec section 8).</summary>
+    public DbSet<WebhookDelivery> WebhookDeliveries => Set<WebhookDelivery>();
+
+    /// <summary>Daily sales summaries that reports read instead of the order tables.</summary>
+    public DbSet<SalesRollup> SalesRollups => Set<SalesRollup>();
+
+    /// <summary>Reconciliation discrepancies awaiting Finance (spec section 12.7).</summary>
+    public DbSet<ReconciliationFinding> ReconciliationFindings => Set<ReconciliationFinding>();
 
     /// <summary>Sellable products.</summary>
     public DbSet<Product> Products => Set<Product>();
@@ -132,6 +152,33 @@ public sealed class TicketingDbContext : DbContext
         // rather than processing everything.
         modelBuilder.Entity<Organization>().HasQueryFilter(o => o.Id == CurrentOrganizationId);
         modelBuilder.Entity<Venue>().HasQueryFilter(v => v.OrganizationId == CurrentOrganizationId);
+
+        // Channels are filtered for administration. Resolving the channel a caller's token names
+        // deliberately bypasses it, because the selling paths include ones with no ambient
+        // tenant; that query binds the organization explicitly instead (see ChannelRepository).
+        modelBuilder.Entity<Channel>().HasQueryFilter(c => c.OrganizationId == CurrentOrganizationId);
+
+        // Partners are filtered for administration. Reading one's webhook for delivery bypasses
+        // it, because the worker has no tenant; that query binds the organization explicitly.
+        modelBuilder.Entity<Partner>().HasQueryFilter(p => p.OrganizationId == CurrentOrganizationId);
+
+        // Webhook deliveries are filtered for the admin API. The worker's fan-out and dispatch
+        // passes bypass it deliberately -- they run for every tenant at once and carry the
+        // organization on each row, so nothing downstream has to infer it.
+        modelBuilder.Entity<WebhookDelivery>()
+            .HasQueryFilter(d => d.OrganizationId == CurrentOrganizationId);
+
+        // Rollups are filtered for anything that reads them through EF. The reports and the
+        // rebuild are hand-written SQL on their own connections and scope by an explicit
+        // parameter, as every other Dapper path in this system does.
+        modelBuilder.Entity<SalesRollup>()
+            .HasQueryFilter(r => r.OrganizationId == CurrentOrganizationId);
+
+        // Findings are filtered for the admin read. The daily job bypasses it deliberately: it
+        // compares every tenant's records against the provider in one pass, and attributes each
+        // finding from the row it came from.
+        modelBuilder.Entity<ReconciliationFinding>()
+            .HasQueryFilter(f => f.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<Product>().HasQueryFilter(p => p.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<TicketType>().HasQueryFilter(t => t.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<Slot>().HasQueryFilter(s => s.OrganizationId == CurrentOrganizationId);

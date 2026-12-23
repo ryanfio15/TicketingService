@@ -53,6 +53,15 @@ public static class ApiVersioningExtensions
                 "Generic ticketing backbone: create, sell, issue and validate tickets for "
                 + "anything with limited capacity.";
 
+            // The framework fills `servers` with whatever address this process happened to bind,
+            // which makes the document differ between a developer's machine, CI and production
+            // while describing an identical API. Replaced with a relative server so the contract
+            // records what the API *is* rather than where it was generated -- without this the
+            // committed openapi/v1.json drifts on every run and the CI contract check is
+            // unusable. A relative URL is valid OpenAPI and resolves against wherever the
+            // document was fetched from, which is what a client wants anyway.
+            document.Servers = [new OpenApiServer { Url = "/" }];
+
             document.Components ??= new OpenApiComponents();
             document.Components.SecuritySchemes ??=
                 new Dictionary<string, IOpenApiSecurityScheme>(StringComparer.Ordinal);

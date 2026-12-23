@@ -43,6 +43,28 @@ public sealed class TicketingApiFactory : WebApplicationFactory<Program>
     static TicketingApiFactory() =>
         Environment.SetEnvironmentVariable("DOTNET_hostBuilder__reloadConfigOnChange", "false");
 
+    /// <summary>
+    /// Redis the hosts this factory builds should use. Set once by <see cref="DatabaseFixture"/>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Static because a host is built per test and none of them can reach the collection fixture,
+    /// while every one of them needs the container rather than <c>appsettings.json</c>'s
+    /// <c>localhost:6379</c>.
+    /// </para>
+    /// <para>
+    /// This exists because leaving the default in place does not fail, it lies. A developer
+    /// running `docker compose up -d` has Redis on 6379, so the suite passed locally while every
+    /// API host quietly used the compose container instead of the fixture's; on a runner nothing
+    /// listens there, the rate limiter fails open as designed, and the five RateLimitingTests
+    /// cases that assert a 429 failed — after every rate-limited request had spent the
+    /// five-second Redis backlog timeout, which turned one shard into a 28-minute job. The
+    /// environment supplied the value and the tests never noticed, which is the hazard ADR 0007
+    /// is about.
+    /// </para>
+    /// </remarks>
+    public static string? RedisConnectionString { get; set; }
+
     /// <summary>Signing key used only by this factory. Must be at least 256 bits for HS256.</summary>
     public const string SigningKey = "integration-test-signing-key-which-is-long-enough-for-hs256";
 
@@ -69,6 +91,22 @@ public sealed class TicketingApiFactory : WebApplicationFactory<Program>
     /// rather than the web layer.
     /// </remarks>
     public TestTenantContext? TenantOverride { get; set; }
+
+    /// <summary>
+    /// Replaces the host's clock, for tests that have to cross a time boundary.
+    /// </summary>
+    /// <remarks>
+    /// A dependency substitution rather than a configuration one, so it is on the right side of
+    /// ADR 0007's line: <c>FakeTimeProvider</c> answers the same contract <c>TimeProvider.System</c>
+    /// does. CLAUDE.md requires it outright — waiting on the real clock for a 24-hour webhook
+    /// retry window is not a test anybody would run.
+    ///
+    /// Only use it where the data under test also comes from the injected clock. Where a column
+    /// was written by the database or by an earlier real-clock call, moving the service's clock
+    /// creates a disagreement and the test asserts against that instead of the real comparison —
+    /// which is why <c>OrderReconcilerTests</c> ages its rows rather than setting this.
+    /// </remarks>
+    public TimeProvider? Clock { get; set; }
 
     /// <summary>Mints a signed token for the given claims.</summary>
     /// <param name="organizationId">Value of the org_id claim, if any.</param>
@@ -183,6 +221,13 @@ public sealed class TicketingApiFactory : WebApplicationFactory<Program>
                 ["Signing:MasterKey"] = "integration-test-signing-master-key-not-a-secret",
             };
 
+            // Before the per-test overrides, so a test that wants a deliberately unreachable
+            // Redis -- proving the limiter fails open -- can still say so.
+            if (RedisConnectionString is not null)
+            {
+                settings["ConnectionStrings:Redis"] = RedisConnectionString;
+            }
+
             foreach (var (key, value) in ConfigurationOverrides)
             {
                 settings[key] = value;
@@ -196,6 +241,11 @@ public sealed class TicketingApiFactory : WebApplicationFactory<Program>
             if (TenantOverride is not null)
             {
                 services.AddScoped<ITenantContext>(_ => TenantOverride);
+            }
+
+            if (Clock is not null)
+            {
+                services.AddSingleton(Clock);
             }
         });
     }

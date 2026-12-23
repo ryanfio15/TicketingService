@@ -1,7 +1,9 @@
 using Asp.Versioning;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Ticketing.Api.Authentication;
+using Ticketing.Api.RateLimiting;
 using Ticketing.Application.Inventory;
 
 namespace Ticketing.Api.Controllers;
@@ -20,6 +22,7 @@ namespace Ticketing.Api.Controllers;
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}")]
 [Authorize]
+[EnableRateLimiting(RateLimitPolicies.Read)]
 public sealed class InventoryController(InventoryService inventory) : TicketingControllerBase
 {
     /// <summary>Reads how many units of a slot remain.</summary>

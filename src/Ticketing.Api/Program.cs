@@ -1,4 +1,5 @@
 using System.Globalization;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Scalar.AspNetCore;
 using Serilog;
 using Ticketing.Api.Authentication;
@@ -6,6 +7,8 @@ using Ticketing.Api.Configuration;
 using Ticketing.Api.Errors;
 using Ticketing.Api.Idempotency;
 using Ticketing.Api.Middleware;
+using Ticketing.Api.Observability;
+using Ticketing.Api.RateLimiting;
 using Ticketing.Api.Serialization;
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Orders;
@@ -62,6 +65,16 @@ try
     builder.Services.AddTicketingApiVersioning();
     builder.Services.AddTicketingAuthentication(builder.Configuration, builder.Environment);
     builder.Services.AddTicketingHealthChecks();
+    builder.Services.AddTicketingRateLimiting(builder.Configuration);
+    builder.Services.AddTicketingTelemetry(builder.Configuration, "ticketing-api");
+
+    // Spec section 13's 1 MB request limit. Set on the server rather than per endpoint, because
+    // the point is to reject an oversized body before it is buffered -- a per-action attribute
+    // runs after model binding has already read it. The largest legitimate request is an offline
+    // scan batch, which is a few hundred kilobytes of codes at the batch cap, so 1 MB leaves
+    // headroom without inviting anybody to post a file.
+    builder.Services.Configure<KestrelServerOptions>(kestrel =>
+        kestrel.Limits.MaxRequestBodySize = 1024 * 1024);
 
     builder.Services.AddTicketingSeeding(builder.Configuration);
     builder.Services.AddInfrastructure(builder.Configuration);
@@ -93,6 +106,10 @@ try
     // logs and returns the same id.
     app.UseMiddleware<CorrelationIdMiddleware>();
 
+    // Before the exception handler, so even a 500 carries them. A response that fails on the way
+    // out is exactly the one most likely to echo something back.
+    app.UseMiddleware<SecurityHeadersMiddleware>();
+
     app.UseExceptionHandler();
 
     // Serilog's request log replaces the framework's several-lines-per-request output and
@@ -113,8 +130,14 @@ try
     // succeed. It has to come after authentication because it keys off the token's subject.
     app.UseMiddleware<UserStatusMiddleware>();
 
-    // The rate limiter lands here in M6, between authentication and authorization, so limits
-    // can be partitioned by client_id.
+    // Between authentication and authorization, so limits partition by client_id (spec
+    // section 5) and a withdrawn user has already been refused above.
+    //
+    // The tier lookup runs first because the limiter's partition selection is synchronous and
+    // reading a channel's tier is I/O; this awaits it properly and parks the answer.
+    app.UseMiddleware<RateLimitTierMiddleware>();
+    app.UseRateLimiter();
+
     app.UseAuthorization();
 
     app.MapControllers();

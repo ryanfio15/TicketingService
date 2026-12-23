@@ -21,6 +21,21 @@ public sealed record PaymentIntentResult(
 /// <param name="Amount">How much was refunded.</param>
 public sealed record RefundResult(string ProviderRefundRef, Money Amount);
 
+/// <summary>One movement of money as the provider records it (spec section 12.7).</summary>
+/// <param name="ProviderRef">
+/// The payment this settlement belongs to, so it can be matched against this system's record.
+/// </param>
+/// <param name="ProviderTransactionRef">The provider's own id for the movement itself.</param>
+/// <param name="Amount">How much moved. Negative for a refund.</param>
+/// <param name="IsRefund">Whether this was money going back rather than being taken.</param>
+/// <param name="OccurredAt">When the provider says it moved.</param>
+public sealed record ProviderSettlement(
+    string ProviderRef,
+    string ProviderTransactionRef,
+    Money Amount,
+    bool IsRefund,
+    DateTimeOffset OccurredAt);
+
 /// <summary>What a provider webhook turned out to be.</summary>
 /// <param name="EventId">The provider's event identifier, used to deduplicate deliveries.</param>
 /// <param name="EventType">The provider's event type.</param>
@@ -118,6 +133,30 @@ public interface IPaymentGateway
         string providerRef,
         Money amount,
         string idempotencyKey,
+        CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Lists the provider's own record of money moved in a window (spec section 12.7).
+    /// </summary>
+    /// <param name="from">Start of the window, inclusive.</param>
+    /// <param name="to">End of the window, exclusive.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>
+    /// What the provider says happened, or <see cref="PaymentErrors.ProviderUnavailable"/>.
+    /// </returns>
+    /// <remarks>
+    /// The daily reconciliation's first check, and the only place anything treats the provider
+    /// rather than this database as the source of truth about money that has already moved.
+    /// <c>GetStatusAsync</c> cannot answer it: that asks about a payment this system already
+    /// knows exists, and the exception worth finding is the transaction it does not.
+    ///
+    /// Unavailability is reported, never guessed at. A provider that cannot be reached must
+    /// produce no exceptions at all rather than an "everything is missing" list, which is the
+    /// same reasoning the M4 reconciler uses when it changes nothing instead of guessing.
+    /// </remarks>
+    Task<Result<IReadOnlyList<ProviderSettlement>>> ListSettlementsAsync(
+        DateTimeOffset from,
+        DateTimeOffset to,
         CancellationToken cancellationToken);
 
     /// <summary>Verifies a webhook's signature and parses it.</summary>

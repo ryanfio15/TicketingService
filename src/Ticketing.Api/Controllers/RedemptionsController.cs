@@ -1,7 +1,9 @@
 using Asp.Versioning;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Ticketing.Api.Authentication;
+using Ticketing.Api.RateLimiting;
 using Ticketing.Application.Tickets;
 
 namespace Ticketing.Api.Controllers;
@@ -14,6 +16,7 @@ namespace Ticketing.Api.Controllers;
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/redemptions")]
 [Authorize(Policy = Policies.RedeemTickets)]
+[EnableRateLimiting(RateLimitPolicies.Redeem)]
 public sealed class RedemptionsController(
     RedemptionService redemptions,
     BatchRedemptionService batches) : TicketingControllerBase

@@ -1,7 +1,9 @@
 using Asp.Versioning;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Ticketing.Api.Idempotency;
+using Ticketing.Api.RateLimiting;
 using Ticketing.Application.Orders;
 
 namespace Ticketing.Api.Controllers;
@@ -14,6 +16,7 @@ namespace Ticketing.Api.Controllers;
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/carts")]
 [Authorize]
+[EnableRateLimiting(RateLimitPolicies.Cart)]
 public sealed class CartsController(
     CartService carts,
     CheckoutService checkout) : TicketingControllerBase
@@ -192,6 +195,9 @@ public sealed class CartsController(
     /// The price moved, a hold lapsed, the cart is empty or closed, or the provider was
     /// unreachable.
     /// </response>
+    // Checkout is the expensive, money-moving step and gets its own, much tighter policy
+    // (spec section 5): 30/min rather than the 120/min a cart's own operations allow.
+    [EnableRateLimiting(RateLimitPolicies.Checkout)]
     [HttpPost("{id:guid}/checkout")]
     [Idempotent]
     [ProducesResponseType(typeof(CheckoutResponse), StatusCodes.Status202Accepted)]

@@ -218,7 +218,7 @@ Breaking any of these is a critical bug. Each must have a test that proves it.
 - [x] **M4 Orders and payments:** carts, checkout saga, idempotency store, outbox/inbox,
   Stripe adapter + fake, webhooks, reconciler. *Exit:* end-to-end purchase in Stripe test
   mode; every failure case in spec §9 has a passing test.
-- [ ] **M5 Tickets and after-sale:** issuance, signed barcodes, online/offline redemption,
+- [x] **M5 Tickets and after-sale:** issuance, signed barcodes, online/offline redemption,
   refunds, voids, exchanges, slot cancellation. *Exit:* buy → scan once → reject second
   scan → refund/exchange before use, all tested.
 - [ ] **M6 Channels and readiness:** channels, partner onboarding, rate limiting, outbound

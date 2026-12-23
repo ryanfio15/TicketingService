@@ -1,6 +1,8 @@
 using Asp.Versioning;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
+using Ticketing.Api.RateLimiting;
 using Ticketing.Application.Pricing;
 
 namespace Ticketing.Api.Controllers;
@@ -12,6 +14,7 @@ namespace Ticketing.Api.Controllers;
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/quotes")]
 [Authorize]
+[EnableRateLimiting(RateLimitPolicies.Read)]
 public sealed class QuotesController(QuoteService quotes) : TicketingControllerBase
 {
     /// <summary>Prices a basket.</summary>

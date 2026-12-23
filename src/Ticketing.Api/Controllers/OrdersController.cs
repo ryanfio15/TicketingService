@@ -1,6 +1,8 @@
 using Asp.Versioning;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
+using Ticketing.Api.RateLimiting;
 using Ticketing.Application.Common;
 using Ticketing.Application.Orders;
 using Ticketing.Application.Tickets;
@@ -21,6 +23,7 @@ namespace Ticketing.Api.Controllers;
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/orders")]
 [Authorize]
+[EnableRateLimiting(RateLimitPolicies.Read)]
 public sealed class OrdersController(OrderService orders, TicketService tickets) : TicketingControllerBase
 {
     /// <summary>Reads one order.</summary>

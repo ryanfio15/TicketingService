@@ -1,7 +1,9 @@
 using Asp.Versioning;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Ticketing.Api.Authentication;
+using Ticketing.Api.RateLimiting;
 using Ticketing.Api.Tickets;
 using Ticketing.Application.Tickets;
 
@@ -20,6 +22,7 @@ namespace Ticketing.Api.Controllers;
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/tickets")]
 [Authorize]
+[EnableRateLimiting(RateLimitPolicies.Read)]
 public sealed class TicketsController(
     TicketService tickets,
     VoidService voids) : TicketingControllerBase

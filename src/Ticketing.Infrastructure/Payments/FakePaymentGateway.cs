@@ -198,6 +198,85 @@ internal sealed class FakePaymentGateway : IPaymentGateway
             System.Text.Encoding.UTF8.GetBytes(Secret),
             System.Text.Encoding.UTF8.GetBytes(body ?? string.Empty)));
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// Reports what the fake provider believes moved: every settled intent, plus a negative
+    /// entry for anything refunded against it. The window is ignored, because the fake has no
+    /// clock of its own and a test that seeded an intent expects to see it — filtering by a
+    /// timestamp the fake never recorded would make every reconciliation test report everything
+    /// as missing.
+    ///
+    /// <see cref="HideFromSettlements"/> is how a test produces the exception that matters: a
+    /// payment this database thinks succeeded which the provider does not report.
+    /// </remarks>
+    public Task<Result<IReadOnlyList<ProviderSettlement>>> ListSettlementsAsync(
+        DateTimeOffset from,
+        DateTimeOffset to,
+        CancellationToken cancellationToken)
+    {
+        if (RefuseSettlementListing)
+        {
+            return Task.FromResult(
+                Result<IReadOnlyList<ProviderSettlement>>.Failure(
+                    PaymentErrors.ProviderUnavailable));
+        }
+
+        var settlements = new List<ProviderSettlement>();
+
+        foreach (var (providerRef, intent) in Intents)
+        {
+            if (intent.Status != PaymentStatus.Succeeded || Hidden.ContainsKey(providerRef))
+            {
+                continue;
+            }
+
+            var currency = Currency.FromCode(intent.Currency).Value;
+
+            settlements.Add(new ProviderSettlement(
+                providerRef,
+                $"txn_{providerRef}",
+                Money.Of(intent.Amount, currency),
+                IsRefund: false,
+                to.AddMinutes(-1)));
+
+            if (intent.Refunded > 0m)
+            {
+                settlements.Add(new ProviderSettlement(
+                    providerRef,
+                    $"txn_refund_{providerRef}",
+                    Money.Of(intent.Refunded, currency),
+                    IsRefund: true,
+                    to.AddMinutes(-1)));
+            }
+        }
+
+        return Task.FromResult(
+            Result<IReadOnlyList<ProviderSettlement>>.Success(settlements));
+    }
+
+    /// <summary>Whether listing settlements should report the provider as unreachable.</summary>
+    public static bool RefuseSettlementListing { get; set; }
+
+    /// <summary>
+    /// Stops a payment appearing in <see cref="ListSettlementsAsync"/>, as though the provider
+    /// had no record of it.
+    /// </summary>
+    /// <param name="providerRef">The payment to hide.</param>
+    public static void HideFromSettlements(string providerRef) => Hidden[providerRef] = true;
+
+    /// <summary>
+    /// Stops hiding anything, as though the provider's ledger had caught up.
+    /// </summary>
+    /// <remarks>
+    /// Separate from <see cref="Reset"/> because the two mean different things to a test: Reset
+    /// forgets every intent, so a payment that was hidden becomes a payment that never existed
+    /// and the discrepancy stays. This leaves the intents in place and makes them visible again,
+    /// which is what "the provider caught up" actually looks like.
+    /// </remarks>
+    public static void RevealAllSettlements() => Hidden.Clear();
+
+    private static readonly ConcurrentDictionary<string, bool> Hidden = new(StringComparer.Ordinal);
+
     /// <summary>Marks a fake intent paid, as the provider's own UI would.</summary>
     /// <param name="providerRef">The intent to settle.</param>
     /// <returns>True when the intent existed.</returns>
@@ -249,7 +328,9 @@ internal sealed class FakePaymentGateway : IPaymentGateway
     {
         Intents.Clear();
         KeyToRef.Clear();
+        Hidden.Clear();
         RefuseRefunds = false;
+        RefuseSettlementListing = false;
     }
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);

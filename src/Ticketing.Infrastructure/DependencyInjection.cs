@@ -3,6 +3,9 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Http;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using StackExchange.Redis;
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Admin;
@@ -11,26 +14,38 @@ using Ticketing.Application.Catalog.Products;
 using Ticketing.Application.Catalog.Slots;
 using Ticketing.Application.Catalog.TicketTypes;
 using Ticketing.Application.Catalog.Venues;
+using Ticketing.Application.Channels;
 using Ticketing.Application.Idempotency;
 using Ticketing.Application.Inventory;
 using Ticketing.Application.Messaging;
 using Ticketing.Application.Orders;
+using Ticketing.Application.Partners;
 using Ticketing.Application.Payments;
 using Ticketing.Application.Pricing;
+using Ticketing.Application.Reconciliation;
+using Ticketing.Application.Reporting;
 using Ticketing.Application.Tickets;
+using Ticketing.Application.Webhooks;
 using Ticketing.Domain.Pricing;
 using Ticketing.Infrastructure.Admin;
 using Ticketing.Infrastructure.Auditing;
 using Ticketing.Infrastructure.Catalog;
+using Ticketing.Infrastructure.Channels;
 using Ticketing.Infrastructure.Idempotency;
 using Ticketing.Infrastructure.Inventory;
 using Ticketing.Infrastructure.Messaging;
 using Ticketing.Infrastructure.Orders;
+using Ticketing.Infrastructure.Partners;
 using Ticketing.Infrastructure.Payments;
 using Ticketing.Infrastructure.Persistence;
 using Ticketing.Infrastructure.Persistence.Seeding;
 using Ticketing.Infrastructure.Pricing;
+using Ticketing.Infrastructure.RateLimiting;
+using Ticketing.Infrastructure.Reconciliation;
+using Ticketing.Infrastructure.Reporting;
+using Ticketing.Infrastructure.Security;
 using Ticketing.Infrastructure.Tickets;
+using Ticketing.Infrastructure.Webhooks;
 
 namespace Ticketing.Infrastructure;
 
@@ -74,6 +89,13 @@ public static class DependencyInjection
         // the composition root both the API and the worker call.
         services.TryAddSingleton(TimeProvider.System);
 
+        // Business metrics (spec section 13). Registered here rather than in either host's
+        // telemetry wiring because both hosts record them: the API when a hold is placed or a
+        // ticket scanned, the worker when a delivery is attempted. Where the numbers are
+        // *exported* is each host's own decision.
+        services.AddMetrics();
+        services.TryAddSingleton<TicketingMetrics>();
+
         // SeedOptions is bound by the composition root, not here: binding needs
         // Microsoft.Extensions.Options.ConfigurationExtensions, which the Web SDK provides to
         // the API but which this class library does not reference. See AddTicketingSeeding.
@@ -83,6 +105,9 @@ public static class DependencyInjection
         services.AddScoped<IAuditLog, EfAuditLog>();
         services.AddScoped<IAuditQuery, EfAuditQuery>();
         services.AddScoped<IVenueRepository, VenueRepository>();
+        services.AddScoped<IChannelRepository, ChannelRepository>();
+        services.AddScoped<IPartnerRepository, PartnerRepository>();
+        services.AddScoped<IWebhookDeliveryRepository, WebhookDeliveryRepository>();
         services.AddScoped<IProductRepository, ProductRepository>();
         services.AddScoped<IProductReadinessReader, ProductReadinessReader>();
         services.AddScoped<ITicketTypeRepository, TicketTypeRepository>();
@@ -142,9 +167,152 @@ public static class DependencyInjection
 
         services.AddScoped<IAvailabilityCache, RedisAvailabilityCache>();
 
+        // Rate-limit counters (spec section 5). A singleton because the RateLimiter instances the
+        // framework caches outlive any one request, so a scoped store would be captured and stop
+        // working once the first request's scope was disposed.
+        //
+        // Redis when it is configured, so one client's limit holds across every instance; the
+        // in-process store otherwise, which is honest about being per-instance rather than
+        // silently allowing several times the configured rate.
+        services.AddSingleton<IRateLimitStore>(serviceProvider =>
+        {
+            var connection = serviceProvider.GetRequiredService<RedisConnection>();
+
+            return connection.Multiplexer is null
+                ? new InProcessRateLimitStore(serviceProvider.GetRequiredService<TimeProvider>())
+                : new RedisRateLimitStore(
+                    connection,
+                    serviceProvider.GetRequiredService<ILogger<RedisRateLimitStore>>());
+        });
+
         // Application services are plain classes called directly by controllers; there is no
         // mediator indirection (CLAUDE.md).
         services.AddScoped<VenueService>();
+
+        // Channels (spec section 8). The guard is the port the selling paths in Orders use to
+        // ask this module whether a sale is allowed.
+        services.AddScoped<ChannelService>();
+        services.AddScoped<IChannelGuard, ChannelGuard>();
+
+        // Partner onboarding (spec section 12.6). The credential provisioner is selected by
+        // configuration in the composition root, because which one is right depends on whether a
+        // real identity provider is reachable -- see AddPartnerCredentialProvisioning.
+        services.AddScoped<PartnerService>();
+        services.AddSingleton<ISecretProtector, AesGcmSecretProtector>();
+
+        // Outbound webhooks (spec section 8). Fan-out and dispatch are separate passes so one
+        // slow subscriber cannot delay another's events; both are the worker's.
+        services.AddScoped<WebhookFanOutService>();
+        services.AddScoped<WebhookDispatchService>();
+        services.AddScoped<WebhookAdminService>();
+
+        // Reporting (spec section 12.7). Reports read daily rollups rather than the order tables,
+        // so no report competes with checkout for the same pages.
+        services.AddScoped<IReportingRepository, ReportingRepository>();
+        services.AddScoped<ReportService>();
+
+        // Daily reconciliation (spec section 12.7), including the stuck-refund sweep M5 deferred.
+        services.AddScoped<IReconciliationRepository, ReconciliationRepository>();
+        services.AddScoped<ReconciliationService>();
+        services.AddScoped<ReconciliationReadService>();
+
+        // A partner's endpoint is somebody else's server: a short timeout and a circuit breaker
+        // keep one unresponsive subscriber from occupying the dispatch loop (spec section 13).
+        // Retries are the delivery row's job, not the handler's -- the row is what survives a
+        // restart and what an admin can see and replay.
+        services
+            .AddHttpClient(
+                HttpWebhookSender.HttpClientName,
+                client => client.Timeout = TimeSpan.FromSeconds(10))
+            .AddStandardResilienceHandler(resilience =>
+            {
+                // The handler does not retry. Retrying here would burn attempts inside one
+                // dispatch pass, against a subscriber that is probably down for longer than the
+                // pass lasts, and none of it would be visible: the delivery row is what survives
+                // a restart, backs off over 24 hours, and an admin can see and replay. Expressed
+                // as a predicate because MaxRetryAttempts must be at least 1.
+                resilience.Retry.ShouldHandle = _ => ValueTask.FromResult(false);
+                resilience.AttemptTimeout.Timeout = TimeSpan.FromSeconds(10);
+                resilience.TotalRequestTimeout.Timeout = TimeSpan.FromSeconds(30);
+                resilience.CircuitBreaker.SamplingDuration = TimeSpan.FromSeconds(30);
+            });
+
+        // Selected by configuration, as the payment gateway is, and for the same reason: the
+        // retry, backoff and dead-letter rules cannot be exercised against a real endpoint
+        // without a web server in the test or a sleep long enough to cross a backoff window.
+        //
+        // Unlike payments, the *default* here is the real sender. A host that silently fell back
+        // to the fake would accept every delivery, mark it delivered, and send nothing — a
+        // failure with no symptom until a partner asked why they had never heard from us.
+        services.AddScoped<IWebhookSender>(serviceProvider =>
+        {
+            var sender = serviceProvider.GetRequiredService<IConfiguration>()["Webhooks:Sender"];
+
+            return string.Equals(sender, "fake", StringComparison.OrdinalIgnoreCase)
+                ? new FakeWebhookSender()
+                : new HttpWebhookSender(
+                    serviceProvider
+                        .GetRequiredService<IHttpClientFactory>()
+                        .CreateClient(HttpWebhookSender.HttpClientName),
+                    serviceProvider.GetRequiredService<TimeProvider>());
+        });
+
+        // The identity provider, selected by configuration for the same reasons the payment
+        // provider is: every automated test and most local development runs without a reachable
+        // Keycloak, and a host that cannot start is worse than one on a fake it declared.
+        // Enabled is an explicit switch rather than inferred from a present section, because
+        // treating missing configuration as "use the fake" is how a production deployment ends up
+        // issuing credentials nobody can authenticate with.
+        services
+            .AddOptions<KeycloakOptions>()
+            .Configure<IConfiguration>((keycloak, config) =>
+                config.GetSection(KeycloakOptions.SectionName).Bind(keycloak))
+            .Validate(
+                keycloak => !keycloak.Enabled
+                    || (!string.IsNullOrWhiteSpace(keycloak.BaseUrl)
+                        && !string.IsNullOrWhiteSpace(keycloak.AdminClientId)
+                        && !string.IsNullOrWhiteSpace(keycloak.AdminClientSecret)),
+                "Keycloak:Enabled is true but its base URL or administrative credentials are "
+                + "missing. Set them with dotnet user-secrets, or set Keycloak:Enabled to false "
+                + "to use the in-memory credential provisioner.")
+            .ValidateDataAnnotations()
+            .ValidateOnStart();
+
+        // Outbound HTTP gets the standard resilience handler per spec section 13: a timeout,
+        // retries with jitter, and a circuit breaker. Safe here because every admin call this
+        // adapter makes is either a lookup or a create that fails on a duplicate client id.
+        services
+            .AddHttpClient(
+                KeycloakPartnerCredentialProvisioner.HttpClientName,
+                (serviceProvider, client) =>
+                {
+                    var keycloak = serviceProvider
+                        .GetRequiredService<IOptions<KeycloakOptions>>().Value;
+
+                    if (!string.IsNullOrWhiteSpace(keycloak.BaseUrl))
+                    {
+                        client.BaseAddress = new Uri(keycloak.BaseUrl.TrimEnd('/') + "/");
+                    }
+                })
+            .AddStandardResilienceHandler();
+
+        services.AddScoped<IPartnerCredentialProvisioner>(serviceProvider =>
+        {
+            var keycloak = serviceProvider.GetRequiredService<IOptions<KeycloakOptions>>();
+
+            if (!keycloak.Value.Enabled)
+            {
+                return new FakePartnerCredentialProvisioner();
+            }
+
+            return new KeycloakPartnerCredentialProvisioner(
+                serviceProvider
+                    .GetRequiredService<IHttpClientFactory>()
+                    .CreateClient(KeycloakPartnerCredentialProvisioner.HttpClientName),
+                keycloak,
+                serviceProvider
+                    .GetRequiredService<ILogger<KeycloakPartnerCredentialProvisioner>>());
+        });
         services.AddScoped<ProductService>();
         services.AddScoped<TicketTypeService>();
         services.AddScoped<SlotService>();

@@ -5,8 +5,14 @@ Spec: `docs/design/phase1.md`.
 
 ## Current milestone
 
-**M5 Tickets and after-sale** — all 8 slices implemented. Issuance, signed barcodes, online
-redemption, refunds, voids, exchanges, the offline manifest and batch upload, and slot
+**M6 Channels and readiness** — seven of eight slices implemented 2026-12-22. Channels, partner
+onboarding, rate limiting, outbound webhooks, reports, reconciliation and observability are built
+and tested. The readiness slice is partly done: the k6 scripts, container images, CI gates and
+security baseline are in, and **the load tests have not been run**, so spec §14's "k6 load tests
+meet the targets with 2 API instances" is not met. Detail below.
+
+**M5 Tickets and after-sale** — **complete 2026-12-22.** All 8 slices. Issuance, signed barcodes,
+online redemption, refunds, voids, exchanges, the offline manifest and batch upload, and slot
 cancellation. The exit criterion — buy, scan once, reject the second scan, refund or exchange
 before use — has a passing test for every step.
 
@@ -14,6 +20,250 @@ before use — has a passing test for every step.
 failure row has a passing test, and an end-to-end purchase ran against live Stripe test mode.
 Getting that second one to pass took fixing three critical defects the suite had declared correct
 (see below).
+
+### M6 progress
+
+- [x] **Channels (spec §8).** The route to market a sale arrives through. Until now `channel_id`
+      was an unvalidated GUID from the token that nothing resolved; it is now a configured
+      aggregate with a type, payment mode, catalogue, sales-window offset, per-order cap, hold
+      override, rate-limit tier and status.
+
+      Two settings deliberately *not* restated here: dedicated inventory is M3's allotment on
+      `InventoryPool`, and channel price overrides are pricing stage 2 as a channel-scoped
+      `PriceRule`. Duplicating either would give an operator two places to set one thing and
+      nothing to say which wins.
+
+      Where each rule is enforced follows from what the caller knows. Suspension is checked only
+      when a cart opens — a buyer part-way through checkout already holds inventory and may have
+      money moving, so refusing them strands both. The catalogue and sales window are checked on
+      the hold path, before the conditional statement, so a refusal never takes units and gives
+      them back. The per-order cap is checked on the cart against the basket the line would make,
+      because on the hold path it would see one line and wave a larger basket past.
+
+      A channel is created `Suspended`: §12.6 makes activation the last onboarding step, after
+      credentials and a webhook exist, which cannot be enforced if creating one also opens it. A
+      partner channel defaults to listed-only and so sells nothing until configured; a first-party
+      one defaults to the whole catalogue.
+
+      **Known cost: the hold path gained a query.** Resolving the caller's channel is one indexed
+      lookup on `(OrganizationId, Id)` per hold, on the hottest path in the system. The
+      1,000-parallel-holds test still passes and invariant 1 is untouched — the check happens
+      strictly before the conditional statement — but spec §1 targets 200 order commits a second
+      and this is a round trip none of them used to make. Spec §13 caches the catalogue for 60
+      seconds for exactly this kind of read, and the channel policy is a better candidate than
+      most: it changes rarely and is read constantly. Not done here because the k6 run is what
+      should decide whether it is needed, and that run has not happened.
+
+      **Two defects the tests found rather than reading did.** The owned catalogue collection
+      never persisted: `ProductId` is a `Guid` in the key, so EF's convention marked it
+      store-generated on add, discarded the id the caller set and inserted nothing — the catalogue
+      read back empty while looking correct in memory, and the only symptom was a refused basket
+      several layers away. `ValueGeneratedNever` fixes it and `ChannelPersistenceTests` pins the
+      round trip at the `DbContext` level. Separately, three allotment tests minted tokens naming
+      channels with no row; they passed before because nothing resolved the claim. ADR 0007 one
+      level down — the tokens described a state no deployment has.
+
+- [x] **Partner onboarding (spec §12.6).** Steps 1 to 6. The partner is the commercial record,
+      kept apart from the channel (selling configuration) and the credentials (at the provider),
+      because the three are changed by different people at different times.
+
+      Credentials are provisioned for real rather than stubbed. ADR 0004 settled this when it
+      refused to answer 201 to an invitation nobody received: a local table of secrets that
+      nothing authenticates against is the same mistake, because tokens come from Keycloak. So
+      `IPartnerCredentialProvisioner` has a Keycloak admin adapter creating the client shape the
+      realm's own `ticketing-partner` uses — confidential, service accounts, hardcoded `org_id`,
+      `partner_id` and `channel_id` claims — and an in-memory fake for tests, selected by
+      configuration exactly as the payment gateway is. `Keycloak:Enabled` is an explicit switch,
+      because treating a missing section as "use the fake" is how a production host ends up
+      issuing credentials nobody can authenticate with.
+
+      The provider is called before anything commits locally. The other order leaves a partner
+      that reads as credentialed with nothing that can authenticate — and since activation only
+      checks that the record exists, the operator would then take it live. The reverse failure is
+      accepted deliberately as the lesser one: a rotation that commits nowhere locks the partner
+      out until somebody rotates again, which is visible and fixable.
+
+      Two kinds of secret, handled differently on purpose. A client secret is only ever verified,
+      so it is hashed at the provider and never stored here. A webhook secret has to compute the
+      `X-Signature` HMAC on every delivery, so it must be recoverable: `ISecretProtector` wraps it
+      with AES-GCM under the master key ADR 0008 already configures, so a key vault later replaces
+      one thing rather than two. `TicketSigner` keeps its own inline wrapping; changing how issued
+      signing keys are stored is not something to do in passing.
+
+- [x] **Rate limiting (spec §5).** The policy table on the built-in ASP.NET Core limiter with the
+      counter moved out of process, which is the maintainer's choice over a third-party limiter
+      package. Counters have to be shared or the limit means nothing: two instances each counting
+      to 600 lets a client make 1,200 requests a minute. A fixed window advanced by one Lua script
+      so the increment and the check are one atomic step, for the same reason inventory is
+      (invariant 1).
+
+      **Three things are not quite the spec table, each stated rather than smoothed over.**
+      `redeem` is 50 permits per second rather than 20/s with a burst of 50, because a fixed window
+      cannot express both numbers. `reports` applies a rate where the spec asks for 2 *concurrent*
+      requests — a concurrency limit needs a lease held for the request's lifetime and released on
+      disconnect, which is a different shape and is **outstanding**. And `X-Forwarded-For` is
+      ignored, so the anonymous policy partitions on the connection address: trusting that header
+      before `ForwardedHeaders` is configured would let any anonymous caller pick their own
+      partition and defeat the limit entirely. Also **outstanding**.
+
+      Payment webhooks are exempt. A provider bursts past 60/min after an outage and a 429 is
+      indistinguishable to it from this service being broken, so the backlog would grow faster than
+      it drained; signature verification and the inbox's unique index are the real protection.
+
+      The synchronous acquire path always reports failure, because blocking on Redis from the
+      request thread is forbidden. That is only correct while the middleware falls through to the
+      async path, so a test asserts the fall-through rather than trusting it — without it a
+      framework change would refuse every request.
+
+- [x] **Outbound webhooks (spec §8).** Deliveries come from the outbox through the worker, which
+      keeps invariant 5 intact: nothing calls a partner inside a request. A row per subscriber per
+      event, so each retries on its own schedule and one slow endpoint cannot hold up everybody
+      else's.
+
+      What makes a repeated fan-out harmless is the unique index on
+      `(PartnerId, OutboxMessageId)`, rejecting the duplicate at the database exactly as the inbox
+      does for provider events. `OutboxMessage.WebhooksFannedOutAt` is only a watermark to bound
+      the scan, and the distinction matters: if the column were the guard, a crash between the
+      inserts and the update would send every subscriber a second copy. A test clears the watermark
+      on purpose to prove the index carries the weight.
+
+      Deliverable events are an allow list, not everything the outbox carries — publishing it
+      wholesale would turn every internal event name into a public contract that cannot be changed.
+      The signature covers timestamp, event id and body as `{t}.{id}.{body}`, because signing the
+      body alone lets anyone who captured one delivery replay it forever. Each delivery carries its
+      own event id, not the outbox message's, so two subscribers' copies do not look to a receiver
+      like a retry.
+
+      Retry doubles from a minute, caps at an hour, and gives up 24 hours after creation —
+      measured in elapsed time rather than attempts, because a subscriber that was down all night
+      and one that refused thirty times in a minute are different situations. The HTTP handler
+      itself does not retry: the row is what survives a restart and what an admin can replay.
+
+- [x] **Reports (spec §12.7).** Sales, refunds and voids, redemptions, inventory utilization and
+      partner statements, read from daily rollups so no report competes with checkout.
+
+      **The rollups are recomputed from source rather than incremented from events**, which departs
+      from the letter of §12.7 and is the main decision in the slice. An increment is faster and
+      permanently wrong the first time an event is missed or applied twice: the drift is silent,
+      compounds, and the only thing that finds it is the nightly rebuild the spec already requires.
+      One path instead of two removes the class of bug where they disagree and makes every pass
+      idempotent — proved by a test that rebuilds three times and asserts the takings did not move.
+      The cost is that a report is as fresh as the last pass rather than the last order, which is
+      why `computedAt` is on the response: a figure that is merely stale must not look wrong.
+
+      Each pass rebuilds three days because a refund or void lands against the day of the sale, so
+      yesterday's figures change today. Days are venue-local: an 11pm sale in New York belongs to
+      that evening's trading, not the next morning's because UTC had rolled over.
+
+      Refunds are apportioned per refunded ticket rather than per refund, so money returns to the
+      bucket its sale was counted in. Written as a CTE because aggregating over an outer reference
+      is not legal T-SQL — the first version was, and SQL Server rejected it.
+
+      Recorded as [ADR 0009](design/adr/0009-sales-rollups-are-recomputed-not-incremented.md),
+      because it contradicts the spec and the spec is the maintainer's document.
+
+      **Known gap: discounts, fees and tax are reported as zero.** The rollup has the columns and
+      the sales report returns them, but the recompute writes zeros. Those figures live inside each
+      order line's frozen `Breakdown` JSON (invariant 4), and shredding that JSON in the
+      aggregation is a bigger piece of work than this slice. Gross and net are real and correct.
+      Left in the response rather than removed, because a partner statement will eventually need
+      the split — but anybody reading a discount total today is reading a zero that means
+      "not computed", not "none given".
+
+- [x] **Reconciliation (spec §12.7).** Three independent checks, each able to run when the others
+      cannot. The payments check needed a new capability: `GetStatusAsync` can only confirm a
+      payment this system already knows about, and the exception worth catching is the transaction
+      it has no row for, so `IPaymentGateway` gained `ListSettlementsAsync` over Stripe's balance
+      transactions. An unreachable provider means the check **did not run**: nothing is flagged and
+      nothing resolved, because both would describe a comparison that never happened.
+
+      Inventory compares each pool's `Sold` with the admissions that exist, but only for slots
+      that have started — a pool still selling changes between the two reads, and crying wolf on
+      every popular on-sale is how an alert gets ignored.
+
+      Findings are rows, not log lines, and deduplicate on a fingerprint so a daily job updates one
+      row instead of adding one a day; `occurrenceCount` climbing is the signal nobody is dealing
+      with it. Re-detection reopens a resolved finding, because the case worth protecting against
+      is somebody looking at a real problem, concluding it was fine, and being wrong.
+
+      **One real defect found by running the full suite rather than by reading:** pairing
+      settlements one-to-one threw on the first order with two partial refunds, taking the whole
+      pass down for every tenant. Both sides are now summed per payment and direction, which is
+      also the only comparison that means anything.
+
+- [x] **Observability (spec §13).** Traces and metrics over OTLP, with the business counters and
+      the backlog gauges. No new package: the OpenTelemetry packages were already pinned and
+      unused, and `System.Diagnostics.Metrics` is in the base class library, so the Application
+      layer takes no vendor dependency.
+
+      The sold-out rate is derived from two counters rather than stored, because a stored ratio
+      cannot be re-aggregated. Request-latency percentiles are computed by the backend from a
+      histogram, not in process: percentiles cannot be averaged across instances. Tag cardinality
+      is deliberately low — `organization_id` on every counter is the obvious next step and the
+      wrong one.
+
+      The backlog gauges live in the worker because only the process that drains a queue can
+      honestly say whether it is keeping up. Each answers zero when it cannot read the database
+      rather than throwing, since a callback that threw would take the business counters with it.
+
+      Alert expressions for Azure Monitor are in `docs/design/observability.md`, each with its
+      reason. The 5xx rule has a `total > 20` guard because one 500 out of three requests on a
+      quiet night is 33% and means nothing; the inventory-drift rule has no threshold to tune
+      because drift is always a bug.
+
+- [ ] **Production readiness (spec §14).** Partly done.
+
+      Done: `openapi/v1.json` committed as the contract — all 63 paths, every §4 endpoint
+      implemented and documented, which is §14's first done criterion met. Plus k6 scripts for
+      every §1 target in `tests/load/`, container images for both hosts, and three new CI gates — a vulnerable-dependency scan that fails rather than warns, an
+      OpenAPI contract-drift check against a committed `openapi/v1.json`, and a parallel job that
+      builds both images. Plus the §13 security baseline the pipeline was missing: standard
+      headers and the 1 MB request limit, set on the server so an oversized body is rejected
+      before it is buffered.
+
+      **Not done, and this is what keeps M6 open: the load tests have not been run.** Writing
+      them is the part that does not need a deployment; the run needs two API instances, a load
+      balancer and a database sized for it. Spec §14's criterion is that they *meet* the targets,
+      so it is not met. The M4 Stripe run is the precedent for why this matters rather than being
+      paperwork: walking that by hand found three defects a green suite had declared correct.
+
+      Also not done: a full test day reconciling with no exceptions (§14's fourth criterion),
+      which needs the same deployment.
+
+#### Outstanding at the end of this session
+
+Everything M6 leaves open, in one place, so none of it has to be rediscovered:
+
+1. **The k6 load tests have not been run.** Spec §14's second criterion. Needs two API instances,
+   a load balancer and a sized database. The scripts are written and their thresholds encode the
+   §1 targets.
+2. **A full test day has not been reconciled.** Spec §14's fourth criterion, same dependency.
+3. **`reports` rate limiting is a rate, not a concurrency limit.** Spec §5 asks for 2 concurrent
+   requests per client. A concurrency limiter needs a lease held for the request's lifetime and
+   released on disconnect, which is a different shape from the counter. See
+   [ADR 0010](design/adr/0010-rate-limit-counters-in-redis.md).
+4. **`X-Forwarded-For` is not trusted, so the anonymous policy partitions on the connection
+   address.** Behind a reverse proxy every anonymous caller shares one window. The fix is
+   `ForwardedHeaders` configured with the known proxy, which depends on the Azure topology.
+5. **Discounts, fees and tax are reported as zero.** They live in each order line's frozen
+   `Breakdown` JSON (invariant 4) and the rollup recompute does not shred it. Gross and net are
+   correct. See [ADR 0009](design/adr/0009-sales-rollups-are-recomputed-not-incremented.md).
+6. **Reports use one time zone per organization** — the first venue's. Wrong for a multi-region
+   operator; the honest fix is a venue filter on every report, which changes the API contract.
+7. **`RequiresTaxReview` still has no report.** Carried from M3 (ADR 0005) through M4 and M5 as
+   "the reconciliation report that selects on it is M6", and M6 did not build it. The flag is set
+   and indexed and the reconciliation machinery now exists, so this is a small addition rather
+   than a design question — but it has now been deferred three times, which is worth saying
+   plainly rather than carrying a fourth.
+8. **Queue depth and SQL pool use are not instrumented.** The first needs RabbitMQ's management
+   metrics, the second needs `OpenTelemetry.Instrumentation.Runtime`, which is not pinned.
+9. **`Azure.Monitor.OpenTelemetry.AspNetCore` is not referenced.** Telemetry reaches Azure over
+   OTLP via a collector. A package decision to put to the maintainer before deploying.
+10. **The Keycloak admin adapter has never run against Keycloak.** Partner credentials are proven
+    against the in-memory fake only. That is the same gap the M4 Stripe run closed by hand, and it
+    deserves the same treatment: the realm, the admin client and its `manage-clients` role all
+    have to exist, and nothing has verified they do.
+11. **Channel resolution adds a query to the hold path** (see above), uncached pending the k6 run.
 
 ### M5 progress
 
@@ -203,7 +453,16 @@ left open rather than papered over with a role check that would also lock out th
 Recorded here because the authorization on these two endpoints is **not** finished, and reading it
 as finished would be the mistake.
 
-#### Known gap: a refund left `Pending` by a crash has nothing that retries it
+#### Closed in M6: a refund left `Pending` by a crash now has something that retries it
+
+The reconciliation job's stuck-refund sweep picks up any refund still `Pending` ten minutes after
+it was committed and calls the provider again under the refund's own id, which is the provider's
+idempotency key — so a refund that *did* reach the provider returns the same result rather than
+paying twice. Anything the provider still refuses becomes a reconciliation finding, which is the
+honest end state: money is owed and a person has to decide what to do. The original note is kept
+below for the record.
+
+#### Known gap (closed): a refund left `Pending` by a crash has nothing that retries it
 
 Every refund path — single, exchange, slot cancellation — writes the row, commits, then calls the
 provider. That ordering is deliberate and is what makes a crash *recoverable*: the id is the
@@ -230,8 +489,8 @@ missing.
 before doors, or a day pass valid until closing, cannot express that yet — the setting would live
 on `Product`, and adding it now would change the catalogue schema outside this milestone.
 
-715 tests green (274 unit, 441 integration), `dotnet build -warnaserror` clean,
-`dotnet format` clean.
+At the end of M5: 715 tests green (274 unit, 441 integration), `dotnet build -warnaserror` clean,
+`dotnet format` clean. The current count is at the end of the M6 section above.
 
 ### Fixed 2026-12-21: three defects found by running the Stripe demo by hand
 
@@ -613,9 +872,10 @@ a passing test.
 Known cosmetic issue: the runners annotate every run because `actions/upload-artifact@v5`
 still targets Node.js 20. There is no newer version; it clears when upstream ships one.
 
-### Carried into M5
+### Was carried into M5
 
-Deferred deliberately, each with the milestone that picks it up:
+Deferred deliberately, each with the milestone that picks it up. All now done except the last,
+which M6 also failed to pick up — see item 7 of the outstanding list above.
 
 - **Ticket issuance** hangs off the `order.confirmed` outbox event (spec section 10). The
   confirmation path queues the event inside its transaction; nothing consumes it yet.
@@ -685,8 +945,8 @@ Deferred deliberately, each with the milestone that picks it up:
 | M2 Catalog and admin | Complete 2026-12-19. Exit criterion met. |
 | M3 Inventory and pricing | Complete 2026-12-19. Exit criterion met. |
 | M4 Orders and payments | Complete 2026-12-21. Both exit criteria met; Stripe test-mode purchase verified live. |
-| M5 Tickets and after-sale | All 8 slices implemented 2026-12-22. Exit criterion tested end to end; three known gaps recorded above. |
-| M6 Channels and readiness | Not started |
+| M5 Tickets and after-sale | Complete 2026-12-22. Exit criterion tested end to end; known gaps recorded above. |
+| M6 Channels and readiness | 7 of 8 slices done 2026-12-22. **Open:** the k6 load tests are written but unrun, so §14's two deployment-dependent criteria are not met. |
 
 ## Decisions made
 
@@ -694,6 +954,13 @@ Recorded here when small; as an ADR in `docs/design/adr/` when they shape the ar
 
 | Date | Decision | Rationale |
 | --- | --- | --- |
+| 2026-12-22 | Hosting target is **Azure** | Maintainer's answer to the spec §14 open question. Decides what the alert expressions and the k6 run target. Telemetry still leaves over plain OTLP, so nothing in the code is Azure-specific; `Azure.Monitor.OpenTelemetry.AspNetCore` would remove one hop and is a package decision still to be asked for. |
+| 2026-12-22 | Rate-limit counters are a hand-written Redis partition behind the built-in limiter | Maintainer's choice over taking `RedisRateLimiting`. The framework keeps its partitioning, middleware and metrics and only the counter moves, so there is no third-party code on the request path. A fixed window rather than sliding: sliding needs a sorted set per client and a member per request to buy fairness at a boundary nobody can observe. |
+| 2026-12-22 | Sales rollups are recomputed from source, not incremented from events | Departs from the letter of spec §12.7. An increment is permanently wrong the first time an event is missed or applied twice, the drift is silent, and only the nightly rebuild the spec already requires would find it. One path removes the class of bug where the increment and the rebuild disagree, and makes every pass idempotent. Cost: a report is as fresh as the last pass, which `computedAt` on the response states outright. |
+| 2026-12-22 | Partner credentials are provisioned at Keycloak for real, not stubbed | ADR 0004's precedent, applied: an endpoint must not answer 201 for an outward-facing action that did not happen. Tokens come from Keycloak, so a local table of secrets would authenticate nothing. The provider is called before anything commits locally, because the reverse order produces a partner that reads as credentialed, passes the activation check, and cannot authenticate. |
+| 2026-12-22 | A webhook secret is encrypted, a client secret is hashed | They are used differently. A client secret is only ever verified, so a one-way hash is strictly safer. A webhook secret computes the `X-Signature` HMAC on every delivery, so it has to be recoverable; it is wrapped under the master key ADR 0008 already configures, so a key vault later replaces one thing rather than two. |
+| 2026-12-22 | Webhook deliveries are one row per subscriber per event, deduplicated by a unique index | Each subscriber retries on its own schedule, so one slow endpoint cannot delay another's events. The unique index on `(PartnerId, OutboxMessageId)` — not the fan-out watermark — is what makes a repeated pass harmless: if the watermark were the guard, a crash between the inserts and the update would send every subscriber a second copy. |
+| 2026-12-22 | Reconciliation reports "the check did not run" rather than guessing | A provider that cannot be reached must produce no exceptions rather than a list claiming every payment is missing. A false list is worse than no list, because Finance stops trusting it — the same reasoning the M4 reconciler uses when it changes nothing instead of guessing. |
 | 2026-12-21 | Barcodes signed with per-organization ECDSA P-256 keys, private halves wrapped under a configured master key | Maintainer's choice over one service-level key. A single key makes every tenant's admissions forgeable from one secret, which matters more than usual here because an offline gate trusts the signature and its manifest and nothing else. Wrapping shifts the problem to one master key rather than removing it; a KMS is the destination and `ITicketSigner` is the seam. See [ADR 0008](design/adr/0008-barcode-signing-keys.md). |
 | 2026-12-21 | Tickets are issued inside the transaction that confirms the order | Spec §9 step 6, against an M4 note that said issuance would hang off the `order.confirmed` event. Event-driven issuance leaves a window where a buyer holds a confirmed order with nothing to scan, and nothing to reconcile if the consumer never runs. All three confirming paths issue: webhook, zero-total checkout, reconciler. |
 | 2026-12-22 | Gate tokens carry `venue_id`, and the redemption statement binds the venue from the claim | Maintainer's choice over modelling a device registry now or shipping without the guard. Spec §10 assumes a device-to-venue mapping that did not exist. Binding from the request body would let a scanner admit any venue's tickets by asking, which is the whole thing the guard prevents. A device registry is the better long-term answer and is deferred to M6, where partner onboarding needs one anyway. |
@@ -841,9 +1108,11 @@ the worker is still a placeholder.
 
 From spec §14, still unresolved.
 
-- **Hosting target** for staging and production (home server, Azure, other). Needed by M6.
-
 Resolved:
+
+- **Hosting target** — answered 2026-12-22: **Azure**. The alert expressions in
+  `docs/design/observability.md` are written for Azure Monitor and the k6 run targets two API
+  instances there. Nothing in the code is Azure-specific; telemetry leaves over OTLP.
 
 - **Tax handling scope** — answered 2026-12-19: **a tax-service integration**, behind an
   `ITaxCalculator` port, with the configured-rate adapter kept as the fallback and test

@@ -63,6 +63,11 @@ public sealed class DatabaseFixture : IAsyncLifetime
         // and waiting for Redis afterwards would add to that for no reason.
         await Task.WhenAll(_container.StartAsync(), _redis.StartAsync());
 
+        // Point every API host at this Redis. Without it they fall back to appsettings.json's
+        // localhost:6379, which is a developer's compose container and nothing at all on a runner.
+        // See TicketingApiFactory.RedisConnectionString for what that cost.
+        TicketingApiFactory.RedisConnectionString = RedisConnectionString;
+
         // The container only ever has master to begin with, so the target database is created
         // before anything points at it.
         await using (var master = new SqlConnection(_container.GetConnectionString()))

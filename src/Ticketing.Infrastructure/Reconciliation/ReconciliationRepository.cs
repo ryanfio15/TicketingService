@@ -1,0 +1,231 @@
+using Microsoft.EntityFrameworkCore;
+using Ticketing.Application.Reconciliation;
+using Ticketing.Domain.Orders;
+using Ticketing.Domain.Payments;
+using Ticketing.Domain.Reconciliation;
+using Ticketing.Domain.Tickets;
+using Ticketing.Infrastructure.Persistence;
+
+namespace Ticketing.Infrastructure.Reconciliation;
+
+/// <summary>
+/// EF Core implementation of <see cref="IReconciliationRepository"/>.
+/// </summary>
+/// <remarks>
+/// Every query is deliberately cross-tenant and says so: the daily job runs for every
+/// organization at once and carries the tenant on each row it returns, so nothing downstream has
+/// to infer it (ADR 0007).
+/// </remarks>
+/// <param name="context">The write-side context.</param>
+/// <param name="timeProvider">The clock, for the drift check's cutoff.</param>
+internal sealed class ReconciliationRepository(
+    TicketingDbContext context,
+    TimeProvider timeProvider) : IReconciliationRepository
+{
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<RecordedSettlement>> ListRecordedSettlementsAsync(
+        DateTimeOffset from,
+        DateTimeOffset to,
+        CancellationToken cancellationToken)
+    {
+        var payments = await context.Payments
+            .AsNoTracking()
+            .IgnoreQueryFilters()
+            // Windowed on when the money settled, not when the intent was created: the provider's
+            // ledger is a record of movement, and an intent created yesterday that settled today
+            // belongs in today's comparison on both sides.
+            .Where(p => p.Status == PaymentStatus.Succeeded
+                && p.SettledAt >= from
+                && p.SettledAt < to)
+            .Select(p => new RecordedSettlement(
+                p.OrganizationId,
+                p.ProviderRef,
+                p.Amount,
+                p.Currency,
+                false,
+                p.SettledAt!.Value))
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        // Refunds are matched on the payment's reference rather than their own. The provider's
+        // ledger reports a refund against the charge it reverses, and that charge reference is
+        // the only identifier both sides agree on.
+        var refunds = await context.Refunds
+            .AsNoTracking()
+            .IgnoreQueryFilters()
+            .Where(r => r.Status == RefundStatus.Succeeded
+                && r.SettledAt >= from
+                && r.SettledAt < to)
+            .Join(
+                context.Payments.AsNoTracking().IgnoreQueryFilters()
+                    .Where(p => p.Purpose == PaymentPurpose.OrderCheckout),
+                refund => refund.OrderId,
+                payment => payment.OrderId,
+                (refund, payment) => new RecordedSettlement(
+                    refund.OrganizationId,
+                    payment.ProviderRef,
+                    refund.Amount,
+                    refund.Currency,
+                    true,
+                    refund.SettledAt!.Value))
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        return [.. payments, .. refunds];
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<InventoryDrift>> ListInventoryDriftAsync(
+        CancellationToken cancellationToken)
+    {
+        // Only slots that have already started. A pool for a slot still selling changes between
+        // the counter read and the ticket count, and reporting that as drift would cry wolf on
+        // every popular on-sale, which is exactly when nobody can afford a false alarm.
+        var cutoff = timeProvider.GetUtcNow();
+
+        var rows = await context.InventoryPools
+            .AsNoTracking()
+            .IgnoreQueryFilters()
+            .Join(
+                context.Slots.AsNoTracking().IgnoreQueryFilters()
+                    .Where(s => s.StartsAt <= cutoff),
+                pool => pool.SlotId,
+                slot => slot.Id,
+                (pool, slot) => new
+                {
+                    pool.OrganizationId,
+                    PoolId = pool.Id,
+                    pool.SlotId,
+                    pool.ChannelId,
+                    pool.Sold,
+                    LiveTickets = context.Tickets
+                        .IgnoreQueryFilters()
+                        .Count(t => t.SlotId == pool.SlotId
+                            && (t.Status == TicketStatus.Issued
+                                || t.Status == TicketStatus.Redeemed
+                                || t.Status == TicketStatus.Exchanged)),
+                })
+            .Where(row => row.Sold != row.LiveTickets)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        return rows
+            .Select(row => new InventoryDrift(
+                row.OrganizationId,
+                row.PoolId,
+                row.SlotId,
+                row.ChannelId,
+                row.Sold,
+                row.LiveTickets))
+            .ToList();
+    }
+
+    /// <inheritdoc />
+    public Task<Guid?> FindOrganizationForPaymentAsync(
+        string providerRef,
+        CancellationToken cancellationToken) =>
+        context.Payments
+            .AsNoTracking()
+            .IgnoreQueryFilters()
+            .Where(p => p.ProviderRef == providerRef)
+            .Select(p => (Guid?)p.OrganizationId)
+            .FirstOrDefaultAsync(cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<bool> UpsertAsync(
+        ReconciliationFinding finding,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(finding);
+
+        var existing = await context.ReconciliationFindings
+            .IgnoreQueryFilters()
+            .FirstOrDefaultAsync(
+                f => f.OrganizationId == finding.OrganizationId
+                    && f.Fingerprint == finding.Fingerprint,
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        if (existing is not null)
+        {
+            existing.Redetect(finding.LastDetectedAt, finding.Detail);
+            await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+            return false;
+        }
+
+        context.ReconciliationFindings.Add(finding);
+        await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+        return true;
+    }
+
+    /// <inheritdoc />
+    public async Task<int> ResolveMissingAsync(
+        ReconciliationFindingKind kind,
+        IReadOnlyCollection<string> stillOpenFingerprints,
+        DateTimeOffset resolvedAt,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(stillOpenFingerprints);
+
+        var fingerprints = stillOpenFingerprints.ToArray();
+
+        var stale = await context.ReconciliationFindings
+            .IgnoreQueryFilters()
+            .Where(f => f.Kind == kind
+                && f.ResolvedAt == null
+                && !fingerprints.Contains(f.Fingerprint))
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        foreach (var finding in stale)
+        {
+            // Closed by the pass rather than by a person, so ResolvedBy stays null: nobody
+            // decided this was acceptable, the discrepancy simply stopped being there.
+            finding.Resolve(resolvedBy: null, resolvedAt);
+        }
+
+        if (stale.Count > 0)
+        {
+            await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        return stale.Count;
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<ReconciliationFinding>> ListAsync(
+        Guid organizationId,
+        bool openOnly,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        var query = context.ReconciliationFindings
+            .AsNoTracking()
+            .IgnoreQueryFilters()
+            .Where(f => f.OrganizationId == organizationId);
+
+        if (openOnly)
+        {
+            query = query.Where(f => f.ResolvedAt == null);
+        }
+
+        return await query
+            .OrderByDescending(f => f.LastDetectedAt)
+            .Take(limit)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public Task<ReconciliationFinding?> GetAsync(
+        Guid organizationId,
+        Guid id,
+        CancellationToken cancellationToken) =>
+        context.ReconciliationFindings
+            .IgnoreQueryFilters()
+            .FirstOrDefaultAsync(
+                f => f.OrganizationId == organizationId && f.Id == id,
+                cancellationToken);
+}

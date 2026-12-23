@@ -1,7 +1,9 @@
 using Asp.Versioning;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Ticketing.Api.Authentication;
+using Ticketing.Api.RateLimiting;
 using Ticketing.Application.Catalog.TicketTypes;
 using Ticketing.Application.Common;
 
@@ -15,6 +17,7 @@ namespace Ticketing.Api.Controllers;
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/products/{productId:guid}/ticket-types")]
 [Authorize(Policy = Policies.ProductManager)]
+[EnableRateLimiting(RateLimitPolicies.Read)]
 public sealed class TicketTypesController(TicketTypeService ticketTypes) : TicketingControllerBase
 {
     /// <summary>Adds a ticket type to a product.</summary>

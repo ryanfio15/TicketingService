@@ -4,16 +4,21 @@ using Ticketing.Application.Common;
 using Ticketing.Domain.Admin;
 using Ticketing.Domain.Auditing;
 using Ticketing.Domain.Catalog;
+using Ticketing.Domain.Channels;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Idempotency;
 using Ticketing.Domain.Inventory;
 using Ticketing.Domain.Messaging;
 using Ticketing.Domain.Orders;
 using Ticketing.Domain.Organizations;
+using Ticketing.Domain.Partners;
 using Ticketing.Domain.Payments;
 using Ticketing.Domain.Pricing;
+using Ticketing.Domain.Reconciliation;
+using Ticketing.Domain.Reporting;
 using Ticketing.Domain.Tickets;
 using Ticketing.Domain.Venues;
+using Ticketing.Domain.Webhooks;
 
 namespace Ticketing.Api.Errors;
 
@@ -300,6 +305,79 @@ public static class ErrorCatalog
         // Optimistic concurrency on admin edits (spec section 4).
         [ConcurrencyErrors.IfMatchRequired.Code] = HttpStatusCode.PreconditionRequired,
         [ConcurrencyErrors.ETagStale.Code] = HttpStatusCode.PreconditionFailed,
+
+        // Channel configuration (spec section 8).
+        [ChannelErrors.OrganizationRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [ChannelErrors.NameRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [ChannelErrors.CodeRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [ChannelErrors.TypeInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [ChannelErrors.PaymentModeInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [ChannelErrors.CatalogModeInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [ChannelErrors.OnAccountRequiresPartner.Code] = HttpStatusCode.UnprocessableEntity,
+        [ChannelErrors.SalesWindowOffsetInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [ChannelErrors.MaxTicketsPerOrderInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [ChannelErrors.HoldMinutesInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [ChannelErrors.RateLimitTierInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [ChannelErrors.CatalogProductInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [ChannelErrors.CatalogNotRestricted.Code] = HttpStatusCode.UnprocessableEntity,
+        [ChannelErrors.PartnerRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [ChannelErrors.PartnerRequiresPartnerType.Code] = HttpStatusCode.UnprocessableEntity,
+        [ChannelErrors.CodeTaken.Code] = HttpStatusCode.Conflict,
+
+        // Absent, or named by a token belonging to another tenant. 404 either way: saying
+        // "forbidden" would confirm that a channel with that id exists somewhere.
+        [ChannelErrors.NotFound.Code] = HttpStatusCode.NotFound,
+        [ChannelErrors.CatalogProductNotFound.Code] = HttpStatusCode.NotFound,
+
+        // The channel is configured but closed to this sale. A state conflict rather than a
+        // validation failure: the body is correct and there is nothing in it to fix.
+        [ChannelErrors.Suspended.Code] = HttpStatusCode.Conflict,
+        [ChannelErrors.ProductNotInCatalog.Code] = HttpStatusCode.Conflict,
+        [ChannelErrors.SalesWindowClosed.Code] = HttpStatusCode.Conflict,
+        [ChannelErrors.OrderLimitExceeded.Code] = HttpStatusCode.Conflict,
+
+        // Partner onboarding (spec section 12.6).
+        [PartnerErrors.OrganizationRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [PartnerErrors.LegalNameRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [PartnerErrors.ContactEmailRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [PartnerErrors.ContactPhoneInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [PartnerErrors.PaymentModeInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [PartnerErrors.RateInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [PartnerErrors.WebhookUrlInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [PartnerErrors.WebhookUrlNotHttps.Code] = HttpStatusCode.UnprocessableEntity,
+        [PartnerErrors.WebhookSecretRequired.Code] = HttpStatusCode.UnprocessableEntity,
+        [PartnerErrors.NotFound.Code] = HttpStatusCode.NotFound,
+        [PartnerErrors.WebhookNotRegistered.Code] = HttpStatusCode.NotFound,
+
+        // Activation was asked for before credentials exist: a state conflict, since the body is
+        // correct and the fix is another call rather than a different request.
+        [PartnerErrors.NotReadyToActivate.Code] = HttpStatusCode.Conflict,
+
+        // The identity provider returned something unusable. Not the caller's fault, and not a
+        // bug in this service either, so 502 rather than 422 or 500.
+        [PartnerErrors.ClientIdInvalid.Code] = HttpStatusCode.BadGateway,
+
+        // The provider refused or was unreachable, and nothing was changed. 502 tells the
+        // operator to retry rather than to alter the request.
+        [PartnerErrors.CredentialProvisioningFailed.Code] = HttpStatusCode.BadGateway,
+
+        // Outbound webhook deliveries (spec section 8).
+        [WebhookErrors.Incomplete.Code] = HttpStatusCode.UnprocessableEntity,
+        [WebhookErrors.NotFound.Code] = HttpStatusCode.NotFound,
+
+        // Replaying something that is not dead-lettered is a state conflict: the request is
+        // well formed and the fix is to pick a different delivery.
+        [WebhookErrors.NotReplayable.Code] = HttpStatusCode.Conflict,
+
+        // Reporting (spec section 12.7).
+        [ReportingErrors.RangeInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [ReportingErrors.RollupIncomplete.Code] = HttpStatusCode.UnprocessableEntity,
+        [ReportingErrors.VenueNotFound.Code] = HttpStatusCode.NotFound,
+
+        // Reconciliation findings (spec section 12.7).
+        [ReconciliationErrors.Incomplete.Code] = HttpStatusCode.UnprocessableEntity,
+        [ReconciliationErrors.KindInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [ReconciliationErrors.NotFound.Code] = HttpStatusCode.NotFound,
     };
 
     /// <summary>Every error code that has an explicit mapping.</summary>
