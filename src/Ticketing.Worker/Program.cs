@@ -111,4 +111,8 @@ builder.Services.AddHostedService<DailyReconciliationJob>();
 
 var host = builder.Build();
 
+// The gauges exist only once this is constructed, and nothing else asks for it. Without this line
+// the worker exports no backlog metrics and the alerts on them can never fire.
+_ = host.Services.GetRequiredService<WorkerBacklogMetrics>();
+
 await host.RunAsync().ConfigureAwait(false);
