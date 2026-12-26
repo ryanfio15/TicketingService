@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Options;
+using Ticketing.Application.Abstractions;
 using Ticketing.Application.Reporting;
 
 namespace Ticketing.Worker.Reporting;
@@ -10,6 +11,7 @@ namespace Ticketing.Worker.Reporting;
 /// <param name="services">Scope factory, so each pass gets its own context.</param>
 /// <param name="options">Interval and lookback.</param>
 /// <param name="timeProvider">The clock the timer runs on.</param>
+/// <param name="jobLock">Keeps the job to one worker instance at a time.</param>
 /// <param name="logger">Diagnostics.</param>
 /// <remarks>
 /// Each pass recomputes a span of days from the order tables rather than applying deltas as
@@ -26,44 +28,26 @@ internal sealed partial class ReportRollupJob(
     IServiceScopeFactory services,
     IOptions<ReportRollupOptions> options,
     TimeProvider timeProvider,
-    ILogger<ReportRollupJob> logger) : BackgroundService
+    IJobLock jobLock,
+    ILogger<ReportRollupJob> logger) : LockedJobService(jobLock, timeProvider)
 {
     private DateOnly _lastNightlyRebuild = DateOnly.MinValue;
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    /// <inheritdoc />
+    protected override TimeSpan Interval => TimeSpan.FromSeconds(options.Value.IntervalSeconds);
+
+    /// <inheritdoc />
+    protected override void OnStarted() =>
+        JobStarted(logger, options.Value.IntervalSeconds, options.Value.LookbackDays);
+
+    /// <inheritdoc />
+    protected override void OnPassFailed(Exception exception) => PassFailed(logger, exception);
+
+    /// <inheritdoc />
+    protected override async Task RunPassAsync(CancellationToken cancellationToken)
     {
         var settings = options.Value;
-
-        JobStarted(logger, settings.IntervalSeconds, settings.LookbackDays);
-
-        using var timer = new PeriodicTimer(
-            TimeSpan.FromSeconds(settings.IntervalSeconds),
-            timeProvider);
-
-        while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
-        {
-            try
-            {
-                await RunPassAsync(settings, stoppingToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                break;
-            }
-#pragma warning disable CA1031 // A background loop must not die on one bad pass.
-            catch (Exception ex)
-#pragma warning restore CA1031
-            {
-                PassFailed(logger, ex);
-            }
-        }
-    }
-
-    private async Task RunPassAsync(
-        ReportRollupOptions settings,
-        CancellationToken cancellationToken)
-    {
-        var now = timeProvider.GetUtcNow();
+        var now = Clock.GetUtcNow();
         var today = DateOnly.FromDateTime(now.UtcDateTime);
 
         // The nightly pass replaces the short one for that tick rather than running alongside it:

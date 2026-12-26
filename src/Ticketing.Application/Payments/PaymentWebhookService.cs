@@ -214,7 +214,7 @@ public sealed class PaymentWebhookService(
             }
         }
 
-        if (!converted && await HoldsWereAlreadyConvertedAsync(order, cancellationToken)
+        if (!converted && await inventory.AreHoldsConvertedAsync(order, cancellationToken)
                 .ConfigureAwait(false))
         {
             // Another delivery of this event converted the holds a moment ago, so the sale
@@ -258,33 +258,6 @@ public sealed class PaymentWebhookService(
         // forever. Observed in a real Stripe run, not theorised.
         return Result<bool>.Success(
             await unitOfWork.TrySaveChangesAsync(cancellationToken).ConfigureAwait(false));
-    }
-
-    /// <summary>
-    /// Tells "another delivery already converted these holds" from "the units are gone".
-    /// </summary>
-    /// <remarks>
-    /// Every line's hold being <c>Converted</c> means the units were sold for this order, by
-    /// whichever delivery won the race. Anything else -- expired, released, missing -- means they
-    /// really are unavailable and the buyer has to be refunded.
-    /// </remarks>
-    private async Task<bool> HoldsWereAlreadyConvertedAsync(
-        Order order,
-        CancellationToken cancellationToken)
-    {
-        foreach (var line in order.Lines)
-        {
-            var hold = await inventory
-                .FindHoldAsync(line.HoldId, order.OrganizationId, cancellationToken)
-                .ConfigureAwait(false);
-
-            if (hold is null || hold.Status != HoldStatus.Converted)
-            {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     /// <summary>Settles the difference on an exchange and applies it.</summary>

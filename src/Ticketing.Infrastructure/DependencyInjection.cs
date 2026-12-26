@@ -118,9 +118,13 @@ public static class DependencyInjection
 
         // Hot paths: hand-written SQL on their own connections, bypassing the DbContext
         // (CLAUDE.md invariant 1, spec section 6).
-        services.AddScoped<ISqlConnectionFactory, SqlConnectionFactory>();
+        services.AddSingleton<ISqlConnectionFactory, SqlConnectionFactory>();
         services.AddScoped<IInventoryRepository, InventoryRepository>();
         services.AddScoped<IInventoryPoolRepository, InventoryPoolRepository>();
+
+        // One worker instance per job at a time (spec section 13). A singleton because the
+        // worker's jobs are, and it holds nothing between calls.
+        services.AddSingleton<IJobLock, SqlJobLock>();
 
         // Availability cache. Registered whether or not Redis is configured: the adapter treats a
         // null multiplexer as a permanent cache miss, so a deployment without Redis reads SQL
@@ -161,6 +165,11 @@ public static class DependencyInjection
             // The cache must never be the reason a request fails, so a Redis that is down at
             // startup is tolerated and reconnected to in the background rather than aborting.
             config.AbortOnConnectFail = false;
+
+            // Nor may it be the reason a request is slow. By default a command sent while Redis
+            // is down waits out the five-second timeout before failing; both users of this
+            // connection have a fallback, so they are better told at once.
+            config.BacklogPolicy = BacklogPolicy.FailFast;
 
             return new RedisConnection(ConnectionMultiplexer.Connect(config));
         });

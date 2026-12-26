@@ -3,7 +3,9 @@ using System.Net.Http.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Ticketing.Api.Authentication;
+using Ticketing.Application.Inventory;
 using Ticketing.Application.Orders;
+using Ticketing.Application.Payments;
 using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Inventory;
@@ -235,7 +237,111 @@ public sealed class OrderReconcilerTests : IAsyncLifetime
         confirmations.ShouldBe(1, "exactly one confirmation event, scoped to this test's tenant");
     }
 
+    [Fact]
+    public async Task Reconcile_WhenTheWebhookConfirmsMidPass_LeavesTheSaleAloneAndFinishesTheBatch()
+    {
+        // The reconciler has loaded the order as pending and is asking the provider about it when
+        // the late webhook lands and confirms it. The holds are then Converted, so the
+        // reconciler's own conversion fails -- which used to read as "the units are gone" and
+        // refund a sale that had just succeeded.
+        var raced = await CheckoutAsync(quantity: 2);
+        var racedRef = await ProviderRefOf(raced.Id);
+        FakePaymentGateway.Settle(racedRef);
+        await AgeOrderAsync(raced.Id, TimeSpan.FromMinutes(40));
+
+        // Younger, so it is examined after the raced one. It proves the lost race does not
+        // poison the rest of the pass.
+        var next = await CheckoutAsync(quantity: 1);
+        FakePaymentGateway.Settle(await ProviderRefOf(next.Id));
+        await AgeOrderAsync(next.Id, TimeSpan.FromMinutes(30));
+
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var gateway = new InterruptingGateway(
+            scope.ServiceProvider.GetRequiredService<IPaymentGateway>(),
+            racedRef,
+            () => DeliverWebhookAsync(racedRef));
+
+        await ActivatorUtilities
+            .CreateInstance<OrderReconciler>(scope.ServiceProvider, gateway)
+            .ReconcileAsync(TimeSpan.FromMinutes(10), batchSize: 50, Token);
+
+        gateway.Interrupted.ShouldBeTrue("the test is only meaningful if the webhook got in first");
+        gateway.RefundedRefs.ShouldNotContain(racedRef, "money must not move on a healthy sale");
+
+        await ShouldBeConfirmedOnceAsync(raced.Id, tickets: 2);
+        await ShouldBeConfirmedOnceAsync(next.Id, tickets: 1);
+
+        var pool = await ReadPoolAsync();
+        pool.Sold.ShouldBe(3);
+        pool.Held.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task Reconcile_WhenACrashLeftTheHoldsConverted_FinishesTheSale()
+    {
+        // Hold conversion commits on its own connection, before the order is saved. A process
+        // that dies between the two leaves a paid order pending with its units already sold to
+        // it. Those units are this buyer's, so the sale is completed rather than refunded.
+        var order = await CheckoutAsync(quantity: 2);
+        FakePaymentGateway.Settle(await ProviderRefOf(order.Id));
+
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var inventory = scope.ServiceProvider.GetRequiredService<IInventoryRepository>();
+
+            foreach (var line in (await ReadOrderAsync(order.Id)).Lines)
+            {
+                (await inventory.ConvertHoldAsync(
+                    line.HoldId, _organizationId, DateTimeOffset.UtcNow, Token)).ShouldBeTrue();
+            }
+        }
+
+        await AgeOrderAsync(order.Id, TimeSpan.FromMinutes(30));
+
+        await ReconcileAsync();
+
+        await ShouldBeConfirmedOnceAsync(order.Id, tickets: 2);
+
+        var pool = await ReadPoolAsync();
+        pool.Sold.ShouldBe(2, "the units were counted as sold once, not twice");
+        pool.Held.ShouldBe(0);
+    }
+
     private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    private async Task ShouldBeConfirmedOnceAsync(Guid orderId, int tickets)
+    {
+        (await ReadOrderAsync(orderId)).Status.ShouldBe(OrderStatus.Confirmed);
+
+        await using var context = _fixture.CreateContext(Tenant());
+
+        (await context.Payments.AsNoTracking().SingleAsync(p => p.OrderId == orderId, Token))
+            .Status.ShouldBe(PaymentStatus.Succeeded);
+
+        (await context.Tickets.CountAsync(t => t.OrderId == orderId, Token)).ShouldBe(tickets);
+
+        var id = orderId.ToString();
+        (await context.OutboxMessages
+            .CountAsync(m => m.Type == "order.confirmed" && m.Payload.Contains(id), Token))
+            .ShouldBe(1);
+    }
+
+    private async Task DeliverWebhookAsync(string providerRef)
+    {
+        var body = FakePaymentGateway.WebhookBodyFor(
+            providerRef, "evt_" + Guid.CreateVersion7().ToString("N"));
+
+        using var client = _factory.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/webhooks/payments/fake")
+        {
+            Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json"),
+        };
+
+        request.Headers.Add(FakePaymentGateway.SignatureHeader, FakePaymentGateway.Sign(body));
+
+        using var response = await client.SendAsync(request, Token);
+        response.IsSuccessStatusCode.ShouldBeTrue();
+    }
 
     private TestTenantContext Tenant() => new() { OrganizationId = _organizationId };
 
@@ -390,5 +496,70 @@ public sealed class OrderReconcilerTests : IAsyncLifetime
 
         _slotId = slot.Id;
         _adultId = adult.Id;
+    }
+
+    /// <summary>
+    /// The configured gateway, with something else happening while one payment is being asked about.
+    /// </summary>
+    private sealed class InterruptingGateway(
+        IPaymentGateway inner,
+        string providerRef,
+        Func<Task> interruption) : IPaymentGateway
+    {
+        public bool Interrupted { get; private set; }
+
+        public List<string> RefundedRefs { get; } = [];
+
+        public string Provider => inner.Provider;
+
+        public async Task<Result<PaymentStatus>> GetStatusAsync(
+            string requestedRef,
+            CancellationToken cancellationToken)
+        {
+            if (requestedRef == providerRef && !Interrupted)
+            {
+                await interruption();
+                Interrupted = true;
+            }
+
+            return await inner.GetStatusAsync(requestedRef, cancellationToken);
+        }
+
+        public Task<Result<RefundResult>> RefundAsync(
+            string requestedRef,
+            Money amount,
+            string idempotencyKey,
+            CancellationToken cancellationToken)
+        {
+            RefundedRefs.Add(requestedRef);
+
+            return inner.RefundAsync(requestedRef, amount, idempotencyKey, cancellationToken);
+        }
+
+        public Task<Result<PaymentIntentResult>> CreateIntentAsync(
+            Order order,
+            string idempotencyKey,
+            CancellationToken cancellationToken) =>
+            inner.CreateIntentAsync(order, idempotencyKey, cancellationToken);
+
+        public Task<Result<PaymentIntentResult>> CreateTopUpIntentAsync(
+            Guid organizationId,
+            Guid orderId,
+            Money amount,
+            string idempotencyKey,
+            CancellationToken cancellationToken) =>
+            inner.CreateTopUpIntentAsync(
+                organizationId, orderId, amount, idempotencyKey, cancellationToken);
+
+        public Task<Result<IReadOnlyList<ProviderSettlement>>> ListSettlementsAsync(
+            DateTimeOffset from,
+            DateTimeOffset to,
+            CancellationToken cancellationToken) =>
+            inner.ListSettlementsAsync(from, to, cancellationToken);
+
+        public Result<WebhookEvent> VerifyAndParseWebhook(
+            string body,
+            IReadOnlyDictionary<string, string> headers) =>
+            inner.VerifyAndParseWebhook(body, headers);
     }
 }

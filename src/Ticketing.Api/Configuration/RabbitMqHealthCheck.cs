@@ -32,12 +32,16 @@ internal sealed class RabbitMqHealthCheck(string connectionString) : IHealthChec
 
             return connection.IsOpen
                 ? HealthCheckResult.Healthy()
-                : HealthCheckResult.Unhealthy("The RabbitMQ connection is not open.");
+                : new HealthCheckResult(
+                    context.Registration.FailureStatus,
+                    "The RabbitMQ connection is not open.");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // The message is deliberately not included: a broker URI carries credentials.
-            return HealthCheckResult.Unhealthy("RabbitMQ is unreachable.");
+            return new HealthCheckResult(
+                context.Registration.FailureStatus,
+                "RabbitMQ is unreachable.");
         }
     }
 }

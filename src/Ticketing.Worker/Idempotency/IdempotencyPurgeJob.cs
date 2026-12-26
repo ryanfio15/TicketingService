@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Options;
+using Ticketing.Application.Abstractions;
 using Ticketing.Application.Idempotency;
 
 namespace Ticketing.Worker.Idempotency;
@@ -9,6 +10,7 @@ namespace Ticketing.Worker.Idempotency;
 /// <param name="services">Scope factory, so each pass gets its own context.</param>
 /// <param name="options">Retention windows and batch size.</param>
 /// <param name="timeProvider">The clock retention is measured against.</param>
+/// <param name="jobLock">Keeps the job to one worker instance at a time.</param>
 /// <param name="logger">Diagnostics.</param>
 /// <remarks>
 /// Two retention windows, and the short one matters more than it looks. A completed record is
@@ -20,42 +22,24 @@ internal sealed partial class IdempotencyPurgeJob(
     IServiceScopeFactory services,
     IOptions<IdempotencyPurgeOptions> options,
     TimeProvider timeProvider,
-    ILogger<IdempotencyPurgeJob> logger) : BackgroundService
+    IJobLock jobLock,
+    ILogger<IdempotencyPurgeJob> logger) : LockedJobService(jobLock, timeProvider)
 {
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    /// <inheritdoc />
+    protected override TimeSpan Interval => TimeSpan.FromSeconds(options.Value.IntervalSeconds);
+
+    /// <inheritdoc />
+    protected override void OnStarted() =>
+        JobStarted(logger, options.Value.CompletedRetentionHours, options.Value.InProgressRetentionMinutes);
+
+    /// <inheritdoc />
+    protected override void OnPassFailed(Exception exception) => PurgeFailed(logger, exception);
+
+    /// <inheritdoc />
+    protected override async Task RunPassAsync(CancellationToken cancellationToken)
     {
         var settings = options.Value;
-
-        JobStarted(logger, settings.CompletedRetentionHours, settings.InProgressRetentionMinutes);
-
-        using var timer = new PeriodicTimer(
-            TimeSpan.FromSeconds(settings.IntervalSeconds),
-            timeProvider);
-
-        while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
-        {
-            try
-            {
-                await PurgeAsync(settings, stoppingToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                break;
-            }
-#pragma warning disable CA1031 // A background loop must not die on one bad pass.
-            catch (Exception ex)
-#pragma warning restore CA1031
-            {
-                PurgeFailed(logger, ex);
-            }
-        }
-    }
-
-    private async Task PurgeAsync(
-        IdempotencyPurgeOptions settings,
-        CancellationToken cancellationToken)
-    {
-        var now = timeProvider.GetUtcNow();
+        var now = Clock.GetUtcNow();
         var total = 0;
 
         for (var pass = 0; pass < settings.MaxPassesPerTick; pass++)

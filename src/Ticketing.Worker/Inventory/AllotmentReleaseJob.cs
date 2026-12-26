@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Options;
+using Ticketing.Application.Abstractions;
 using Ticketing.Application.Inventory;
 
 namespace Ticketing.Worker.Inventory;
@@ -10,6 +11,7 @@ namespace Ticketing.Worker.Inventory;
 /// <param name="services">Scope factory, so each pass gets its own repository and connection.</param>
 /// <param name="options">Interval and batch size.</param>
 /// <param name="timeProvider">The clock release times are judged against.</param>
+/// <param name="jobLock">Keeps the job to one worker instance at a time.</param>
 /// <param name="logger">Diagnostics.</param>
 /// <remarks>
 /// <para>
@@ -27,43 +29,23 @@ internal sealed partial class AllotmentReleaseJob(
     IServiceScopeFactory services,
     IOptions<AllotmentReleaseOptions> options,
     TimeProvider timeProvider,
-    ILogger<AllotmentReleaseJob> logger) : BackgroundService
+    IJobLock jobLock,
+    ILogger<AllotmentReleaseJob> logger) : LockedJobService(jobLock, timeProvider)
 {
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    /// <inheritdoc />
+    protected override TimeSpan Interval => TimeSpan.FromSeconds(options.Value.IntervalSeconds);
+
+    /// <inheritdoc />
+    protected override void OnStarted() =>
+        JobStarted(logger, options.Value.IntervalSeconds);
+
+    /// <inheritdoc />
+    protected override void OnPassFailed(Exception exception) => JobFailed(logger, exception);
+
+    /// <inheritdoc />
+    protected override async Task RunPassAsync(CancellationToken cancellationToken)
     {
         var settings = options.Value;
-
-        JobStarted(logger, settings.IntervalSeconds);
-
-        using var timer = new PeriodicTimer(
-            TimeSpan.FromSeconds(settings.IntervalSeconds),
-            timeProvider);
-
-        while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
-        {
-            try
-            {
-                await ReleaseAsync(settings, stoppingToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                break;
-            }
-#pragma warning disable CA1031 // A background loop must not die on one bad pass.
-            catch (Exception ex)
-#pragma warning restore CA1031
-            {
-                // Same reasoning as the hold sweep: if a transient fault killed the loop, units
-                // would stop being released with no symptom but unsold seats.
-                JobFailed(logger, ex);
-            }
-        }
-    }
-
-    private async Task ReleaseAsync(
-        AllotmentReleaseOptions settings,
-        CancellationToken cancellationToken)
-    {
         var total = 0;
 
         for (var pass = 0; pass < settings.MaxPassesPerTick; pass++)
@@ -73,7 +55,7 @@ internal sealed partial class AllotmentReleaseJob(
 
             var released = await inventory
                 .ReleaseDueAllotmentsAsync(
-                    timeProvider.GetUtcNow(),
+                    Clock.GetUtcNow(),
                     settings.BatchSize,
                     cancellationToken)
                 .ConfigureAwait(false);

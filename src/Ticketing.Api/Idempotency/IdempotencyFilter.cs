@@ -4,6 +4,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Ticketing.Api.Errors;
+using Ticketing.Api.Serialization;
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Idempotency;
 using Ticketing.Domain.Idempotency;
@@ -80,7 +81,7 @@ public sealed class IdempotencyFilter(
         }
 
         var clientId = currentActor.ActorId;
-        var hash = await HashBodyAsync(context.HttpContext).ConfigureAwait(false);
+        var hash = await HashRequestAsync(context.HttpContext).ConfigureAwait(false);
 
         var decision = await store
             .BeginAsync(clientId, key, hash, context.HttpContext.RequestAborted)
@@ -125,13 +126,15 @@ public sealed class IdempotencyFilter(
         string clientId,
         string key)
     {
-        var cancellationToken = executed.HttpContext.RequestAborted;
+        // Never the request's own token. A client that has just hung up is exactly the one about
+        // to retry, and cancelling this write would leave its key claimed with nothing to replay.
+        var cancellationToken = CancellationToken.None;
 
         // An unhandled exception leaves nothing durable worth replaying, and the key must not
         // stay claimed or the client can never retry what never happened.
         if (executed.Exception is not null)
         {
-            await store.AbandonAsync(clientId, key, CancellationToken.None).ConfigureAwait(false);
+            await store.AbandonAsync(clientId, key, cancellationToken).ConfigureAwait(false);
 
             return;
         }
@@ -180,17 +183,27 @@ public sealed class IdempotencyFilter(
         };
     }
 
-    private static async Task<string> HashBodyAsync(HttpContext httpContext)
+    /// <summary>Identifies the request a key was used for: where it went, and what it said.</summary>
+    /// <remarks>
+    /// The path matters as much as the body. Voiding two tickets for the same reason sends the
+    /// same body twice, and checking out sends none at all, so a body-only hash would answer the
+    /// second request with the first one's result.
+    /// </remarks>
+    private static async Task<string> HashRequestAsync(HttpContext httpContext)
     {
-        httpContext.Request.EnableBuffering();
+        var request = httpContext.Request;
+        request.EnableBuffering();
 
-        using var sha = SHA256.Create();
-        var hash = await sha.ComputeHashAsync(httpContext.Request.Body).ConfigureAwait(false);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        hash.AppendData(Encoding.UTF8.GetBytes($"{request.Method} {request.Path}\n"));
+        hash.AppendData(await SHA256
+            .HashDataAsync(request.Body, httpContext.RequestAborted)
+            .ConfigureAwait(false));
 
         // Rewound so model binding reads the body the hash was taken from.
-        httpContext.Request.Body.Position = 0;
+        request.Body.Position = 0;
 
-        return Convert.ToHexString(hash);
+        return Convert.ToHexString(hash.GetHashAndReset());
     }
 
     private static ObjectResult Problem(
@@ -222,8 +235,8 @@ public sealed class IdempotencyFilter(
     };
 
     /// <summary>
-    /// Web defaults, matching what MVC serialises with, so a replay is byte-identical to the
-    /// original response rather than merely carrying the same values.
+    /// The options MVC serialises with, so a replay is byte-identical to the original response.
+    /// Plain web defaults are not enough: they write enums as numbers, and ADR 0006 sends names.
     /// </summary>
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions JsonOptions = TicketingJson.Options;
 }

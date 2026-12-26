@@ -1,5 +1,8 @@
+using System.Diagnostics;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Text.Json;
+using Ticketing.Api.Authentication;
 using Ticketing.IntegrationTests.Infrastructure;
 
 namespace Ticketing.IntegrationTests.Api;
@@ -82,7 +85,7 @@ public sealed class OpenApiTests : IClassFixture<TicketingApiFactory>
 }
 
 /// <remarks>
-/// In <see cref="DatabaseCollection"/> despite needing no database. xUnit runs collections in
+/// In <see cref="DatabaseCollection"/> although most cases need no database. xUnit runs collections in
 /// parallel and the tests inside one serially, so without this these run alongside
 /// <c>RedemptionConcurrencyTests</c>, which starts a thousand scanning tasks at once. The
 /// readiness request then never gets a thread: it failed at exactly the 4-minute test deadline,
@@ -94,8 +97,63 @@ public sealed class OpenApiTests : IClassFixture<TicketingApiFactory>
 /// </remarks>
 [Collection(DatabaseCollection.Name)]
 [Trait("Category", "Integration")]
-public sealed class HealthCheckTests
+public sealed class HealthCheckTests(DatabaseFixture fixture)
 {
+    [Fact]
+    public async Task Readiness_StaysInRotation_WhenOnlyRedisAndRabbitMqAreUnreachable()
+    {
+        // The API sells without either (ADR 0011). Every instance shares them, so failing
+        // readiness here would take all of them out at once and turn a degraded service into none.
+        await using var factory = new TicketingApiFactory();
+        PointAtUnreachableDependencies(factory);
+        factory.ConfigurationOverrides["ConnectionStrings:Ticketing"] = fixture.ConnectionString;
+
+        using var client = factory.CreateClient();
+        using var response = await client.GetAsync(
+            new Uri("/health/ready", UriKind.Relative), TestContext.Current.CancellationToken);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        using var document = JsonDocument.Parse(body);
+
+        // Still reported, so a dashboard sees what the load balancer deliberately ignores.
+        document.RootElement.GetProperty("status").GetString().ShouldBe("Degraded");
+
+        var checks = document.RootElement.GetProperty("checks").EnumerateArray()
+            .ToDictionary(
+                c => c.GetProperty("name").GetString()!,
+                c => c.GetProperty("status").GetString());
+
+        checks["sql"].ShouldBe("Healthy");
+        checks["redis"].ShouldBe("Degraded");
+        checks["rabbitmq"].ShouldBe("Degraded");
+    }
+
+    [Fact]
+    public async Task RateLimitedRequest_WhenRedisIsUnreachable_IsAnsweredPromptly()
+    {
+        // Staying in rotation only helps if the instance still answers. Commands to a
+        // disconnected Redis used to wait five seconds each before the limiter failed open.
+        await using var factory = new TicketingApiFactory();
+        PointAtUnreachableDependencies(factory);
+        factory.ConfigurationOverrides["ConnectionStrings:Ticketing"] = fixture.ConnectionString;
+
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+            "Bearer",
+            TicketingApiFactory.CreateToken(
+                organizationId: Guid.CreateVersion7(), roles: [Roles.BoxOffice]));
+
+        // The first request pays for connecting and for building the EF model.
+        await CheckoutHelper.CreateCartAsync(client, TestContext.Current.CancellationToken);
+
+        var elapsed = Stopwatch.StartNew();
+        await CheckoutHelper.CreateCartAsync(client, TestContext.Current.CancellationToken);
+
+        elapsed.Elapsed.ShouldBeLessThan(TimeSpan.FromSeconds(3));
+    }
+
     [Fact]
     public async Task Liveness_IsHealthy_EvenWhenEveryDependencyIsUnreachable()
     {

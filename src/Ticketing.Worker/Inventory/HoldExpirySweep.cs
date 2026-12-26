@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Options;
+using Ticketing.Application.Abstractions;
 using Ticketing.Application.Inventory;
 
 namespace Ticketing.Worker.Inventory;
@@ -9,6 +10,7 @@ namespace Ticketing.Worker.Inventory;
 /// <param name="services">Scope factory, so each pass gets its own repository and connection.</param>
 /// <param name="options">Sweep interval and batch size.</param>
 /// <param name="timeProvider">The clock the sweep judges expiry against.</param>
+/// <param name="jobLock">Keeps the job to one worker instance at a time.</param>
 /// <param name="logger">Diagnostics.</param>
 /// <remarks>
 /// <para>
@@ -31,46 +33,23 @@ internal sealed partial class HoldExpirySweep(
     IServiceScopeFactory services,
     IOptions<HoldExpiryOptions> options,
     TimeProvider timeProvider,
-    ILogger<HoldExpirySweep> logger) : BackgroundService
+    IJobLock jobLock,
+    ILogger<HoldExpirySweep> logger) : LockedJobService(jobLock, timeProvider)
 {
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    /// <inheritdoc />
+    protected override TimeSpan Interval => TimeSpan.FromSeconds(options.Value.IntervalSeconds);
+
+    /// <inheritdoc />
+    protected override void OnStarted() =>
+        SweepStarted(logger, options.Value.IntervalSeconds, options.Value.BatchSize);
+
+    /// <inheritdoc />
+    protected override void OnPassFailed(Exception exception) => SweepFailed(logger, exception);
+
+    /// <inheritdoc />
+    protected override async Task RunPassAsync(CancellationToken cancellationToken)
     {
         var settings = options.Value;
-
-        SweepStarted(logger, settings.IntervalSeconds, settings.BatchSize);
-
-        using var timer = new PeriodicTimer(
-            TimeSpan.FromSeconds(settings.IntervalSeconds),
-            timeProvider);
-
-        // The first tick waits one interval, which is deliberate: on a rolling deploy several
-        // instances start at once, and sweeping immediately would have them contend for the same
-        // rows before any of them is serving traffic.
-        while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
-        {
-            try
-            {
-                await SweepAsync(settings, stoppingToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                // Shutdown, not a failure.
-                break;
-            }
-#pragma warning disable CA1031 // A background loop must not die on one bad pass.
-            catch (Exception ex)
-#pragma warning restore CA1031
-            {
-                // Swallowing here is the point: if a transient database fault killed the loop,
-                // holds would stop expiring silently and the only symptom would be slots that
-                // never come back on sale. Log it and try again next tick.
-                SweepFailed(logger, ex);
-            }
-        }
-    }
-
-    private async Task SweepAsync(HoldExpiryOptions settings, CancellationToken cancellationToken)
-    {
         var total = 0;
 
         // Keep going while a pass fills its batch: a backlog from an outage would otherwise take
@@ -82,7 +61,7 @@ internal sealed partial class HoldExpirySweep(
             var inventory = scope.ServiceProvider.GetRequiredService<IInventoryRepository>();
 
             var expired = await inventory
-                .ExpireHoldsAsync(timeProvider.GetUtcNow(), settings.BatchSize, cancellationToken)
+                .ExpireHoldsAsync(Clock.GetUtcNow(), settings.BatchSize, cancellationToken)
                 .ConfigureAwait(false);
 
             total += expired;

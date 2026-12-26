@@ -629,7 +629,7 @@ ASP.NET Core Data Protection keys are also stored in Redis, so every instance ca
 
 - Outbound HTTP (payment provider, webhooks) uses `Microsoft.Extensions.Http.Resilience`: a 10-second timeout, retries with jitter only for idempotent calls, and a circuit breaker.
 - SQL uses EF Core's retrying execution strategy for transient errors, wrapped around whole transactions so a retry never repeats half a unit of work.
-- Health endpoints: `/health/live` (process up) and `/health/ready` (SQL, Redis and RabbitMQ reachable), used by the load balancer and container orchestrator.
+- Health endpoints: `/health/live` (process up) and `/health/ready`, used by the load balancer and container orchestrator. Readiness reports SQL, Redis and RabbitMQ, but fails only when SQL is unreachable: the API still sells without the other two, and every instance shares them (ADR 0011).
 
 ### Observability
 
@@ -651,7 +651,7 @@ ASP.NET Core Data Protection keys are also stored in Redis, so every instance ca
 | Daily reconciliation | Daily |
 | Idempotency cleanup | Hourly |
 
-The worker can also run as several instances. Each job takes a lease (`sp_getapplock` or a Redis lock), so only one instance runs a given job at a time.
+The worker can also run as several instances. Each job takes a lock (`sp_getapplock`, ADR 0012) for every pass, so only one instance runs a given job at a time.
 
 ### Security baseline
 

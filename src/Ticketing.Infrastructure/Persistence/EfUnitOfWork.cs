@@ -42,6 +42,17 @@ internal sealed class EfUnitOfWork(TicketingDbContext context) : IUnitOfWork
         {
             // The caller asked to be told rather than thrown at. Nothing was written, and the
             // writer that beat us has applied the same outcome.
+            //
+            // The losing changes are dropped. Left staged, they would be written again by the
+            // next save on this context, lose again, and fail whatever that save was for -- which
+            // for the reconciler is every remaining order in its batch.
+            foreach (var entry in context.ChangeTracker.Entries()
+                .Where(e => e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted)
+                .ToList())
+            {
+                entry.State = EntityState.Detached;
+            }
+
             return false;
         }
     }

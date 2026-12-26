@@ -144,9 +144,17 @@ public sealed class OrderReconciler(
     /// Applies a payment the API never heard about, retaking the inventory if it can.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// Spec section 9's late-payment rule: "Try to re-take the inventory with the atomic hold
     /// statement. If it's gone, refund automatically, set RefundedUnavailable and notify. Never
     /// oversell to keep a payment."
+    /// </para>
+    /// <para>
+    /// A hold that will not convert is not proof that the units are gone: they may already have
+    /// been sold to this very order, by a webhook running at the same moment or by one that died
+    /// before saving. Both are answered by finishing the sale. If the webhook is still running,
+    /// the order's row version lets only one of the two commit, and the other writes nothing.
+    /// </para>
     /// </remarks>
     private async Task<OrderStatus?> ApplyLatePaymentAsync(
         Order order,
@@ -167,7 +175,10 @@ public sealed class OrderReconciler(
             }
         }
 
-        if (!converted)
+        // Asked before the gateway is called, because a refund is the one step that losing a
+        // concurrency check afterwards cannot undo.
+        if (!converted
+            && !await inventory.AreHoldsConvertedAsync(order, cancellationToken).ConfigureAwait(false))
         {
             var amount = Money.Of(payment.Amount, Currency.FromCode(payment.Currency).Value);
 
@@ -186,9 +197,8 @@ public sealed class OrderReconciler(
             order.MarkRefundedUnavailable();
             outbox.Queue(order.OrganizationId, "order.refunded_unavailable", OrderEvent(order));
 
-            await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-
-            return OrderStatus.RefundedUnavailable;
+            return await CommitAsync(OrderStatus.RefundedUnavailable, cancellationToken)
+                .ConfigureAwait(false);
         }
 
         order.Confirm(now);
@@ -200,10 +210,20 @@ public sealed class OrderReconciler(
 
         outbox.Queue(order.OrganizationId, "order.confirmed", OrderEvent(order));
 
-        await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-
-        return OrderStatus.Confirmed;
+        return await CommitAsync(OrderStatus.Confirmed, cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>Commits one order's outcome, or reports nothing when a webhook got there first.</summary>
+    /// <remarks>
+    /// Losing is ordinary here, and must not throw: that would abandon every order after this one
+    /// in the batch over a sale that is already settled.
+    /// </remarks>
+    private async Task<OrderStatus?> CommitAsync(
+        OrderStatus outcome,
+        CancellationToken cancellationToken) =>
+        await unitOfWork.TrySaveChangesAsync(cancellationToken).ConfigureAwait(false)
+            ? outcome
+            : null;
 
     private async Task<OrderStatus?> ExpireAsync(Order order, CancellationToken cancellationToken)
     {
@@ -216,6 +236,14 @@ public sealed class OrderReconciler(
                 .ConfigureAwait(false);
         }
 
+        if (await inventory.AreHoldsConvertedAsync(order, cancellationToken).ConfigureAwait(false))
+        {
+            // A payment landed after the provider was asked, and its webhook has already sold
+            // the units to this order. Expiring it now would keep the buyer's money and give
+            // them nothing. The next pass sees the payment and finishes the sale if need be.
+            return null;
+        }
+
         var expired = order.Expire();
         if (expired.IsFailure)
         {
@@ -224,9 +252,7 @@ public sealed class OrderReconciler(
 
         outbox.Queue(order.OrganizationId, "order.expired", OrderEvent(order));
 
-        await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-
-        return OrderStatus.Expired;
+        return await CommitAsync(OrderStatus.Expired, cancellationToken).ConfigureAwait(false);
     }
 
     private static string OrderEvent(Order order) =>

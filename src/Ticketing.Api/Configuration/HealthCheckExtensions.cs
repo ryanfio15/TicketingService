@@ -32,9 +32,12 @@ public static class HealthCheckExtensions
         // Every check is bounded. A readiness probe exists to tell a load balancer whether to
         // send traffic, and a load balancer waits seconds, not minutes -- an unbounded check
         // against an unreachable dependency can hang for far longer than that, which turns the
-        // probe into a slower way of finding out nothing. Unhealthy-on-timeout is also the right
-        // answer: a dependency that cannot respond within two seconds is not one this instance
-        // can serve requests against.
+        // probe into a slower way of finding out nothing. A timeout counts as a failure.
+        //
+        // What a failure means differs by dependency (ADR 0011). Without SQL nothing can be sold,
+        // so it is Unhealthy and answers 503. Redis and RabbitMQ only degrade the service --
+        // availability is read from SQL, rate limits fail open, events wait in the outbox -- and
+        // every instance shares them, so a 503 would take all of them out of rotation at once.
         services.AddHealthChecks()
             .AddSqlServer(
                 connectionStringFactory: sp => ConnectionString(sp, "Ticketing"),
@@ -44,12 +47,13 @@ public static class HealthCheckExtensions
             .AddRedis(
                 connectionStringFactory: sp => ConnectionString(sp, "Redis"),
                 name: "redis",
+                failureStatus: HealthStatus.Degraded,
                 tags: [ReadyTag],
                 timeout: ProbeTimeout)
             .Add(new HealthCheckRegistration(
                 "rabbitmq",
                 sp => new RabbitMqHealthCheck(ConnectionString(sp, "RabbitMq")),
-                failureStatus: HealthStatus.Unhealthy,
+                failureStatus: HealthStatus.Degraded,
                 tags: [ReadyTag],
                 timeout: ProbeTimeout));
 
@@ -73,8 +77,8 @@ public static class HealthCheckExtensions
             AllowCachingResponses = false,
         }).AllowAnonymous();
 
-        // Readiness answers "can this instance serve traffic", so it does check SQL, Redis
-        // and RabbitMQ. The load balancer takes the instance out of rotation on failure.
+        // Readiness answers "can this instance serve traffic". It reports SQL, Redis and
+        // RabbitMQ, but only SQL takes the instance out of rotation: Degraded answers 200.
         app.MapHealthChecks("/health/ready", new HealthCheckOptions
         {
             Predicate = check => check.Tags.Contains(ReadyTag),

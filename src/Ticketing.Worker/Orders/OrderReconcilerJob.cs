@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Options;
+using Ticketing.Application.Abstractions;
 using Ticketing.Application.Orders;
 
 namespace Ticketing.Worker.Orders;
@@ -9,6 +10,7 @@ namespace Ticketing.Worker.Orders;
 /// <param name="services">Scope factory, so each pass gets its own context.</param>
 /// <param name="options">Grace period, interval and batch size.</param>
 /// <param name="timeProvider">The clock the timer runs on.</param>
+/// <param name="jobLock">Keeps the job to one worker instance at a time.</param>
 /// <param name="logger">Diagnostics.</param>
 /// <remarks>
 /// The answer to "the webhook never arrived" and "the instance crashed mid-step". Without it an
@@ -19,52 +21,42 @@ internal sealed partial class OrderReconcilerJob(
     IServiceScopeFactory services,
     IOptions<OrderReconcilerOptions> options,
     TimeProvider timeProvider,
-    ILogger<OrderReconcilerJob> logger) : BackgroundService
+    IJobLock jobLock,
+    ILogger<OrderReconcilerJob> logger) : LockedJobService(jobLock, timeProvider)
 {
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    /// <inheritdoc />
+    protected override TimeSpan Interval => TimeSpan.FromSeconds(options.Value.IntervalSeconds);
+
+    /// <inheritdoc />
+    protected override void OnStarted() =>
+        JobStarted(logger, options.Value.IntervalSeconds, options.Value.PendingGraceMinutes);
+
+    /// <inheritdoc />
+    protected override void OnPassFailed(Exception exception) => PassFailed(logger, exception);
+
+    /// <inheritdoc />
+    protected override async Task RunPassAsync(CancellationToken cancellationToken)
     {
         var settings = options.Value;
 
-        JobStarted(logger, settings.IntervalSeconds, settings.PendingGraceMinutes);
+        await using var scope = services.CreateAsyncScope();
+        var reconciler = scope.ServiceProvider.GetRequiredService<OrderReconciler>();
 
-        using var timer = new PeriodicTimer(
-            TimeSpan.FromSeconds(settings.IntervalSeconds),
-            timeProvider);
+        var result = await reconciler
+            .ReconcileAsync(
+                TimeSpan.FromMinutes(settings.PendingGraceMinutes),
+                settings.BatchSize,
+                cancellationToken)
+            .ConfigureAwait(false);
 
-        while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
+        if (result.Examined > 0)
         {
-            try
-            {
-                await using var scope = services.CreateAsyncScope();
-                var reconciler = scope.ServiceProvider.GetRequiredService<OrderReconciler>();
-
-                var result = await reconciler
-                    .ReconcileAsync(
-                        TimeSpan.FromMinutes(settings.PendingGraceMinutes),
-                        settings.BatchSize,
-                        stoppingToken)
-                    .ConfigureAwait(false);
-
-                if (result.Examined > 0)
-                {
-                    PassCompleted(
-                        logger,
-                        result.Examined,
-                        result.Confirmed,
-                        result.Expired,
-                        result.Unavailable);
-                }
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                break;
-            }
-#pragma warning disable CA1031 // A background loop must not die on one bad pass.
-            catch (Exception ex)
-#pragma warning restore CA1031
-            {
-                PassFailed(logger, ex);
-            }
+            PassCompleted(
+                logger,
+                result.Examined,
+                result.Confirmed,
+                result.Expired,
+                result.Unavailable);
         }
     }
 
