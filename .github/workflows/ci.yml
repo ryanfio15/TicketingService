@@ -282,9 +282,28 @@ jobs:
           context: .
           file: src/Ticketing.Worker/Dockerfile
           push: false
+          # Into the local Docker as well, so the next step can start it.
+          load: true
           tags: ticketing-worker:${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # Building proves the image compiles, not that it runs: this one once shipped on a base
+      # image missing a framework it needs, and exited before Main with every check green. No
+      # database is provided, because the worker is meant to stay up and retry without one.
+      - name: Check the worker image starts
+        run: |
+          docker run --detach --name worker \
+            --env Signing__MasterKey=ci-only-signing-master-key-not-a-secret \
+            ticketing-worker:${{ github.sha }}
+          for attempt in $(seq 1 15); do
+            if docker logs worker 2>&1 | grep -q 'Application started'; then break; fi
+            sleep 1
+          done
+          sleep 5
+          docker logs worker 2>&1 | head -50
+          docker logs worker 2>&1 | grep -q 'Application started'
+          test "$(docker inspect --format '{{.State.Running}}' worker)" = "true"
 
   # One check that stands for the whole run, so branch protection names this instead of four shard
   # names that change whenever the sharding does. It must inspect the results explicitly: a needed

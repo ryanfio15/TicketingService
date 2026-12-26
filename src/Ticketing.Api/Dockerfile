@@ -46,9 +46,9 @@ COPY --from=build /app .
 EXPOSE 8080
 ENV ASPNETCORE_HTTP_PORTS=8080
 
-# No HEALTHCHECK here on purpose. /health/ready checks SQL, Redis and RabbitMQ, so an
-# orchestrator probing it is right but Docker restarting the container for a Redis blip is not --
-# the app degrades on purpose rather than failing. The orchestrator owns liveness and readiness;
-# spec section 13 gives it both endpoints.
+# No HEALTHCHECK here on purpose. /health/ready fails while SQL is unreachable, so an orchestrator
+# taking the instance out of rotation on it is right, but Docker restarting the container is not:
+# a restart does not bring the database back. The orchestrator owns liveness and readiness; spec
+# section 13 gives it both endpoints.
 
 ENTRYPOINT ["dotnet", "Ticketing.Api.dll"]

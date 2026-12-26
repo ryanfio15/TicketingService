@@ -24,15 +24,17 @@ RUN dotnet publish src/Ticketing.Worker/Ticketing.Worker.csproj \
     --no-restore \
     --output /app
 
-# The runtime image, not the ASP.NET one: the worker serves nothing.
-FROM mcr.microsoft.com/dotnet/runtime:10.0 AS final
+# The ASP.NET image although the worker serves nothing. Serilog.AspNetCore depends on the ASP.NET
+# Core shared framework, and without it the process exits before Main. CI starts this image to
+# keep that from coming back.
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
 WORKDIR /app
 
 USER $APP_UID
 
 COPY --from=build /app .
 
-# No port. Every job polls outward, and spec section 13 gives each one a lease so several
-# instances can run without doing the same work twice.
+# No port. Every job polls outward, and takes a database lock for each pass (LockedJobService) so
+# several instances can run without doing the same work twice.
 
 ENTRYPOINT ["dotnet", "Ticketing.Worker.dll"]
