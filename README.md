@@ -59,7 +59,7 @@ What each store is for, and what happens when it is down:
 | --- | --- | --- |
 | **SQL Server** | Everything durable: catalog, inventory, orders, tickets, outbox, idempotency keys | The service is down. Protect this one. |
 | **Redis** | Availability cache (2 s TTL) and rate-limit counters | No data loss. Reads fall back to SQL and rate limits stop being enforced. |
-| **RabbitMQ** | Published domain events, in transit | Sales and partner webhooks continue. Broker events are retried only 10 times each, so an outage longer than about 20 seconds starts to lose them ([details](#event-pipeline)). |
+| **RabbitMQ** | Published domain events, in transit | Sales and partner webhooks continue. Broker events wait in SQL Server and are sent when it returns ([details](#event-pipeline)). |
 | **Keycloak** | Identities, roles, client credentials | No new logins. Existing tokens work until they expire, provided the instance has already loaded the signing keys. |
 
 The readiness probe follows the same rule: only a SQL Server failure takes an API instance out of
@@ -322,7 +322,7 @@ the event never existed.
 | `order.expired` | The reconciler abandons an unpaid order | No |
 | `order.refunded` | Money is returned | Yes |
 | `order.refunded_unavailable` | Paid too late and the units were gone | No |
-| `order.exchanged` | Tickets move to another slot | No (see [gap 5](#before-you-scale-known-gaps)) |
+| `order.exchanged` | Tickets move to another slot | No (see [gap 4](#before-you-scale-known-gaps)) |
 | `ticket.voided` | A ticket is withdrawn | Yes |
 | `slot.cancelled` | A slot is called off | Yes |
 
@@ -333,11 +333,18 @@ Every 2 seconds, `OutboxDispatchJob`:
 1. Reads up to 100 undispatched events, oldest first.
 2. Publishes them one at a time to the durable topic exchange `ticketing.events`, using the event
    name as the routing key. A consumer can bind to `order.*`, for example.
-3. Marks each one dispatched before moving to the next.
-4. On a failure, counts an attempt against that event and stops until the next pass.
+3. Waits for RabbitMQ to confirm each one, marks it dispatched, and moves to the next.
+4. If the batch was full, reads another straight away, so a backlog clears quickly.
 
-After 10 failed attempts an event is skipped permanently. Nothing replays it, and the row stays in
-the table with `DispatchedAt` empty.
+**If RabbitMQ is down**, events wait in the table for as long as it takes. The job retries after 2, 4,
+8 and 16 seconds, then every 30.
+
+**If RabbitMQ refuses one event**, because it is too large for example, the others are still sent. That
+event is skipped for good after 10 refusals, and `ticketing.outbox.abandoned` counts it.
+
+An event can arrive twice. Each message carries the outbox row's ID as its `MessageId`, so consumers
+should ignore an ID they have already seen. See
+[ADR 0013](docs/design/adr/0013-broker-outages-do-not-use-up-attempts.md).
 
 **There are no RabbitMQ consumers in this repository.** The broker is an integration point for
 systems you add later.
@@ -370,14 +377,14 @@ Each job runs on one worker at a time and handles events one by one, which sets 
 
 | Path | Default | Ceiling | Setting |
 | --- | --- | --- | --- |
-| RabbitMQ | 100 every 2 s | 50 events/s | `OutboxDispatch__BatchSize`, `__IntervalSeconds` |
+| RabbitMQ | 100 at a time, repeated while batches are full | Not measured: one event per broker confirmation and database write | `OutboxDispatch__BatchSize` |
 | Webhook fan-out | 100 every 2 s | 50 events/s | `WebhookDelivery__FanOutBatchSize` |
 | Webhook sending | 25 every 2 s | 12.5 deliveries/s, less if partners respond slowly | `WebhookDelivery__DispatchBatchSize` |
 
-A paid order raises two events, so the RabbitMQ path keeps up with about 25 orders per second,
-against a design target of 200. Short bursts queue in SQL and drain afterwards. Raise the batch sizes
-first. Going much further needs parallel sending inside the job; adding workers does not help, because
-only one of them runs a given job at a time.
+A paid order raises two events, so the webhook fan-out keeps up with about 25 orders per second,
+against a design target of 200. Short bursts queue in SQL and drain afterwards. Raise the webhook batch
+sizes first. Going much further needs parallel sending inside the job; adding workers does not help,
+because only one of them runs a given job at a time.
 
 ## Databases: local versus scaled
 
@@ -573,17 +580,13 @@ Found by reading the code, and not yet reproduced by a test.
 
 1. **Proxy headers are not trusted.** `X-Forwarded-For` is ignored, so behind an ingress all callers
    without a token share one rate-limit window.
-2. **RabbitMQ publishing does not wait for broker confirmation.** A broker crash at the wrong moment
-   can lose an event already marked as dispatched. Partner webhooks are unaffected.
-3. **Load targets are unproven.** The goals are 2,000 reads/s and 200 orders/s with 2 API instances.
+2. **Load targets are unproven.** The goals are 2,000 reads/s and 200 orders/s with 2 API instances.
    The k6 scripts exist but have never been run.
-4. **`/openapi/v1.json` is public in every environment.** `/docs` is available only in Development
+3. **`/openapi/v1.json` is public in every environment.** `/docs` is available only in Development
    and Testing.
-5. **Two partner webhooks never fire.** Exchanges raise `order.exchanged`, but the partner allow
+4. **Two partner webhooks never fire.** Exchanges raise `order.exchanged`, but the partner allow
    list expects `ticket.exchanged`. `slot.changed` is on the list but nothing raises it.
-6. **RabbitMQ events are dropped after 10 failed attempts**, with no delay between attempts beyond
-   the 2-second interval. During an outage that is roughly one event lost every 20 seconds.
-7. **Default event throughput is far below the order target.** See [Throughput](#throughput).
+5. **Default event throughput is far below the order target.** See [Throughput](#throughput).
 
 Functional gaps, such as report columns that always read zero, are tracked in
 [docs/progress.md](docs/progress.md).
@@ -593,7 +596,7 @@ Functional gaps, such as report columns that always read zero, are tracked in
 - **Logs:** to stdout. The API writes structured JSON with a correlation ID. The worker uses the
   default .NET console format.
 - **Traces and metrics:** OpenTelemetry over OTLP, off until `Otlp__Endpoint` is set.
-- **Watch these first:** `ticketing.outbox.lag`, `ticketing.holds.expiry_lag`,
+- **Watch these first:** `ticketing.outbox.lag`, `ticketing.outbox.abandoned`, `ticketing.holds.expiry_lag`,
   `ticketing.webhooks.pending` and `ticketing.reconciliation.open_findings`. Rising lag means the
   worker is stopped or falling behind.
 

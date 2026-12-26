@@ -61,6 +61,7 @@ that drains a queue can honestly say whether it is keeping up:
 | Metric | Unit | Answers |
 | --- | --- | --- |
 | `ticketing.outbox.lag` | seconds | Age of the oldest undispatched event |
+| `ticketing.outbox.abandoned` | events | Refused by the broker 10 times and no longer tried |
 | `ticketing.holds.expiry_lag` | seconds | How overdue the most overdue hold is |
 | `ticketing.webhooks.pending` | deliveries | Attempts waiting |
 | `ticketing.webhooks.dead_lettered` | deliveries | Needing an admin |
@@ -103,6 +104,14 @@ Threshold on `ticketing.outbox.lag`, average over 5 minutes, greater than 30.
 Lag is the symptom that covers every cause — broker down, worker not running, a poison message
 blocking a batch — and it is what a partner experiences. Alerting on "the worker is not running"
 instead would miss the case where it is running and failing.
+
+### Any abandoned event
+
+Threshold on `ticketing.outbox.abandoned`, greater than 0.
+
+Each one is an event a subscriber will never get from the broker. An outage does not cause them
+(ADR 0013), so this means a message the broker will not take, and the row's `LastError` says why. An
+abandoned event also holds `ticketing.outbox.lag` up, because it is never dispatched.
 
 ### Any inventory drift
 

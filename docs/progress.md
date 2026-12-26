@@ -266,7 +266,7 @@ Everything M6 leaves open, in one place, so none of it has to be rediscovered:
 11. **Channel resolution adds a query to the hold path** (see above), uncached pending the k6 run.
 
 Found 2026-12-26 by reading the code while writing `README.md`. Items 12 to 16 were fixed the same
-day on `fix/worker-safety-and-idempotency`; 17 to 20 are open and not reproduced by a test:
+day on `fix/worker-safety-and-idempotency`, and 17, 18 and 22 on `fix/rabbitmq-outage`. The rest are open:
 
 12. ~~Worker jobs take no lease.~~ **Fixed.** Every job derives from `LockedJobService`, which takes
     a `sp_getapplock` lock per pass (ADR 0012). Checked with two worker containers on one database and
@@ -284,20 +284,25 @@ day on `fix/worker-safety-and-idempotency`; 17 to 20 are open and not reproduced
     `dotnet/aspnet` base image. CI now starts the image.
 16. ~~`/health/ready` fails when Redis or RabbitMQ is down.~~ **Fixed.** They report `Degraded` and
     answer 200, and Redis commands fail fast while it is disconnected (ADR 0011).
-17. **RabbitMQ publishes without publisher confirms**, so an event can be marked dispatched and lost.
-18. **A broker outage abandons events.** `OutboxDispatchJob` spends one of the oldest event's 10
-    attempts every 2 seconds with no backoff, so roughly one event is skipped for good every 20
-    seconds of outage. Nothing replays it. Partner webhooks read the outbox separately and are safe.
+17. ~~RabbitMQ publishes without publisher confirms.~~ **Fixed.** Every publish waits for the broker's
+    confirmation, for at most 10 seconds (ADR 0013).
+18. ~~A broker outage abandons events.~~ **Fixed.** Only a refusal of the event itself uses an attempt
+    (ADR 0013). Checked by running the old and new worker images through one outage: of 30 events, the
+    old one lost 11 and the new one delivered all 30. Events abandoned earlier are left as they are.
 19. **`ticket.exchanged` and `slot.changed` are never delivered.** `ExchangeService` queues
     `order.exchanged`, which is not in `WebhookEventTypes`; nothing queues `slot.changed`.
-20. **Event throughput defaults are below the spec §1 target:** 50 events/s to RabbitMQ and 12.5
-    webhook deliveries/s, against 200 orders/s at two events per paid order.
+20. **Webhook throughput defaults are below the spec §1 target:** 50 events/s fanned out and 12.5
+    deliveries/s, against 200 orders/s at two events per paid order. RabbitMQ no longer waits for the
+    timer between full batches, but its rate has not been measured.
 21. **The inventory and promo-code load tests are intermittent on a small machine.** On an 8 GB laptop
     (4 GB for Docker) some runs fail with SQL connection timeouts in the pre-login handshake, with and
     without the changes above. `HoldConcurrencyTests` alone passed 12 of 12. A 60-second connect
     timeout did not help and extra pool threads made no difference; the cause is not established.
     Separately, `TicketingApiFactory` built hundreds of API hosts when a test's parallel tasks touched
     it first. It now builds one.
+22. ~~The worker's backlog gauges never reported.~~ **Fixed.** `WorkerBacklogMetrics` was registered but
+    nothing constructed it, so `ticketing.outbox.lag` and the others did not exist and their alerts
+    could not fire. The worker now constructs it at startup. `ticketing.outbox.abandoned` was added.
 
 ### M5 progress
 
