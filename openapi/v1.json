@@ -61,6 +61,16 @@
               }
             }
           },
+          "400": {
+            "description": "The Idempotency-Key header is missing or too long.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
           "401": {
             "description": "No token was supplied, or it failed validation.",
             "content": {
@@ -120,7 +130,7 @@
           "AfterSale"
         ],
         "summary": "Moves admissions to another slot.",
-        "description": "The target units are held before anything is priced or surrendered, so an exchange that\ncannot be satisfied answers `409` with the original tickets untouched (spec section\n11 step 1). What happens next depends on the money:\n\n- nothing owed, or money owed *to* the buyer: applied immediately, answered `200`.\n- the buyer owes the difference: answered `202` with a client secret, and applied\n  when the provider confirms. Until then the original admissions stay valid, because a\n  buyer who abandons a half-finished exchange must still be able to use what they bought.",
+        "description": "The target units are held before anything is priced or surrendered, so an exchange that\ncannot be satisfied answers `409` with the original tickets untouched (spec section\n11 step 1). What happens next depends on the money:\n\n- nothing owed, or money owed *to* the buyer: applied immediately, answered `200`.\n- the buyer owes the difference: answered `202` with a client secret, and applied\n  when the provider confirms. Until then the original admissions stay valid, because a\n  buyer who abandons a half-finished exchange must still be able to use what they bought.\n\nRequires an `Idempotency-Key`, so a retry after a lost response returns the same\nexchange rather than holding a second set of units.",
         "parameters": [
           {
             "name": "id",
@@ -170,6 +180,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ExchangeResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The Idempotency-Key header is missing or too long.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -4848,7 +4868,7 @@
           "Tickets"
         ],
         "summary": "Withdraws a ticket, with no money movement.",
-        "description": "A reason code is required: a void with no reason is indistinguishable from a mistake, and\nthe code is what makes \"how many complimentary admissions did we withdraw\" answerable.\nNo money moves — spec section 11 pairs a void with a refund when it must, which keeps\nwithdrawing an admission and returning its price as separate authorisations.\n\nVoiding returns the promo-code use the order consumed, per the maintainer's decision that\na void means the sale never really happened while a refund means the buyer changed their\nmind. Units go back to the pool while the slot is still ahead.",
+        "description": "A reason code is required: a void with no reason is indistinguishable from a mistake, and\nthe code is what makes \"how many complimentary admissions did we withdraw\" answerable.\nNo money moves — spec section 11 pairs a void with a refund when it must, which keeps\nwithdrawing an admission and returning its price as separate authorisations.\n\nVoiding returns the promo-code use the order consumed, per the maintainer's decision that\na void means the sale never really happened while a refund means the buyer changed their\nmind. Units go back to the pool while the slot is still ahead.\n\nRequires an `Idempotency-Key`, so a retry after a lost response returns the original\nanswer.",
         "parameters": [
           {
             "name": "id",
@@ -4888,6 +4908,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TicketResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The Idempotency-Key header is missing or too long.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
                 }
               }
             }

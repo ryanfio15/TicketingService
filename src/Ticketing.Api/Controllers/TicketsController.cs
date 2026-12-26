@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Ticketing.Api.Authentication;
+using Ticketing.Api.Idempotency;
 using Ticketing.Api.RateLimiting;
 using Ticketing.Api.Tickets;
 using Ticketing.Application.Tickets;
@@ -90,16 +91,22 @@ public sealed class TicketsController(
     /// Voiding returns the promo-code use the order consumed, per the maintainer's decision that
     /// a void means the sale never really happened while a refund means the buyer changed their
     /// mind. Units go back to the pool while the slot is still ahead.
+    ///
+    /// Requires an <c>Idempotency-Key</c>, so a retry after a lost response returns the original
+    /// answer.
     /// </remarks>
     /// <response code="200">The ticket is void.</response>
+    /// <response code="400">The Idempotency-Key header is missing or too long.</response>
     /// <response code="401">No token was supplied, or it failed validation.</response>
     /// <response code="403">The caller may not perform after-sale actions.</response>
     /// <response code="404">No such ticket in the caller's organization.</response>
     /// <response code="409">Already redeemed, or no longer voidable.</response>
     /// <response code="422">No reason code was supplied.</response>
     [HttpPost("{id:guid}/void")]
+    [Idempotent]
     [Authorize(Policy = Policies.AfterSale)]
     [ProducesResponseType(typeof(TicketResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]

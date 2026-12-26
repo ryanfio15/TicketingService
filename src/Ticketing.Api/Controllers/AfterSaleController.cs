@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Ticketing.Api.Authentication;
+using Ticketing.Api.Idempotency;
 using Ticketing.Api.RateLimiting;
 using Ticketing.Application.Orders;
 
@@ -40,13 +41,16 @@ public sealed class AfterSaleController(
     /// already returned.
     /// </remarks>
     /// <response code="201">The refund was recorded; its status says whether money has moved.</response>
+    /// <response code="400">The Idempotency-Key header is missing or too long.</response>
     /// <response code="401">No token was supplied, or it failed validation.</response>
     /// <response code="403">The caller's role may not approve an amount this large.</response>
     /// <response code="404">No such order in the caller's organization.</response>
     /// <response code="409">Already redeemed, past the refund cutoff, or more than the order's total.</response>
     /// <response code="422">The request named no tickets, or tickets from another order.</response>
     [HttpPost("{id:guid}/refunds")]
+    [Idempotent]
     [ProducesResponseType(typeof(RefundResponse), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
@@ -86,17 +90,23 @@ public sealed class AfterSaleController(
     /// - the buyer owes the difference: answered <c>202</c> with a client secret, and applied
     ///   when the provider confirms. Until then the original admissions stay valid, because a
     ///   buyer who abandons a half-finished exchange must still be able to use what they bought.
+    ///
+    /// Requires an <c>Idempotency-Key</c>, so a retry after a lost response returns the same
+    /// exchange rather than holding a second set of units.
     /// </remarks>
     /// <response code="200">Applied. New admissions are issued.</response>
     /// <response code="202">Awaiting payment of the difference; use the client secret.</response>
+    /// <response code="400">The Idempotency-Key header is missing or too long.</response>
     /// <response code="401">No token was supplied, or it failed validation.</response>
     /// <response code="403">The caller may not perform after-sale actions.</response>
     /// <response code="404">No such order, slot or ticket type in the caller's organization.</response>
     /// <response code="409">Already redeemed, or the target slot has no units left.</response>
     /// <response code="422">The request named no tickets, or tickets from another order.</response>
     [HttpPost("{id:guid}/exchanges")]
+    [Idempotent]
     [ProducesResponseType(typeof(ExchangeResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ExchangeResponse), StatusCodes.Status202Accepted)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
