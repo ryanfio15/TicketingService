@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Options;
+using Ticketing.Application.Abstractions;
 using Ticketing.Application.Catalog.Slots;
 
 namespace Ticketing.Worker.Catalog;
@@ -9,6 +10,7 @@ namespace Ticketing.Worker.Catalog;
 /// <param name="services">Scope factory, so each batch gets its own context and transaction.</param>
 /// <param name="options">Interval and batch size.</param>
 /// <param name="timeProvider">The clock the timer runs on.</param>
+/// <param name="jobLock">Keeps the job to one worker instance at a time.</param>
 /// <param name="logger">Diagnostics.</param>
 /// <remarks>
 /// <para>
@@ -27,44 +29,23 @@ internal sealed partial class SlotCancellationJob(
     IServiceScopeFactory services,
     IOptions<SlotCancellationOptions> options,
     TimeProvider timeProvider,
-    ILogger<SlotCancellationJob> logger) : BackgroundService
+    IJobLock jobLock,
+    ILogger<SlotCancellationJob> logger) : LockedJobService(jobLock, timeProvider)
 {
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    /// <inheritdoc />
+    protected override TimeSpan Interval => TimeSpan.FromSeconds(options.Value.IntervalSeconds);
+
+    /// <inheritdoc />
+    protected override void OnStarted() =>
+        JobStarted(logger, options.Value.IntervalSeconds, options.Value.BatchSize);
+
+    /// <inheritdoc />
+    protected override void OnPassFailed(Exception exception) => JobFailed(logger, exception);
+
+    /// <inheritdoc />
+    protected override async Task RunPassAsync(CancellationToken cancellationToken)
     {
         var settings = options.Value;
-
-        JobStarted(logger, settings.IntervalSeconds, settings.BatchSize);
-
-        using var timer = new PeriodicTimer(
-            TimeSpan.FromSeconds(settings.IntervalSeconds),
-            timeProvider);
-
-        while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
-        {
-            try
-            {
-                await RunAsync(settings, stoppingToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                break;
-            }
-#pragma warning disable CA1031 // A background loop must not die on one bad pass.
-            catch (Exception ex)
-#pragma warning restore CA1031
-            {
-                // Losing this loop would leave buyers holding tickets for an event that is not
-                // happening and money that has not come back, with nothing in the logs but
-                // silence. One bad batch is retried on the next tick.
-                JobFailed(logger, ex);
-            }
-        }
-    }
-
-    private async Task RunAsync(
-        SlotCancellationOptions settings,
-        CancellationToken cancellationToken)
-    {
         for (var pass = 0; pass < settings.MaxBatchesPerTick; pass++)
         {
             await using var scope = services.CreateAsyncScope();

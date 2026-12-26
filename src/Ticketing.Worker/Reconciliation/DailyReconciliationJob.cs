@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Options;
+using Ticketing.Application.Abstractions;
 using Ticketing.Application.Reconciliation;
 
 namespace Ticketing.Worker.Reconciliation;
@@ -10,6 +11,7 @@ namespace Ticketing.Worker.Reconciliation;
 /// <param name="services">Scope factory, so each pass gets its own context.</param>
 /// <param name="options">Interval and window.</param>
 /// <param name="timeProvider">The clock the timer runs on.</param>
+/// <param name="jobLock">Keeps the job to one worker instance at a time.</param>
 /// <param name="logger">Diagnostics.</param>
 /// <remarks>
 /// Two cadences in one job, because the two things it does have genuinely different urgency. The
@@ -21,44 +23,26 @@ internal sealed partial class DailyReconciliationJob(
     IServiceScopeFactory services,
     IOptions<ReconciliationOptions> options,
     TimeProvider timeProvider,
-    ILogger<DailyReconciliationJob> logger) : BackgroundService
+    IJobLock jobLock,
+    ILogger<DailyReconciliationJob> logger) : LockedJobService(jobLock, timeProvider)
 {
     private DateOnly _lastFullRun = DateOnly.MinValue;
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    /// <inheritdoc />
+    protected override TimeSpan Interval => TimeSpan.FromSeconds(options.Value.IntervalSeconds);
+
+    /// <inheritdoc />
+    protected override void OnStarted() =>
+        JobStarted(logger, options.Value.IntervalSeconds, options.Value.DailyRunHourUtc);
+
+    /// <inheritdoc />
+    protected override void OnPassFailed(Exception exception) => PassFailed(logger, exception);
+
+    /// <inheritdoc />
+    protected override async Task RunPassAsync(CancellationToken cancellationToken)
     {
         var settings = options.Value;
-
-        JobStarted(logger, settings.IntervalSeconds, settings.DailyRunHourUtc);
-
-        using var timer = new PeriodicTimer(
-            TimeSpan.FromSeconds(settings.IntervalSeconds),
-            timeProvider);
-
-        while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
-        {
-            try
-            {
-                await RunPassAsync(settings, stoppingToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                break;
-            }
-#pragma warning disable CA1031 // A background loop must not die on one bad pass.
-            catch (Exception ex)
-#pragma warning restore CA1031
-            {
-                PassFailed(logger, ex);
-            }
-        }
-    }
-
-    private async Task RunPassAsync(
-        ReconciliationOptions settings,
-        CancellationToken cancellationToken)
-    {
-        var now = timeProvider.GetUtcNow();
+        var now = Clock.GetUtcNow();
         var today = DateOnly.FromDateTime(now.UtcDateTime);
 
         await using var scope = services.CreateAsyncScope();

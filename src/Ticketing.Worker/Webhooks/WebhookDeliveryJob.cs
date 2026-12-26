@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Options;
+using Ticketing.Application.Abstractions;
 using Ticketing.Application.Webhooks;
 
 namespace Ticketing.Worker.Webhooks;
@@ -10,6 +11,7 @@ namespace Ticketing.Worker.Webhooks;
 /// <param name="services">Scope factory, so each pass gets its own context.</param>
 /// <param name="options">Interval and batch sizes.</param>
 /// <param name="timeProvider">The clock the timer runs on.</param>
+/// <param name="jobLock">Keeps the job to one worker instance at a time.</param>
 /// <param name="logger">Diagnostics.</param>
 /// <remarks>
 /// Both halves run in one job but as two passes. Fan-out writes the rows that record what is
@@ -26,41 +28,23 @@ internal sealed partial class WebhookDeliveryJob(
     IServiceScopeFactory services,
     IOptions<WebhookDeliveryOptions> options,
     TimeProvider timeProvider,
-    ILogger<WebhookDeliveryJob> logger) : BackgroundService
+    IJobLock jobLock,
+    ILogger<WebhookDeliveryJob> logger) : LockedJobService(jobLock, timeProvider)
 {
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    /// <inheritdoc />
+    protected override TimeSpan Interval => TimeSpan.FromSeconds(options.Value.IntervalSeconds);
+
+    /// <inheritdoc />
+    protected override void OnStarted() =>
+        JobStarted(logger, options.Value.IntervalSeconds, options.Value.DispatchBatchSize);
+
+    /// <inheritdoc />
+    protected override void OnPassFailed(Exception exception) => PassFailed(logger, exception);
+
+    /// <inheritdoc />
+    protected override async Task RunPassAsync(CancellationToken cancellationToken)
     {
         var settings = options.Value;
-
-        JobStarted(logger, settings.IntervalSeconds, settings.DispatchBatchSize);
-
-        using var timer = new PeriodicTimer(
-            TimeSpan.FromSeconds(settings.IntervalSeconds),
-            timeProvider);
-
-        while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
-        {
-            try
-            {
-                await RunPassAsync(settings, stoppingToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                break;
-            }
-#pragma warning disable CA1031 // A background loop must not die on one bad pass.
-            catch (Exception ex)
-#pragma warning restore CA1031
-            {
-                PassFailed(logger, ex);
-            }
-        }
-    }
-
-    private async Task RunPassAsync(
-        WebhookDeliveryOptions settings,
-        CancellationToken cancellationToken)
-    {
         await using var scope = services.CreateAsyncScope();
 
         var fanOut = scope.ServiceProvider.GetRequiredService<WebhookFanOutService>();

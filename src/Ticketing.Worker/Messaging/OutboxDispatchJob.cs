@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Options;
+using Ticketing.Application.Abstractions;
 using Ticketing.Application.Messaging;
 
 namespace Ticketing.Worker.Messaging;
@@ -9,6 +10,7 @@ namespace Ticketing.Worker.Messaging;
 /// <param name="services">Scope factory, so each pass gets its own context.</param>
 /// <param name="options">Interval, batch size and attempt limit.</param>
 /// <param name="timeProvider">The clock the timer runs on.</param>
+/// <param name="jobLock">Keeps the job to one worker instance at a time.</param>
 /// <param name="logger">Diagnostics.</param>
 /// <remarks>
 /// <para>
@@ -27,41 +29,23 @@ internal sealed partial class OutboxDispatchJob(
     IServiceScopeFactory services,
     IOptions<OutboxDispatchOptions> options,
     TimeProvider timeProvider,
-    ILogger<OutboxDispatchJob> logger) : BackgroundService
+    IJobLock jobLock,
+    ILogger<OutboxDispatchJob> logger) : LockedJobService(jobLock, timeProvider)
 {
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    /// <inheritdoc />
+    protected override TimeSpan Interval => TimeSpan.FromSeconds(options.Value.IntervalSeconds);
+
+    /// <inheritdoc />
+    protected override void OnStarted() =>
+        JobStarted(logger, options.Value.IntervalSeconds, options.Value.BatchSize);
+
+    /// <inheritdoc />
+    protected override void OnPassFailed(Exception exception) => DispatchFailed(logger, exception);
+
+    /// <inheritdoc />
+    protected override async Task RunPassAsync(CancellationToken cancellationToken)
     {
         var settings = options.Value;
-
-        JobStarted(logger, settings.IntervalSeconds, settings.BatchSize);
-
-        using var timer = new PeriodicTimer(
-            TimeSpan.FromSeconds(settings.IntervalSeconds),
-            timeProvider);
-
-        while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
-        {
-            try
-            {
-                await DispatchAsync(settings, stoppingToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                break;
-            }
-#pragma warning disable CA1031 // A background loop must not die on one bad pass.
-            catch (Exception ex)
-#pragma warning restore CA1031
-            {
-                DispatchFailed(logger, ex);
-            }
-        }
-    }
-
-    private async Task DispatchAsync(
-        OutboxDispatchOptions settings,
-        CancellationToken cancellationToken)
-    {
         await using var scope = services.CreateAsyncScope();
         var reader = scope.ServiceProvider.GetRequiredService<IOutboxReader>();
         var publisher = scope.ServiceProvider.GetRequiredService<IEventPublisher>();
