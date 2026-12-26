@@ -41,7 +41,10 @@ internal sealed class EfOutbox(
 
 /// <summary>EF Core implementation of <see cref="IOutboxReader"/>.</summary>
 /// <param name="context">The write-side context.</param>
-internal sealed class EfOutboxReader(TicketingDbContext context) : IOutboxReader
+/// <param name="timeProvider">The clock.</param>
+internal sealed class EfOutboxReader(
+    TicketingDbContext context,
+    TimeProvider timeProvider) : IOutboxReader
 {
     /// <inheritdoc />
     public async Task<IReadOnlyList<OutboxMessage>> ListPendingAsync(
@@ -65,7 +68,7 @@ internal sealed class EfOutboxReader(TicketingDbContext context) : IOutboxReader
     {
         ArgumentNullException.ThrowIfNull(message);
 
-        message.MarkDispatched(DateTimeOffset.UtcNow);
+        message.MarkDispatched(timeProvider.GetUtcNow());
         await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 

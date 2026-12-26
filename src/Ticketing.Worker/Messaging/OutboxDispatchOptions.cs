@@ -17,16 +17,19 @@ public sealed class OutboxDispatchOptions
     [Range(1, 300)]
     public int IntervalSeconds { get; set; } = 2;
 
-    /// <summary>Most events published per pass.</summary>
+    /// <summary>
+    /// Most events read at once. A pass reads another batch straight away while they come back full.
+    /// </summary>
     [Range(1, 1_000)]
     public int BatchSize { get; set; } = 100;
 
     /// <summary>
-    /// How many times a message may fail before the dispatcher stops trying it.
+    /// How many times the broker may refuse a message before the dispatcher stops trying it. An
+    /// unreachable broker does not count.
     /// </summary>
     /// <remarks>
     /// Past this it is skipped but never deleted. A message nobody can publish is evidence — of a
-    /// malformed payload, or a broker misconfiguration — and dropping it would destroy the only
+    /// message over the broker's size limit, for example — and dropping it would destroy the only
     /// record that a partner was never told something.
     /// </remarks>
     [Range(1, 100)]

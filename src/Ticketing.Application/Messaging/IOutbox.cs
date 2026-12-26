@@ -43,7 +43,7 @@ public interface IOutboxReader
 {
     /// <summary>Loads undispatched messages, oldest first, across all tenants.</summary>
     /// <param name="batchSize">Most messages to return.</param>
-    /// <param name="maxAttempts">Messages that have failed this many times are skipped.</param>
+    /// <param name="maxAttempts">Messages refused this many times are skipped.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>Messages awaiting publication.</returns>
     /// <remarks>
@@ -62,7 +62,7 @@ public interface IOutboxReader
     /// <param name="cancellationToken">Cancels the operation.</param>
     Task MarkDispatchedAsync(OutboxMessage message, CancellationToken cancellationToken);
 
-    /// <summary>Records that publication failed, so it is retried.</summary>
+    /// <summary>Records that the broker refused the message, so it is retried a limited number of times.</summary>
     /// <param name="message">The message.</param>
     /// <param name="error">What went wrong.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
@@ -77,10 +77,12 @@ public interface IOutboxReader
 /// </remarks>
 public interface IEventPublisher
 {
-    /// <summary>Publishes one event.</summary>
-    /// <param name="type">The event type, used as the routing key.</param>
-    /// <param name="payload">The event body.</param>
+    /// <summary>Publishes one event and waits for the broker to confirm it.</summary>
+    /// <param name="message">
+    /// The event. Its type is the routing key and its id is sent with it, so that a consumer can
+    /// recognise a second copy.
+    /// </param>
     /// <param name="cancellationToken">Cancels the operation.</param>
-    /// <returns>True when the broker accepted it.</returns>
-    Task<bool> PublishAsync(string type, string payload, CancellationToken cancellationToken);
+    /// <returns>Whether the broker took it, and if not, whether the event or the broker is at fault.</returns>
+    Task<PublishResult> PublishAsync(OutboxMessage message, CancellationToken cancellationToken);
 }

@@ -10,6 +10,9 @@ namespace Ticketing.Domain.Messaging;
 /// </summary>
 public sealed class OutboxMessage : Entity
 {
+    /// <summary>Longest <see cref="LastError"/> that can be stored.</summary>
+    public const int MaxErrorLength = 2_000;
+
     private OutboxMessage(
         Guid id,
         Guid organizationId,
@@ -42,7 +45,10 @@ public sealed class OutboxMessage : Entity
     /// <summary>When the worker successfully published it, or null while pending.</summary>
     public DateTimeOffset? DispatchedAt { get; private set; }
 
-    /// <summary>How many dispatch attempts have been made.</summary>
+    /// <summary>
+    /// How many times the broker has answered for this message. Attempts during an outage are not
+    /// counted, because they say nothing about the message.
+    /// </summary>
     public int AttemptCount { get; private set; }
 
     /// <summary>Why the last attempt failed, if it did.</summary>
@@ -120,7 +126,7 @@ public sealed class OutboxMessage : Entity
         return Result.Success();
     }
 
-    /// <summary>Records a failed dispatch attempt so the worker can back off and retry.</summary>
+    /// <summary>Records that the broker refused this message.</summary>
     /// <param name="error">Why it failed.</param>
     /// <returns>Success, or <see cref="OutboxErrors.AlreadyDispatched"/>.</returns>
     public Result MarkFailed(string? error)

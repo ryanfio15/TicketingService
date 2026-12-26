@@ -17,7 +17,7 @@ internal sealed class OutboxMessageConfiguration : IEntityTypeConfiguration<Outb
         builder.Property(m => m.OccurredAt).IsRequired();
         builder.Property(m => m.DispatchedAt);
         builder.Property(m => m.AttemptCount).IsRequired();
-        builder.Property(m => m.LastError).HasMaxLength(2000);
+        builder.Property(m => m.LastError).HasMaxLength(OutboxMessage.MaxErrorLength);
 
         // The dispatcher polls for undispatched messages in sequence order every second.
         // Filtered so the index stays small: dispatched rows fall out of it entirely.

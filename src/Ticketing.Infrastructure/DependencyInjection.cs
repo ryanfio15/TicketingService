@@ -349,6 +349,7 @@ public static class DependencyInjection
         services.AddScoped<IInboxRepository, InboxRepository>();
         services.AddScoped<IOutbox, EfOutbox>();
         services.AddScoped<IOutboxReader, EfOutboxReader>();
+        services.AddScoped<OutboxDispatchService>();
         services.AddScoped<CartService>();
         services.AddScoped<CheckoutService>();
         services.AddScoped<OrderService>();
