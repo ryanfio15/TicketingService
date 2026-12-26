@@ -108,6 +108,25 @@ public sealed class TicketingApiFactory : WebApplicationFactory<Program>
     /// </remarks>
     public TimeProvider? Clock { get; set; }
 
+    private readonly Lock _hostGate = new();
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The base property builds the host on first use without a lock, so a concurrency test whose
+    /// thousand tasks all touch it first builds a thousand hosts: gigabytes of memory, minutes of
+    /// waiting, and far less contention on the row under test than it claims.
+    /// </remarks>
+    public override IServiceProvider Services
+    {
+        get
+        {
+            lock (_hostGate)
+            {
+                return base.Services;
+            }
+        }
+    }
+
     /// <summary>Mints a signed token for the given claims.</summary>
     /// <param name="organizationId">Value of the org_id claim, if any.</param>
     /// <param name="roles">Realm roles to include.</param>
