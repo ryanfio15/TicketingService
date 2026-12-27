@@ -41,14 +41,41 @@ internal sealed partial class WebhookDeliveryRepository(
     /// <inheritdoc />
     public async Task<IReadOnlyList<WebhookSubscriber>> ListSubscribersAsync(
         Guid organizationId,
+        EventAudience audience,
         CancellationToken cancellationToken)
     {
+        if (audience.IsEmpty)
+        {
+            return [];
+        }
+
+        var channels = context.Channels
+            .IgnoreQueryFilters()
+            .Where(c => c.OrganizationId == organizationId && c.PartnerId != null);
+
+        if (audience.SlotId is { } slotId)
+        {
+            // Every channel that ever confirmed a sale for the slot, whatever has happened to the
+            // order since: a cancelled slot's orders may already be refunded by the time this runs.
+            channels = channels.Where(c => context.Orders
+                .IgnoreQueryFilters()
+                .Any(o => o.OrganizationId == organizationId
+                    && o.ChannelId == c.Id
+                    && o.ConfirmedAt != null
+                    && o.Lines.Any(l => l.SlotId == slotId)));
+        }
+        else
+        {
+            channels = channels.Where(c => c.Id == audience.ChannelId);
+        }
+
         var rows = await context.Partners
             .AsNoTracking()
             .IgnoreQueryFilters()
             .Where(p => p.OrganizationId == organizationId
                 && p.WebhookUrl != null
-                && p.Status != PartnerStatus.Suspended)
+                && p.Status != PartnerStatus.Suspended
+                && channels.Any(c => c.PartnerId == p.Id))
             .Select(p => new { p.Id, p.WebhookUrl })
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);

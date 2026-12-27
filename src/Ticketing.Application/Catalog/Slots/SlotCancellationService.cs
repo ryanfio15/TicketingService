@@ -4,6 +4,7 @@ using Ticketing.Application.Messaging;
 using Ticketing.Application.Tickets;
 using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Common;
+using Ticketing.Domain.Messaging;
 
 namespace Ticketing.Application.Catalog.Slots;
 
@@ -88,9 +89,12 @@ public sealed class SlotCancellationService(
 
         // Spec section 9.11: "A slot cancellation fans out to every channel that sold tickets for
         // it." Queued here, at the moment the slot stops selling, rather than when the last refund
-        // settles -- a partner whose site is still offering seats needs to know now. Which channels
-        // receive it is the outbound webhook dispatcher's business in M6.
-        outbox.Queue(slot.OrganizationId, "slot.cancelled", CancelledEvent(cancellation.Value, slot));
+        // settles -- a partner whose site is still offering seats needs to know now.
+        outbox.Queue(
+            slot.OrganizationId,
+            "slot.cancelled",
+            CancelledEvent(cancellation.Value, slot),
+            EventAudience.SellersOf(slot.Id));
 
         auditLog.Record(
             nameof(Slot),

@@ -21,23 +21,17 @@ namespace Ticketing.Application.Messaging;
 public interface IOutbox
 {
     /// <summary>Stages an event for the worker to publish.</summary>
+    /// <param name="organizationId">
+    /// The organization the event belongs to. Explicit because the provider webhook and the worker
+    /// have no tenant of their own (ADR 0007); take it from the record that changed.
+    /// </param>
     /// <param name="type">The event type, e.g. <c>order.confirmed</c>.</param>
     /// <param name="payload">The event body, as JSON.</param>
-    void Queue(string type, string payload);
-
-    /// <summary>Stages an event for an explicit organization.</summary>
-    /// <param name="organizationId">The organization the event belongs to.</param>
-    /// <param name="type">The event type.</param>
-    /// <param name="payload">The event body, as JSON.</param>
-    /// <remarks>
-    /// For the webhook path, which has no tenant of its own: a provider authenticates with a
-    /// signature, and the organization is whatever the resolved payment says it is. Everywhere
-    /// else uses the overload that reads the caller's tenant, so this cannot be reached by
-    /// accident from a request.
-    /// </remarks>
-    void Queue(Guid organizationId, string type, string payload);
+    /// <param name="audience">
+    /// Which partners may receive it. Required, so that nobody can add an event without deciding.
+    /// </param>
+    void Queue(Guid organizationId, string type, string payload, EventAudience audience);
 }
-
 /// <summary>Reads and marks outbox messages, for the dispatcher.</summary>
 public interface IOutboxReader
 {

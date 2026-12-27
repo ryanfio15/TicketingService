@@ -254,11 +254,19 @@ public sealed class CheckoutService(
             await ticketIssuer.IssueForAsync(order.Value, now, cancellationToken)
                 .ConfigureAwait(false);
 
-            outbox.Queue("order.confirmed", OrderEvent(order.Value));
+            outbox.Queue(
+                order.Value.OrganizationId,
+                "order.confirmed",
+                OrderEvent(order.Value),
+                EventAudience.Sale(order.Value.ChannelId));
         }
         else
         {
-            outbox.Queue("order.created", OrderEvent(order.Value));
+            outbox.Queue(
+                order.Value.OrganizationId,
+                "order.created",
+                OrderEvent(order.Value),
+                EventAudience.Sale(order.Value.ChannelId));
         }
 
         await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);

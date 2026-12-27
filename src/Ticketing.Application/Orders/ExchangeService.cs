@@ -10,6 +10,7 @@ using Ticketing.Application.Pricing;
 using Ticketing.Application.Tickets;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Inventory;
+using Ticketing.Domain.Messaging;
 using Ticketing.Domain.Orders;
 using Ticketing.Domain.Payments;
 using Ticketing.Domain.Tickets;
@@ -346,7 +347,11 @@ public sealed class ExchangeService(
 
         exchange.Apply(now);
 
-        outbox.Queue(exchange.OrganizationId, "order.exchanged", ExchangeEvent(exchange));
+        outbox.Queue(
+            exchange.OrganizationId,
+            "order.exchanged",
+            ExchangeEvent(exchange),
+            EventAudience.Sale(order.ChannelId));
 
         // Explicit tenant and actor: this runs from the provider webhook as often as from a
         // request, and that path has neither. Recording "payment-webhook" is more honest than

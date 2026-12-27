@@ -8,6 +8,7 @@ using Ticketing.Application.Pricing;
 using Ticketing.Application.Tickets;
 using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Common;
+using Ticketing.Domain.Messaging;
 using Ticketing.Domain.Orders;
 using Ticketing.Domain.Tickets;
 
@@ -145,6 +146,7 @@ public sealed class SlotCancellationProcessor(
         var voidedAt = timeProvider.GetUtcNow();
         var reason = $"{VoidReasonCode.SlotCancelled}: {cancellation.Reason}";
         var voided = new List<Ticket>(batch.Count);
+        var ordersById = await LoadOrdersAsync(batch, cancellationToken).ConfigureAwait(false);
 
         foreach (var ticket in batch)
         {
@@ -160,12 +162,14 @@ public sealed class SlotCancellationProcessor(
             outbox.Queue(
                 ticket.OrganizationId,
                 "ticket.voided",
-                TicketEvent(ticket, voidedAt));
+                TicketEvent(ticket, voidedAt),
+                EventAudience.Sale(ordersById.GetValueOrDefault(ticket.OrderId)?.ChannelId));
         }
 
         await ReturnUnitsAsync(cancellation, voided, cancellationToken).ConfigureAwait(false);
 
-        var prepared = await PrepareRefundsAsync(voided, cancellationToken).ConfigureAwait(false);
+        var prepared = await PrepareRefundsAsync(voided, ordersById, cancellationToken)
+            .ConfigureAwait(false);
 
         // One commit: tickets void, units back, refunds Pending, events queued. The voided count
         // goes in now, because that part is done whatever the provider says next; the refund
@@ -196,20 +200,38 @@ public sealed class SlotCancellationProcessor(
             finished);
     }
 
+    private async Task<Dictionary<Guid, Order>> LoadOrdersAsync(
+        IReadOnlyList<Ticket> batch,
+        CancellationToken cancellationToken)
+    {
+        var found = new Dictionary<Guid, Order>();
+
+        foreach (var orderId in batch.Select(t => t.OrderId).Distinct())
+        {
+            var order = await orders
+                .GetCrossTenantAsync(orderId, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (order is not null)
+            {
+                found[orderId] = order;
+            }
+        }
+
+        return found;
+    }
+
     /// <summary>Records a <c>Pending</c> refund per affected order, against the frozen prices.</summary>
     private async Task<List<PendingRefund>> PrepareRefundsAsync(
         List<Ticket> voided,
+        Dictionary<Guid, Order> ordersById,
         CancellationToken cancellationToken)
     {
         var prepared = new List<PendingRefund>();
 
         foreach (var group in voided.GroupBy(t => t.OrderId))
         {
-            var order = await orders
-                .GetCrossTenantAsync(group.Key, cancellationToken)
-                .ConfigureAwait(false);
-
-            if (order is null)
+            if (!ordersById.TryGetValue(group.Key, out var order))
             {
                 continue;
             }
@@ -268,7 +290,11 @@ public sealed class SlotCancellationProcessor(
                     cancellationToken)
                 .ConfigureAwait(false);
 
-            outbox.Queue(order.OrganizationId, "order.refunded", RefundEvent(refund.Value, order));
+            outbox.Queue(
+                order.OrganizationId,
+                "order.refunded",
+                RefundEvent(refund.Value, order),
+                EventAudience.Sale(order.ChannelId));
 
             auditLog.RecordFor(
                 order.OrganizationId,

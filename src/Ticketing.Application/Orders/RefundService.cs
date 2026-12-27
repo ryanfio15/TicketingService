@@ -8,6 +8,7 @@ using Ticketing.Application.Messaging;
 using Ticketing.Application.Payments;
 using Ticketing.Application.Tickets;
 using Ticketing.Domain.Common;
+using Ticketing.Domain.Messaging;
 using Ticketing.Domain.Orders;
 using Ticketing.Domain.Tickets;
 
@@ -143,7 +144,11 @@ public sealed class RefundService(
 
         refunds.Add(refund.Value);
 
-        outbox.Queue(order.OrganizationId, "order.refunded", RefundEvent(refund.Value, order));
+        outbox.Queue(
+            order.OrganizationId,
+            "order.refunded",
+            RefundEvent(refund.Value, order),
+            EventAudience.Sale(order.ChannelId));
 
         auditLog.Record(
             nameof(Refund),

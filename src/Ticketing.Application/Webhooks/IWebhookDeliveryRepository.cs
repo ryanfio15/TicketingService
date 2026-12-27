@@ -23,17 +23,21 @@ public interface IWebhookDeliveryRepository
         int limit,
         CancellationToken cancellationToken);
 
-    /// <summary>Partners subscribed to events in an organization.</summary>
+    /// <summary>Partners subscribed to events, limited to those an event concerns.</summary>
     /// <param name="organizationId">The tenant.</param>
+    /// <param name="audience">Which channels the event concerns.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>Each active subscriber's id and endpoint.</returns>
     /// <remarks>
+    /// A partner never hears about another partner's sales, or about direct ones.
+    ///
     /// Suspended partners are excluded. A suspended reseller is one the organization has
     /// deliberately stopped dealing with, and continuing to post them order data would be both
     /// surprising and, for a terminated contract, wrong.
     /// </remarks>
     Task<IReadOnlyList<WebhookSubscriber>> ListSubscribersAsync(
         Guid organizationId,
+        EventAudience audience,
         CancellationToken cancellationToken);
 
     /// <summary>

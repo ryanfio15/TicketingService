@@ -9,6 +9,7 @@ using Ticketing.Application.Partners;
 using Ticketing.Application.Webhooks;
 using Ticketing.Domain.Channels;
 using Ticketing.Domain.Messaging;
+using Ticketing.Domain.Orders;
 using Ticketing.Domain.Webhooks;
 using Ticketing.Infrastructure.Webhooks;
 using Ticketing.IntegrationTests.Infrastructure;
@@ -35,6 +36,7 @@ public sealed class WebhookDeliveryFlowTests : IAsyncLifetime
     private readonly Guid _organizationId = Guid.CreateVersion7();
 
     private Guid _partnerId;
+    private Guid _channelId;
 
     public WebhookDeliveryFlowTests(DatabaseFixture fixture)
     {
@@ -51,6 +53,7 @@ public sealed class WebhookDeliveryFlowTests : IAsyncLifetime
 
         using var admin = CreateClient(Roles.OrgAdmin);
         _partnerId = await CreateSubscribedPartnerAsync(admin);
+        _channelId = await CreateChannelForAsync(_partnerId);
     }
 
     /// <summary>
@@ -99,6 +102,59 @@ public sealed class WebhookDeliveryFlowTests : IAsyncLifetime
 
         delivery.Status.ShouldBe(WebhookDeliveryStatus.Pending);
         delivery.EventType.ShouldBe(WebhookEventTypes.OrderConfirmed);
+    }
+
+    [Fact]
+    public async Task FanOut_OfOnePartnersSale_IsNotSentToAnotherPartner()
+    {
+        using var admin = CreateClient(Roles.OrgAdmin);
+        var competitorId = await CreateSubscribedPartnerAsync(admin);
+        await CreateChannelForAsync(competitorId);
+
+        await QueueEventAsync(WebhookEventTypes.OrderConfirmed, """{"orderId":"1"}""");
+
+        (await FanOutAsync()).DeliveriesCreated.ShouldBe(1);
+
+        await using var context = _fixture.CreateContext(Tenant());
+        var delivery = await context.WebhookDeliveries.AsNoTracking().SingleAsync(Token);
+        delivery.PartnerId.ShouldBe(_partnerId);
+    }
+
+    [Fact]
+    public async Task FanOut_OfADirectSale_IsSentToNobody()
+    {
+        await QueueEventAsync(
+            WebhookEventTypes.OrderConfirmed,
+            """{"orderId":"1"}""",
+            EventAudience.Sale(channelId: null));
+
+        var batch = await FanOutAsync();
+
+        batch.EventsConsidered.ShouldBe(1, "it is considered once and then left alone");
+        batch.DeliveriesCreated.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task FanOut_OfASlotEvent_ReachesOnlyPartnersThatSoldTheSlot()
+    {
+        using var admin = CreateClient(Roles.OrgAdmin);
+        var sellerId = await CreateSubscribedPartnerAsync(admin);
+        var sellerChannelId = await CreateChannelForAsync(sellerId);
+
+        var slotId = Guid.CreateVersion7();
+        await RecordSaleAsync(sellerChannelId, slotId);
+        await RecordSaleAsync(_channelId, slotId: Guid.CreateVersion7());
+
+        await QueueEventAsync(
+            WebhookEventTypes.SlotCancelled,
+            """{"slotId":"1"}""",
+            EventAudience.SellersOf(slotId));
+
+        (await FanOutAsync()).DeliveriesCreated.ShouldBe(1);
+
+        await using var context = _fixture.CreateContext(Tenant());
+        var delivery = await context.WebhookDeliveries.AsNoTracking().SingleAsync(Token);
+        delivery.PartnerId.ShouldBe(sellerId);
     }
 
     [Fact]
@@ -380,15 +436,58 @@ public sealed class WebhookDeliveryFlowTests : IAsyncLifetime
             .DispatchAsync(25, Token);
     }
 
-    private async Task QueueEventAsync(string type, string payload)
+    /// <summary>Queues an event, by default about a sale through this partner's channel.</summary>
+    private async Task QueueEventAsync(
+        string type,
+        string payload,
+        EventAudience? audience = null)
     {
         await using var context = _fixture.CreateContext(Tenant());
 
         var message = OutboxMessage
-            .Queue(_organizationId, type, payload, _clock.GetUtcNow())
+            .Queue(
+                _organizationId,
+                type,
+                payload,
+                _clock.GetUtcNow(),
+                audience ?? EventAudience.Sale(_channelId))
             .Value;
 
         context.OutboxMessages.Add(message);
+        await context.SaveChangesAsync(Token);
+    }
+
+    private async Task<Guid> CreateChannelForAsync(Guid partnerId)
+    {
+        await using var context = _fixture.CreateContext(Tenant());
+
+        var channel = Channel.Create(
+            _organizationId,
+            "Reseller",
+            $"P{Guid.NewGuid():N}"[..12],
+            ChannelType.Partner,
+            ChannelPaymentMode.Collected,
+            ChannelCatalogMode.AllProducts).Value;
+
+        channel.AssignToPartner(partnerId).IsSuccess.ShouldBeTrue();
+        context.Channels.Add(channel);
+        await context.SaveChangesAsync(Token);
+
+        return channel.Id;
+    }
+
+    private async Task RecordSaleAsync(Guid channelId, Guid slotId)
+    {
+        await using var context = _fixture.CreateContext(Tenant());
+        var now = _clock.GetUtcNow();
+
+        var line = OrderLine.Freeze(
+            slotId, Guid.CreateVersion7(), Guid.CreateVersion7(), 1, 25m, 25m, "USD", "[]").Value;
+        var order = Order.Create(
+            _organizationId, Guid.CreateVersion7(), channelId, null, "USD", [line], now).Value;
+
+        order.Confirm(now).IsSuccess.ShouldBeTrue();
+        context.Orders.Add(order);
         await context.SaveChangesAsync(Token);
     }
 

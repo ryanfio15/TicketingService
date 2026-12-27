@@ -249,7 +249,11 @@ public sealed class PaymentWebhookService(
 
         // Queued inside the same transaction as the confirmation, so there is no state where an
         // order is confirmed but nothing downstream was ever told (invariant 5).
-        outbox.Queue(order.OrganizationId, "order.confirmed", OrderEvent(order));
+        outbox.Queue(
+            order.OrganizationId,
+            "order.confirmed",
+            OrderEvent(order),
+            EventAudience.Sale(order.ChannelId));
 
         // TrySave, not Save. Two deliveries of one event arriving together both pass the status
         // check above before either commits, so the loser's UPDATE matches no rows. That is not
@@ -345,7 +349,11 @@ public sealed class PaymentWebhookService(
             return Result<bool>.Failure(marked.Error);
         }
 
-        outbox.Queue(order.OrganizationId, "order.refunded_unavailable", OrderEvent(order));
+        outbox.Queue(
+            order.OrganizationId,
+            "order.refunded_unavailable",
+            OrderEvent(order),
+            EventAudience.Sale(order.ChannelId));
 
         // Also a lost-race candidate: two late deliveries can both reach the refund path.
         return Result<bool>.Success(

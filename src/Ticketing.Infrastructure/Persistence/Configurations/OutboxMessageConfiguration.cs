@@ -15,6 +15,9 @@ internal sealed class OutboxMessageConfiguration : IEntityTypeConfiguration<Outb
         builder.Property(m => m.Type).IsRequired().HasMaxLength(200);
         builder.Property(m => m.Payload).IsRequired().HasColumnType("nvarchar(max)");
         builder.Property(m => m.OccurredAt).IsRequired();
+        builder.Property(m => m.ChannelId);
+        builder.Property(m => m.SlotId);
+        builder.Ignore(m => m.Audience);
         builder.Property(m => m.DispatchedAt);
         builder.Property(m => m.AttemptCount).IsRequired();
         builder.Property(m => m.LastError).HasMaxLength(OutboxMessage.MaxErrorLength);

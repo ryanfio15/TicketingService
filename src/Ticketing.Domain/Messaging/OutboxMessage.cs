@@ -18,9 +18,12 @@ public sealed class OutboxMessage : Entity
         Guid organizationId,
         string type,
         string payload,
-        DateTimeOffset occurredAt) : base(id)
+        DateTimeOffset occurredAt,
+        EventAudience audience) : base(id)
     {
         OrganizationId = organizationId;
+        ChannelId = audience.ChannelId;
+        SlotId = audience.SlotId;
         Type = type;
         Payload = payload;
         OccurredAt = occurredAt;
@@ -38,6 +41,15 @@ public sealed class OutboxMessage : Entity
 
     /// <summary>Serialised event body.</summary>
     public string Payload { get; private set; } = string.Empty;
+
+    /// <summary>The channel whose partner may receive this event, or null.</summary>
+    public Guid? ChannelId { get; private set; }
+
+    /// <summary>The slot whose sellers may all receive this event, or null.</summary>
+    public Guid? SlotId { get; private set; }
+
+    /// <summary>Which partners this event concerns.</summary>
+    public EventAudience Audience => new(ChannelId, SlotId);
 
     /// <summary>When the business change happened, in UTC.</summary>
     public DateTimeOffset OccurredAt { get; private set; }
@@ -85,12 +97,14 @@ public sealed class OutboxMessage : Entity
     /// <param name="type">Event type.</param>
     /// <param name="payload">Serialised body.</param>
     /// <param name="occurredAt">When the change happened. Supplied by TimeProvider.</param>
+    /// <param name="audience">Which partners it concerns. The default is none.</param>
     /// <returns>The message, or a validation error.</returns>
     public static Result<OutboxMessage> Queue(
         Guid organizationId,
         string? type,
         string? payload,
-        DateTimeOffset occurredAt)
+        DateTimeOffset occurredAt,
+        EventAudience audience = default)
     {
         if (organizationId == Guid.Empty
             || string.IsNullOrWhiteSpace(type)
@@ -104,7 +118,8 @@ public sealed class OutboxMessage : Entity
             organizationId,
             type.Trim(),
             payload,
-            occurredAt.ToUniversalTime()));
+            occurredAt.ToUniversalTime(),
+            audience));
     }
 
     /// <summary>

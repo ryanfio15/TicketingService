@@ -6,12 +6,14 @@ using Ticketing.Application.Messaging;
 using Ticketing.Application.Orders;
 using Ticketing.Application.Pricing;
 using Ticketing.Domain.Common;
+using Ticketing.Domain.Messaging;
 using Ticketing.Domain.Tickets;
 
 namespace Ticketing.Application.Tickets;
 
 /// <summary>Invalidating a ticket with no money movement (docs/design/phase1.md section 11).</summary>
 /// <param name="tickets">Ticket persistence.</param>
+/// <param name="orders">Order lookup, for the channel that made the sale.</param>
 /// <param name="slots">Slot lookup, for whether units come back.</param>
 /// <param name="inventory">Returns units to the pool.</param>
 /// <param name="promoCodes">Promo-code use accounting.</param>
@@ -21,6 +23,7 @@ namespace Ticketing.Application.Tickets;
 /// <param name="timeProvider">Clock.</param>
 public sealed class VoidService(
     ITicketRepository tickets,
+    IOrderRepository orders,
     ISlotRepository slots,
     IInventoryRepository inventory,
     IPromoCodeStore promoCodes,
@@ -87,10 +90,13 @@ public sealed class VoidService(
                 cancellationToken)
             .ConfigureAwait(false);
 
+        var order = await orders.GetAsync(ticket.OrderId, cancellationToken).ConfigureAwait(false);
+
         outbox.Queue(
             ticket.OrganizationId,
             "ticket.voided",
-            TicketEvent(ticket, reasonCode, voidedAt));
+            TicketEvent(ticket, reasonCode, voidedAt),
+            EventAudience.Sale(order?.ChannelId));
 
         auditLog.Record(
             nameof(Ticket),

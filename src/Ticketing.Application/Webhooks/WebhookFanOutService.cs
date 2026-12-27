@@ -1,3 +1,4 @@
+using Ticketing.Domain.Messaging;
 using Ticketing.Domain.Webhooks;
 
 namespace Ticketing.Application.Webhooks;
@@ -39,20 +40,23 @@ public sealed class WebhookFanOutService(
 
         var now = timeProvider.GetUtcNow();
 
-        // Subscribers are read once per organization rather than once per event: a busy tenant's
-        // batch is mostly its own events, and the list changes far more slowly than events arrive.
-        var subscribersByOrganization = new Dictionary<Guid, IReadOnlyList<WebhookSubscriber>>();
+        // Subscribers are read once per audience rather than once per event: a busy batch is mostly
+        // a few channels' sales, and the list changes far more slowly than events arrive.
+        var subscribersByAudience =
+            new Dictionary<(Guid, EventAudience), IReadOnlyList<WebhookSubscriber>>();
         var created = 0;
 
         foreach (var message in events)
         {
-            if (!subscribersByOrganization.TryGetValue(message.OrganizationId, out var subscribers))
+            var key = (message.OrganizationId, message.Audience);
+
+            if (!subscribersByAudience.TryGetValue(key, out var subscribers))
             {
                 subscribers = await deliveries
-                    .ListSubscribersAsync(message.OrganizationId, cancellationToken)
+                    .ListSubscribersAsync(message.OrganizationId, message.Audience, cancellationToken)
                     .ConfigureAwait(false);
 
-                subscribersByOrganization[message.OrganizationId] = subscribers;
+                subscribersByAudience[key] = subscribers;
             }
 
             var batch = new List<WebhookDelivery>(subscribers.Count);
