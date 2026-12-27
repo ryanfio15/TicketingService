@@ -597,9 +597,6 @@ Found by reading the code, and not yet reproduced by a test.
    The k6 scripts exist but have never been run.
 3. **`/openapi/v1.json` is public in every environment.** `/docs` is available only in Development
    and Testing.
-4. **A lost top-up notification is not recovered.** If the provider never reports that an exchange
-   top-up was paid, the exchange stays unfinished. The daily reconciliation flags the payment, and
-   finance must return it by hand.
 
 Functional gaps are tracked in [docs/progress.md](docs/progress.md).
 

@@ -341,6 +341,59 @@ public sealed class ExchangeFlowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Reconcile_WhenTheTopUpNotificationWasLost_FinishesTheExchangeOnce()
+    {
+        using var client = CreateClient(Roles.Support);
+        var (orderId, ticketIds) = await BuyAsync(client, quantity: 1);
+        var exchange = await StartUpgradeAsync(client, orderId, ticketIds, 60.00m);
+
+        // Not paid yet, and not old enough to give up.
+        (await ReconcileExchangesAsync()).ShouldBe(new ExchangeReconciliationResult(1, 0, 0));
+
+        await PayTopUpWithoutNoticeAsync(exchange.Id);
+
+        (await ReconcileExchangesAsync()).ShouldBe(new ExchangeReconciliationResult(1, 1, 0));
+        (await ReconcileExchangesAsync()).Examined.ShouldBe(0);
+
+        // The notification turns up after all.
+        await SettleTopUpAsync(exchange.Id);
+
+        await using var context = _fixture.CreateContext(Tenant());
+        (await context.Exchanges.AsNoTracking().SingleAsync(e => e.Id == exchange.Id, Token))
+            .Status.ShouldBe(ExchangeStatus.Applied);
+        (await context.Payments.AsNoTracking().SingleAsync(p => p.ExchangeId == exchange.Id, Token))
+            .Status.ShouldBe(PaymentStatus.Succeeded);
+        (await context.Tickets.AsNoTracking()
+            .SingleAsync(t => t.OrderId == orderId && t.Status == TicketStatus.Issued, Token))
+            .ExchangedFromTicketId.ShouldBe(ticketIds[0]);
+        (await context.InventoryPools.AsNoTracking()
+            .SingleAsync(p => p.SlotId == _targetSlotId, Token)).Sold.ShouldBe(1);
+        (await PaymentFindingsAsync()).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task Reconcile_WhenTheTopUpWasNeverPaid_GivesUpAndRefundsALaterPayment()
+    {
+        using var client = CreateClient(Roles.Support);
+        var (orderId, ticketIds) = await BuyAsync(client, quantity: 1);
+        var exchange = await StartUpgradeAsync(client, orderId, ticketIds, 60.00m);
+
+        await using (var context = _fixture.CreateContext(Tenant()))
+        {
+            await context.Exchanges.Where(e => e.Id == exchange.Id).ExecuteUpdateAsync(
+                set => set.SetProperty(
+                    e => e.CreatedAt, DateTimeOffset.UtcNow - ExchangeReconciler.AbandonedAfter),
+                Token);
+        }
+
+        (await ReconcileExchangesAsync()).ShouldBe(new ExchangeReconciliationResult(1, 0, 1));
+
+        await SettleTopUpAsync(exchange.Id);
+
+        await ShouldBeCalledOffAsync(orderId, exchange.Id, TicketStatus.Issued, ticketIds[0]);
+    }
+
+    [Fact]
     public async Task Exchange_ToppedUpAfterTheTicketWasRefunded_ReturnsTheMoneyAndTheUnits()
     {
         using var client = CreateClient(Roles.Support);
@@ -604,17 +657,30 @@ public sealed class ExchangeFlowTests : IAsyncLifetime
         await context.SaveChangesAsync(Token);
     }
 
+    private async Task<ExchangeReconciliationResult> ReconcileExchangesAsync()
+    {
+        await using var scope = _factory.Services.CreateAsyncScope();
+
+        return await scope.ServiceProvider.GetRequiredService<ExchangeReconciler>()
+            .ReconcileAsync(TimeSpan.Zero, batchSize: 50, Token);
+    }
+
+    /// <summary>The buyer pays, and the provider tells nobody.</summary>
+    private async Task<string> PayTopUpWithoutNoticeAsync(Guid exchangeId)
+    {
+        await using var context = _fixture.CreateContext(Tenant());
+
+        var providerRef = (await context.Payments.AsNoTracking()
+            .SingleAsync(p => p.ExchangeId == exchangeId, Token)).ProviderRef;
+
+        FakePaymentGateway.Settle(providerRef).ShouldBeTrue();
+
+        return providerRef;
+    }
+
     private async Task SettleTopUpAsync(Guid exchangeId)
     {
-        string providerRef;
-
-        await using (var context = _fixture.CreateContext(Tenant()))
-        {
-            providerRef = (await context.Payments.AsNoTracking()
-                .SingleAsync(p => p.ExchangeId == exchangeId, Token)).ProviderRef;
-        }
-
-        FakePaymentGateway.Settle(providerRef);
+        var providerRef = await PayTopUpWithoutNoticeAsync(exchangeId);
 
         var body = FakePaymentGateway.WebhookBodyFor(
             providerRef, "evt_" + Guid.CreateVersion7().ToString("N"));

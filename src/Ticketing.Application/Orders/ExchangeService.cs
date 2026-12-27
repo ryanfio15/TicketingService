@@ -429,8 +429,62 @@ public sealed class ExchangeService(
             ToResponse(exchange, replacements, clientSecret: null));
     }
 
+    /// <summary>Acts on a top-up the provider says was paid.</summary>
+    /// <param name="exchange">The exchange it pays for.</param>
+    /// <param name="topUp">The payment.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>
+    /// True once the exchange is applied or the money returned, false when something else did it
+    /// first, or an error worth trying again.
+    /// </returns>
+    /// <remarks>Shared by the provider's webhook and the worker, which covers a lost webhook.</remarks>
+    public async Task<Result<bool>> SettleTopUpAsync(
+        Exchange exchange,
+        Payment topUp,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(exchange);
+        ArgumentNullException.ThrowIfNull(topUp);
+
+        if (exchange.Status == ExchangeStatus.Applied || topUp.Status == PaymentStatus.Refunded)
+        {
+            // Told again about a top-up already dealt with, either way.
+            return Result<bool>.Success(true);
+        }
+
+        var succeeded = topUp.Succeed(timeProvider.GetUtcNow());
+        if (succeeded.IsFailure)
+        {
+            return Result<bool>.Failure(succeeded.Error);
+        }
+
+        if (exchange.Status == ExchangeStatus.Cancelled)
+        {
+            // Given up as abandoned, and paid afterwards.
+            return await CancelPaidAsync(
+                    exchange, topUp, ExchangeErrors.TargetUnavailable, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        var applied = await ApplyAsync(exchange, cancellationToken).ConfigureAwait(false);
+
+        if (applied.IsSuccess)
+        {
+            return Result<bool>.Success(true);
+        }
+
+        // The target's units are gone, or the tickets were used or refunded in the meantime.
+        // Trying again cannot help, so the money goes back.
+        return applied.Error == ExchangeErrors.TargetUnavailable
+            || applied.Error == TicketErrors.AlreadyRedeemed
+            || applied.Error == TicketErrors.NotExchangeable
+                ? await CancelPaidAsync(exchange, topUp, applied.Error, cancellationToken)
+                    .ConfigureAwait(false)
+                : Result<bool>.Failure(applied.Error);
+    }
+
     /// <summary>Calls off an exchange whose top-up was paid but which can no longer happen.</summary>
-    /// <param name="exchange">The exchange, still awaiting payment.</param>
+    /// <param name="exchange">The exchange, not applied.</param>
     /// <param name="topUp">The payment, marked succeeded.</param>
     /// <param name="why">What stopped it.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
@@ -439,14 +493,12 @@ public sealed class ExchangeService(
     /// error, so the event is delivered again.
     /// </returns>
     /// <remarks>The original admissions are untouched, so the buyer keeps what they had.</remarks>
-    public async Task<Result<bool>> CancelPaidAsync(
+    private async Task<Result<bool>> CancelPaidAsync(
         Exchange exchange,
         Payment topUp,
         Error why,
         CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(exchange);
-        ArgumentNullException.ThrowIfNull(why);
 
         var order = await orders
             .GetCrossTenantAsync(exchange.OrderId, cancellationToken)

@@ -9,7 +9,6 @@ using Ticketing.Domain.Inventory;
 using Ticketing.Domain.Messaging;
 using Ticketing.Domain.Orders;
 using Ticketing.Domain.Payments;
-using Ticketing.Domain.Tickets;
 
 namespace Ticketing.Application.Payments;
 
@@ -306,38 +305,10 @@ public sealed class PaymentWebhookService(
             return Result<bool>.Failure(ExchangeErrors.NotFound);
         }
 
-        if (exchange.Status != ExchangeStatus.AwaitingPayment)
-        {
-            // A second event for a top-up already dealt with, either way.
-            return Result<bool>.Success(true);
-        }
-
-        var succeeded = payment.Succeed(now);
-        if (succeeded.IsFailure)
-        {
-            return Result<bool>.Failure(succeeded.Error);
-        }
-
-        var applied = await exchangeService
-            .ApplyAsync(exchange, cancellationToken)
+        return await exchangeService
+            .SettleTopUpAsync(exchange, payment, cancellationToken)
             .ConfigureAwait(false);
-
-        if (applied.IsSuccess)
-        {
-            return Result<bool>.Success(true);
-        }
-
-        // The target's units are gone, or the tickets were used or refunded in the meantime.
-        // Trying again cannot help, so the money goes back.
-        return applied.Error == ExchangeErrors.TargetUnavailable
-            || applied.Error == TicketErrors.AlreadyRedeemed
-            || applied.Error == TicketErrors.NotExchangeable
-                ? await exchangeService
-                    .CancelPaidAsync(exchange, payment, applied.Error, cancellationToken)
-                    .ConfigureAwait(false)
-                : Result<bool>.Failure(applied.Error);
     }
-
     private async Task<Result<bool>> RefundUnavailableAsync(
         Order order,
         Payment payment,

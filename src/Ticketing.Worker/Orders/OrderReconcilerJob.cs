@@ -5,7 +5,7 @@ using Ticketing.Application.Orders;
 namespace Ticketing.Worker.Orders;
 
 /// <summary>
-/// Runs the order reconciler on a timer (docs/design/phase1.md section 9).
+/// Runs the order and exchange reconcilers on a timer (docs/design/phase1.md section 9).
 /// </summary>
 /// <param name="services">Scope factory, so each pass gets its own context.</param>
 /// <param name="options">Grace period, interval and batch size.</param>
@@ -58,7 +58,34 @@ internal sealed partial class OrderReconcilerJob(
                 result.Expired,
                 result.Unavailable);
         }
+
+        // Its own scope, so nothing left over from the orders is saved with an exchange.
+        await using var exchangeScope = services.CreateAsyncScope();
+
+        var exchanges = await exchangeScope.ServiceProvider
+            .GetRequiredService<ExchangeReconciler>()
+            .ReconcileAsync(
+                TimeSpan.FromMinutes(settings.PendingGraceMinutes),
+                settings.BatchSize,
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        if (exchanges.Examined > 0)
+        {
+            ExchangesCompleted(
+                logger, exchanges.Examined, exchanges.Settled, exchanges.Abandoned);
+        }
     }
+
+    [LoggerMessage(
+        EventId = 1503,
+        Level = LogLevel.Information,
+        Message = "Reconciled {Examined} unfinished exchanges: {Settled} paid, {Abandoned} abandoned.")]
+    private static partial void ExchangesCompleted(
+        ILogger logger,
+        int examined,
+        int settled,
+        int abandoned);
 
     [LoggerMessage(
         EventId = 1500,

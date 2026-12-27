@@ -370,6 +370,7 @@ public static class DependencyInjection
         services.AddScoped<RefundService>();
         services.AddScoped<IExchangeRepository, ExchangeRepository>();
         services.AddScoped<ExchangeService>();
+        services.AddScoped<ExchangeReconciler>();
 
         // Tickets (spec section 10). Issuance runs inside the confirmation transaction, so it is
         // registered alongside the order services rather than behind a consumer.

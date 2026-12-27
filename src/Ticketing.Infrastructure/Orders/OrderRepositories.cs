@@ -124,6 +124,12 @@ internal sealed class PaymentRepository(TicketingDbContext context) : IPaymentRe
                 cancellationToken);
 
     /// <inheritdoc />
+    public Task<Payment?> GetTopUpAsync(Guid exchangeId, CancellationToken cancellationToken) =>
+        context.Payments
+            .IgnoreQueryFilters()
+            .FirstOrDefaultAsync(p => p.ExchangeId == exchangeId, cancellationToken);
+
+    /// <inheritdoc />
     public async Task<IReadOnlyList<Payment>> ListTakenAsync(
         Guid orderId,
         CancellationToken cancellationToken) =>

@@ -335,8 +335,9 @@ Found 2026-12-27 while closing the items above:
     the slot. The money is now returned and the buyer keeps the original ticket. The same happens when
     the ticket was used, refunded or exchanged before the top-up was paid; two unfinished exchanges of
     one ticket could otherwise have issued two replacements.
-35. **A lost top-up notification is not recovered.** The order reconciler checks unpaid orders with the
-    provider, but nothing does so for exchanges. Found by reading the code.
+35. ~~A lost top-up notification is not recovered.~~ **Fixed.** The worker asks the provider about
+    exchanges left unpaid for ten minutes, and finishes those that were paid. After an hour unpaid, an
+    exchange is cancelled. If the buyer pays later still, the money is returned.
 36. ~~The documented deployment step could not create the database.~~ **Fixed** by using a migration bundle.
     A generated SQL script fails at `OutboxAudience`, because SQL Server checks a whole batch before
     running it and the column does not exist yet. In new migrations, wrap an `UPDATE` of a column added

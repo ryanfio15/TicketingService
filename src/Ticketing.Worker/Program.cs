@@ -1,4 +1,5 @@
 using Ticketing.Application.Abstractions;
+using Ticketing.Application.Orders;
 using Ticketing.Infrastructure;
 using Ticketing.Worker;
 using Ticketing.Worker.Catalog;
@@ -47,6 +48,7 @@ builder.Services
 // to read tenant-scoped data through EF must opt in explicitly rather than inherit access.
 builder.Services.AddSingleton<ITenantContext, NoTenantContext>();
 builder.Services.AddSingleton<ICurrentActor, WorkerActor>();
+builder.Services.AddSingleton<IRefundAuthority, NoRefundAuthority>();
 builder.Services.AddInfrastructure(builder.Configuration);
 
 builder.Services

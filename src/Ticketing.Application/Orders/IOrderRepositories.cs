@@ -111,6 +111,12 @@ public interface IPaymentRepository
     /// <returns>The tracked payment, or null.</returns>
     Task<Payment?> GetByOrderAsync(Guid orderId, CancellationToken cancellationToken);
 
+    /// <summary>Loads the top-up for an exchange, ignoring tenant scoping, for modification.</summary>
+    /// <param name="exchangeId">The exchange.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The payment, or null when the provider was never asked for one.</returns>
+    Task<Payment?> GetTopUpAsync(Guid exchangeId, CancellationToken cancellationToken);
+
     /// <summary>Loads every payment taken for an order, the original sale first, for modification.</summary>
     /// <param name="orderId">The order.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
