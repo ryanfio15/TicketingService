@@ -22,20 +22,13 @@ internal sealed class OutboxMessageConfiguration : IEntityTypeConfiguration<Outb
         builder.Property(m => m.AttemptCount).IsRequired();
         builder.Property(m => m.LastError).HasMaxLength(OutboxMessage.MaxErrorLength);
 
-        // The dispatcher polls for undispatched messages in sequence order every second.
-        // Filtered so the index stays small: dispatched rows fall out of it entirely.
-        //
-        // The property set must differ from the clustered index that SequenceClustered
-        // created, because EF returns the same index builder for the same properties -- a
-        // bare HasIndex(Sequence) here would silently turn the clustered index into this
-        // filtered one.
-        builder.HasIndex(nameof(OutboxMessage.DispatchedAt), TableShapes.SequenceColumn)
-            .HasDatabaseName("IX_OutboxMessages_Pending")
+        // The worker looks for waiting events every second or two, oldest first. Each index holds
+        // only the waiting rows, already in that order. In any other order SQL Server prefers to
+        // read and sort the whole table, which grows with every order ever placed.
+        builder.HasIndex(m => m.OccurredAt, "IX_OutboxMessages_Pending")
             .HasFilter("[DispatchedAt] IS NULL");
 
-        // The same for webhook fan-out, which looks for waiting events every couple of seconds.
-        builder.HasIndex(m => new { m.Type, m.OccurredAt })
-            .HasDatabaseName("IX_OutboxMessages_AwaitingFanOut")
+        builder.HasIndex(m => m.OccurredAt, "IX_OutboxMessages_AwaitingFanOut")
             .HasFilter("[WebhooksFannedOutAt] IS NULL");
     }
 }

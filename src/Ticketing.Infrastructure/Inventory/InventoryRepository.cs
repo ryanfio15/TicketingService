@@ -41,26 +41,27 @@ internal sealed class InventoryRepository(
     /// insert separately would stretch that lock across a network hop, and under a thousand
     /// buyers contending for one slot the lock's duration is the whole ballgame.
     ///
-    /// The result is read from a table variable rather than <c>@@ROWCOUNT</c>: table variables
-    /// are unaffected by the surrounding statements, while <c>@@ROWCOUNT</c> is reset by the
-    /// next statement to run and has to be captured the instant the update finishes.
+    /// The update hands its result back in <c>@Remaining</c>, which stays null when no row matched.
+    /// A table variable would do the same job, but each one is created in tempdb, and at hundreds
+    /// of holds a second they queued there. The columns on the right of <c>SET</c> are the values
+    /// from before the update, so the new quantity is subtracted.
     /// </remarks>
     private const string PlaceHoldSql = """
         SET NOCOUNT ON;
         SET XACT_ABORT ON;
 
-        DECLARE @Taken TABLE (Remaining int NOT NULL);
+        DECLARE @Remaining int;
 
         BEGIN TRANSACTION;
 
         UPDATE InventoryPools
-        SET    Held = Held + @Quantity
-        OUTPUT inserted.Capacity - inserted.Held - inserted.Sold INTO @Taken (Remaining)
+        SET    Held = Held + @Quantity,
+               @Remaining = Capacity - Held - Sold - @Quantity
         WHERE  Id = @PoolId
           AND  OrganizationId = @OrganizationId
           AND  Capacity - Held - Sold >= @Quantity;
 
-        IF EXISTS (SELECT 1 FROM @Taken)
+        IF @Remaining IS NOT NULL
         BEGIN
             INSERT INTO Holds
                 (Id, OrganizationId, PoolId, SlotId, TicketTypeId,
@@ -72,7 +73,7 @@ internal sealed class InventoryRepository(
 
         COMMIT TRANSACTION;
 
-        SELECT Remaining FROM @Taken;
+        SELECT @Remaining AS Remaining WHERE @Remaining IS NOT NULL;
         """;
 
     /// <summary>
@@ -147,30 +148,31 @@ internal sealed class InventoryRepository(
         SET NOCOUNT ON;
         SET XACT_ABORT ON;
 
-        DECLARE @Converted TABLE (PoolId uniqueidentifier NOT NULL, Quantity int NOT NULL);
+        DECLARE @PoolId uniqueidentifier;
+        DECLARE @Quantity int;
 
         BEGIN TRANSACTION;
 
         UPDATE Holds
-        SET    Status = 'Converted'
-        OUTPUT inserted.PoolId, inserted.Quantity INTO @Converted (PoolId, Quantity)
+        SET    Status = 'Converted',
+               @PoolId = PoolId,
+               @Quantity = Quantity
         WHERE  Id = @HoldId
           AND  OrganizationId = @OrganizationId
           AND  Status = 'Active'
           AND  ExpiresAt > @AsOf;
 
-        IF EXISTS (SELECT 1 FROM @Converted)
+        IF @PoolId IS NOT NULL
         BEGIN
-            UPDATE p
-            SET    Held = p.Held - c.Quantity,
-                   Sold = p.Sold + c.Quantity
-            FROM   InventoryPools p
-                   INNER JOIN @Converted c ON c.PoolId = p.Id;
+            UPDATE InventoryPools
+            SET    Held = Held - @Quantity,
+                   Sold = Sold + @Quantity
+            WHERE  Id = @PoolId;
         END
 
         COMMIT TRANSACTION;
 
-        SELECT COUNT(*) FROM @Converted;
+        SELECT CASE WHEN @PoolId IS NULL THEN 0 ELSE 1 END;
         """;
 
     /// <summary>Extends a hold once. Touches no counters: the units were already held.</summary>
