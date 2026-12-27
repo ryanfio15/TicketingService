@@ -37,6 +37,12 @@ public sealed class TicketIssuer(ITicketRepository tickets, ISlotRepository slot
     /// </remarks>
     public const int DefaultEntryWindowMinutes = 30;
 
+    /// <summary>When a slot's tickets start admitting.</summary>
+    /// <param name="startsAt">The slot's start.</param>
+    /// <returns>The start of the entry window.</returns>
+    public static DateTimeOffset EntryOpensAt(DateTimeOffset startsAt) =>
+        startsAt.AddMinutes(-DefaultEntryWindowMinutes);
+
     /// <summary>Issues one ticket per unit on every line of a confirmed order.</summary>
     /// <param name="order">The order being confirmed. Its lines carry slot and quantity.</param>
     /// <param name="issuedAt">The confirmation instant.</param>
@@ -75,7 +81,7 @@ public sealed class TicketIssuer(ITicketRepository tickets, ISlotRepository slot
                 continue;
             }
 
-            var validFrom = slot.StartsAt.AddMinutes(-DefaultEntryWindowMinutes);
+            var validFrom = EntryOpensAt(slot.StartsAt);
 
             for (var unit = 0; unit < line.Quantity; unit++)
             {

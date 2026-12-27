@@ -30,6 +30,43 @@ internal sealed class EfUnitOfWork(TicketingDbContext context) : IUnitOfWork
     }
 
     /// <inheritdoc />
+    /// <exception cref="StaleResourceException">
+    /// The row changed between being read and written.
+    /// </exception>
+    public async Task SaveChangesAsync(
+        Func<CancellationToken, Task> alsoInTransaction,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(alsoInTransaction);
+
+        try
+        {
+            await context.Database.CreateExecutionStrategy().ExecuteAsync(
+                async token =>
+                {
+                    await using var transaction = await context.Database
+                        .BeginTransactionAsync(token)
+                        .ConfigureAwait(false);
+
+                    // Not accepted until the commit, so a retry writes the same changes again.
+                    await context
+                        .SaveChangesAsync(acceptAllChangesOnSuccess: false, token)
+                        .ConfigureAwait(false);
+
+                    await alsoInTransaction(token).ConfigureAwait(false);
+                    await transaction.CommitAsync(token).ConfigureAwait(false);
+                },
+                cancellationToken).ConfigureAwait(false);
+
+            context.ChangeTracker.AcceptAllChanges();
+        }
+        catch (DbUpdateConcurrencyException ex)
+        {
+            throw new StaleResourceException(ConcurrencyErrors.ETagStale, ex);
+        }
+    }
+
+    /// <inheritdoc />
     public async Task<bool> TrySaveChangesAsync(CancellationToken cancellationToken)
     {
         try

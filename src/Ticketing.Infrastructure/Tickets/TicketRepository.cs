@@ -65,6 +65,22 @@ internal sealed class TicketRepository(TicketingDbContext context) : ITicketRepo
             .ConfigureAwait(false);
 
     /// <inheritdoc />
+    public Task<int> MoveEntryWindowAsync(
+        Guid slotId,
+        DateTimeOffset validFrom,
+        DateTimeOffset validTo,
+        DateTimeOffset at,
+        CancellationToken cancellationToken) =>
+        context.Tickets
+            .Where(t => t.SlotId == slotId && t.Status == TicketStatus.Issued)
+            .ExecuteUpdateAsync(
+                set => set
+                    .SetProperty(t => t.ValidFrom, validFrom)
+                    .SetProperty(t => t.ValidTo, validTo)
+                    .SetProperty(t => t.UpdatedAt, at),
+                cancellationToken);
+
+    /// <inheritdoc />
     public Task<int> CountLiveForSlotAsync(Guid slotId, CancellationToken cancellationToken) =>
         context.Tickets
             .AsNoTracking()

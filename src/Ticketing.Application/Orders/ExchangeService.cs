@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Catalog.Products;
 using Ticketing.Application.Catalog.Slots;
@@ -14,6 +15,7 @@ using Ticketing.Domain.Messaging;
 using Ticketing.Domain.Orders;
 using Ticketing.Domain.Payments;
 using Ticketing.Domain.Tickets;
+using Ticketing.Domain.Webhooks;
 
 namespace Ticketing.Application.Orders;
 
@@ -319,7 +321,7 @@ public sealed class ExchangeService(
         }
 
         var replacements = new List<Guid>();
-        var validFrom = target.StartsAt.AddMinutes(-TicketIssuer.DefaultEntryWindowMinutes);
+        var validFrom = TicketIssuer.EntryOpensAt(target.StartsAt);
 
         for (var unit = 0; unit < exchange.Quantity; unit++)
         {
@@ -349,8 +351,8 @@ public sealed class ExchangeService(
 
         outbox.Queue(
             exchange.OrganizationId,
-            "order.exchanged",
-            ExchangeEvent(exchange),
+            WebhookEventTypes.TicketExchanged,
+            ExchangeEvent(exchange, replacements),
             EventAudience.Sale(order.ChannelId));
 
         // Explicit tenant and actor: this runs from the provider webhook as often as from a
@@ -362,7 +364,7 @@ public sealed class ExchangeService(
             nameof(Exchange),
             exchange.Id.ToString(),
             "Applied",
-            after: ExchangeEvent(exchange));
+            after: ExchangeEvent(exchange, replacements));
 
         await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
@@ -471,8 +473,8 @@ public sealed class ExchangeService(
             exchange.AppliedAt);
     }
 
-    private static string ExchangeEvent(Exchange exchange) =>
+    private static string ExchangeEvent(Exchange exchange, List<Guid> issuedTicketIds) =>
         $$"""
-        {"exchangeId":"{{exchange.Id}}","orderId":"{{exchange.OrderId}}","organizationId":"{{exchange.OrganizationId}}","targetSlotId":"{{exchange.TargetSlotId}}","quantity":{{exchange.Quantity}},"difference":{{exchange.Difference.ToString(CultureInfo.InvariantCulture)}},"currency":"{{exchange.Currency}}","status":"{{exchange.Status}}"}
+        {"exchangeId":"{{exchange.Id}}","orderId":"{{exchange.OrderId}}","organizationId":"{{exchange.OrganizationId}}","surrenderedTicketIds":{{JsonSerializer.Serialize(exchange.Surrendered.Select(t => t.TicketId))}},"issuedTicketIds":{{JsonSerializer.Serialize(issuedTicketIds)}},"targetSlotId":"{{exchange.TargetSlotId}}","quantity":{{exchange.Quantity}},"difference":{{exchange.Difference.ToString(CultureInfo.InvariantCulture)}},"currency":"{{exchange.Currency}}","status":"{{exchange.Status}}"}
         """;
 }

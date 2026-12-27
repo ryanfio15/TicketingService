@@ -11,6 +11,7 @@ using Ticketing.Domain.Common;
 using Ticketing.Domain.Inventory;
 using Ticketing.Domain.Orders;
 using Ticketing.Domain.Tickets;
+using Ticketing.Domain.Webhooks;
 using Ticketing.Infrastructure.Payments;
 using Ticketing.IntegrationTests.Infrastructure;
 
@@ -96,6 +97,13 @@ public sealed class ExchangeFlowTests : IAsyncLifetime
             .SingleAsync(p => p.SlotId == _targetSlotId, Token);
         target.Sold.ShouldBe(1, "the held unit on the target becomes a sale");
         target.Held.ShouldBe(0);
+
+        // Queued under the name partners can subscribe to, naming both sets of tickets.
+        var message = await context.OutboxMessages.AsNoTracking()
+            .SingleAsync(m => m.Type == WebhookEventTypes.TicketExchanged, Token);
+
+        message.Payload.ShouldContain(ticketIds[0].ToString());
+        message.Payload.ShouldContain(replacement.Id.ToString());
     }
 
     [Fact]
