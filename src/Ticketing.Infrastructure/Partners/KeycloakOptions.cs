@@ -49,8 +49,4 @@ public sealed class KeycloakOptions
     /// <summary>The audience partner tokens must carry, matching the API's expected audience.</summary>
     [Required]
     public string Audience { get; set; } = "ticketing-api";
-
-    /// <summary>Scopes granted to a new partner client's service account.</summary>
-    public IList<string> PartnerScopes { get; set; } =
-        ["catalog:read", "orders:write", "reports:read"];
 }

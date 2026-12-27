@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Polly;
 using Ticketing.Application.Partners;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Partners;
@@ -71,6 +72,12 @@ internal sealed partial class KeycloakPartnerCredentialProvisioner(
                         PartnerErrors.CredentialProvisioningFailed);
                 }
             }
+            else if (!await UpdateClaimsAsync(token, internalId, request, cancellationToken)
+                .ConfigureAwait(false))
+            {
+                return Result<IssuedCredentials>.Failure(
+                    PartnerErrors.CredentialProvisioningFailed);
+            }
 
             // Rotating is the same call as issuing for an existing client: Keycloak generates a
             // new secret and invalidates the old one. The partner is locked out from this moment
@@ -91,6 +98,13 @@ internal sealed partial class KeycloakPartnerCredentialProvisioner(
         catch (HttpRequestException ex)
         {
             // Unreachable, refused, or a transport fault after the resilience handler gave up.
+            ProvisioningFailed(logger, request.PartnerId, ex);
+
+            return Result<IssuedCredentials>.Failure(PartnerErrors.CredentialProvisioningFailed);
+        }
+        catch (ExecutionRejectedException ex)
+        {
+            // The resilience handler's own exceptions: it timed out, or its circuit is open.
             ProvisioningFailed(logger, request.PartnerId, ex);
 
             return Result<IssuedCredentials>.Failure(PartnerErrors.CredentialProvisioningFailed);
@@ -170,18 +184,6 @@ internal sealed partial class KeycloakPartnerCredentialProvisioner(
     {
         var settings = options.Value;
 
-        var mappers = new List<object>
-        {
-            HardcodedClaim("org-id", "org_id", partner.OrganizationId.ToString()),
-            HardcodedClaim("partner-id", "partner_id", partner.PartnerId.ToString()),
-            AudienceMapper(settings.Audience),
-        };
-
-        if (partner.ChannelId is { } channelId)
-        {
-            mappers.Add(HardcodedClaim("channel-id", "channel_id", channelId.ToString()));
-        }
-
         var body = new
         {
             clientId,
@@ -191,7 +193,7 @@ internal sealed partial class KeycloakPartnerCredentialProvisioner(
             serviceAccountsEnabled = true,
             standardFlowEnabled = false,
             directAccessGrantsEnabled = false,
-            protocolMappers = mappers,
+            protocolMappers = MappersFor(partner),
             defaultClientScopes = new[] { "basic", "profile", "email", "roles" },
         };
 
@@ -216,6 +218,66 @@ internal sealed partial class KeycloakPartnerCredentialProvisioner(
         // Keycloak answers 201 with a Location header and no body, so the internal id comes from
         // a follow-up lookup rather than from parsing that URL.
         return await FindClientAsync(token, clientId, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Brings an existing client's claims up to date.</summary>
+    /// <remarks>
+    /// A partner may have been given credentials before it had a channel. Without this, rotating
+    /// them would never add the claim, and its sales would go on counting as direct ones.
+    /// </remarks>
+    private async Task<bool> UpdateClaimsAsync(
+        string token,
+        string internalId,
+        PartnerCredentialRequest partner,
+        CancellationToken cancellationToken)
+    {
+        var path =
+            $"admin/realms/{options.Value.Realm}/clients/{internalId}/protocol-mappers/models";
+
+        using var list = Authorized(HttpMethod.Get, path, token);
+        using var listed = await httpClient.SendAsync(list, cancellationToken).ConfigureAwait(false);
+
+        if (!listed.IsSuccessStatusCode)
+        {
+            ClaimUpdateRefused(logger, (int)listed.StatusCode);
+
+            return false;
+        }
+
+        var existing = await listed.Content
+            .ReadFromJsonAsync<List<ProtocolMapper>>(Json, cancellationToken)
+            .ConfigureAwait(false) ?? [];
+
+        foreach (var wanted in MappersFor(partner))
+        {
+            var current = existing.Find(mapper => mapper.Name == wanted.Name);
+
+            if (current is not null
+                && wanted.Config.All(entry =>
+                    current.Config.TryGetValue(entry.Key, out var value) && value == entry.Value))
+            {
+                continue;
+            }
+
+            using var request = current is null
+                ? Authorized(HttpMethod.Post, path, token)
+                : Authorized(HttpMethod.Put, $"{path}/{current.Id}", token);
+
+            request.Content = JsonContent.Create(wanted with { Id = current?.Id }, options: Json);
+
+            using var response = await httpClient
+                .SendAsync(request, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                ClaimUpdateRefused(logger, (int)response.StatusCode);
+
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private async Task<string?> RegenerateSecretAsync(
@@ -254,34 +316,48 @@ internal sealed partial class KeycloakPartnerCredentialProvisioner(
         return request;
     }
 
-    private static object HardcodedClaim(string name, string claim, string value) => new
+    private List<ProtocolMapper> MappersFor(PartnerCredentialRequest partner)
     {
+        var mappers = new List<ProtocolMapper>
+        {
+            HardcodedClaim("org-id", "org_id", partner.OrganizationId.ToString()),
+            HardcodedClaim("partner-id", "partner_id", partner.PartnerId.ToString()),
+            AudienceMapper(options.Value.Audience),
+        };
+
+        if (partner.ChannelId is { } channelId)
+        {
+            mappers.Add(HardcodedClaim("channel-id", "channel_id", channelId.ToString()));
+        }
+
+        return mappers;
+    }
+
+    private static ProtocolMapper HardcodedClaim(string name, string claim, string value) => new(
+        Id: null,
         name,
-        protocol = "openid-connect",
-        protocolMapper = "oidc-hardcoded-claim-mapper",
-        config = new Dictionary<string, string>
+        "openid-connect",
+        "oidc-hardcoded-claim-mapper",
+        new Dictionary<string, string>
         {
             ["claim.name"] = claim,
             ["claim.value"] = value,
             ["jsonType.label"] = "String",
             ["access.token.claim"] = "true",
             ["id.token.claim"] = "false",
-        },
-    };
+        });
 
-    private static object AudienceMapper(string audience) => new
-    {
-        name = $"audience-{audience}",
-        protocol = "openid-connect",
-        protocolMapper = "oidc-audience-mapper",
-        config = new Dictionary<string, string>
+    private static ProtocolMapper AudienceMapper(string audience) => new(
+        Id: null,
+        $"audience-{audience}",
+        "openid-connect",
+        "oidc-audience-mapper",
+        new Dictionary<string, string>
         {
             ["included.client.audience"] = audience,
             ["access.token.claim"] = "true",
             ["id.token.claim"] = "false",
-        },
-    };
-
+        });
     [LoggerMessage(
         EventId = 6100,
         Level = LogLevel.Error,
@@ -305,6 +381,19 @@ internal sealed partial class KeycloakPartnerCredentialProvisioner(
         Level = LogLevel.Error,
         Message = "The identity provider refused to rotate a client secret: {StatusCode}.")]
     private static partial void SecretRotationRefused(ILogger logger, int statusCode);
+
+    [LoggerMessage(
+        EventId = 6104,
+        Level = LogLevel.Error,
+        Message = "The identity provider refused to update a client's claims: {StatusCode}.")]
+    private static partial void ClaimUpdateRefused(ILogger logger, int statusCode);
+
+    private sealed record ProtocolMapper(
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Id,
+        string Name,
+        string Protocol,
+        [property: JsonPropertyName("protocolMapper")] string Type,
+        IReadOnlyDictionary<string, string> Config);
 
     private sealed record TokenResponse(
         [property: JsonPropertyName("access_token")] string? AccessToken);
