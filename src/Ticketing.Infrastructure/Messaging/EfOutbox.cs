@@ -56,25 +56,22 @@ internal sealed class EfOutboxReader(
             .ConfigureAwait(false);
 
     /// <inheritdoc />
-    public async Task MarkDispatchedAsync(
-        OutboxMessage message,
-        CancellationToken cancellationToken)
+    public void MarkDispatched(OutboxMessage message)
     {
         ArgumentNullException.ThrowIfNull(message);
 
         message.MarkDispatched(timeProvider.GetUtcNow());
-        await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
-    public async Task MarkFailedAsync(
-        OutboxMessage message,
-        string? error,
-        CancellationToken cancellationToken)
+    public void MarkFailed(OutboxMessage message, string? error)
     {
         ArgumentNullException.ThrowIfNull(message);
 
         message.MarkFailed(error);
-        await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
+
+    /// <inheritdoc />
+    public Task SaveAsync(CancellationToken cancellationToken) =>
+        context.SaveChangesAsync(cancellationToken);
 }

@@ -51,16 +51,21 @@ public interface IOutboxReader
         int maxAttempts,
         CancellationToken cancellationToken);
 
-    /// <summary>Records that a message was published.</summary>
+    /// <summary>Marks a message published. Nothing is stored until <see cref="SaveAsync"/>.</summary>
     /// <param name="message">The dispatched message.</param>
-    /// <param name="cancellationToken">Cancels the operation.</param>
-    Task MarkDispatchedAsync(OutboxMessage message, CancellationToken cancellationToken);
+    void MarkDispatched(OutboxMessage message);
 
-    /// <summary>Records that the broker refused the message, so it is retried a limited number of times.</summary>
+    /// <summary>
+    /// Marks a message refused by the broker, so it is retried a limited number of times. Nothing is
+    /// stored until <see cref="SaveAsync"/>.
+    /// </summary>
     /// <param name="message">The message.</param>
     /// <param name="error">What went wrong.</param>
+    void MarkFailed(OutboxMessage message, string? error);
+
+    /// <summary>Stores every mark made since the last save, in one transaction.</summary>
     /// <param name="cancellationToken">Cancels the operation.</param>
-    Task MarkFailedAsync(OutboxMessage message, string? error, CancellationToken cancellationToken);
+    Task SaveAsync(CancellationToken cancellationToken);
 }
 
 /// <summary>Publishes an event to the message broker.</summary>
