@@ -235,7 +235,8 @@ Getting that second one to pass took fixing three critical defects the suite had
 Everything M6 leaves open, in one place, so none of it has to be rediscovered:
 
 1. **The k6 load tests have run, and one target is missed.** On FABRIC, 2026-12-27: reads, sustained
-   orders, scans and oversell pass. The 500 orders/s burst reached about 330 (`tests/load/README.md`).
+   orders, scans and oversell pass. The burst serves all 500 orders/s, but p95 is 448 ms instead of 300
+   (`tests/load/README.md`).
 2. **A full test day has not been reconciled.** Spec §14's fourth criterion, same dependency.
 3. ~~`reports` rate limiting is a rate, not a concurrency limit.~~ **Fixed 2026-12-27.** Two at once per
    caller (ADR 0010, amended).
@@ -344,6 +345,13 @@ Found 2026-12-27 while closing the items above:
 
 37. ~~Every checkout scanned the `Payments` table.~~ **Fixed.** The index was led by `OrganizationId`, and
     the lookup does not filter on it. `Tickets` had the same index. Found by the load tests.
+
+38. ~~The worker read the whole `OutboxMessages` table every second or two.~~ **Fixed.** Events partners
+    never receive no longer wait for webhook fan-out, and both polling indexes are in time order.
+39. ~~Placing or converting a hold created a table variable in `tempdb`.~~ **Fixed** with plain variables. The
+    release, expiry and capacity statements still use one, and run far less often.
+40. **The worker publishes events more slowly than a burst creates them.** It saves after every event. After
+    three bursts, 31,669 were waiting.
 
 Decided 2026-12-27: the deployment for the load tests and the reconciliation day will run on the fabric
 testbed, not Azure.
