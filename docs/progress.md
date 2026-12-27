@@ -236,8 +236,11 @@ Everything M6 leaves open, in one place, so none of it has to be rediscovered:
 
 1. **The k6 load tests have run, and one target is not reliably met.** On FABRIC, 2026-12-27: reads,
    sustained orders, scans and oversell pass. In the 500 orders/s burst p95 was 204, 509 and 1,270 ms in
-   three runs, against a target of 300 (`tests/load/README.md`).
-2. **A full test day has not been reconciled.** Spec §14's fourth criterion, same dependency.
+   three runs, against a target of 300 (`tests/load/README.md`). The maintainer accepted this as the limit
+   of this hardware for Phase 1.
+2. **The test day has run; the scheduled daily check has not yet confirmed it.** On FABRIC with Stripe
+   in test mode, 2026-12-27: 300 orders with scans, refunds, exchanges, voids and a cancelled slot.
+   Comparing Stripe's ledger with the database payment by payment, all 486 entries match.
 3. ~~`reports` rate limiting is a rate, not a concurrency limit.~~ **Fixed 2026-12-27.** Two at once per
    caller (ADR 0010, amended).
 4. ~~`X-Forwarded-For` is not trusted.~~ **Fixed 2026-12-27**, once the ingress is listed under
@@ -352,6 +355,12 @@ Found 2026-12-27 while closing the items above:
     release, expiry and capacity statements still use one, and run far less often.
 40. ~~The worker published events more slowly than a burst creates them.~~ **Fixed.** It saves once per batch
     instead of after every event (ADR 0013, amended).
+41. ~~An order nobody paid for stayed `PendingPayment` for ever.~~ **Fixed.** Its units went back on sale, but
+    the order was never expired, and the worker asked the provider about it every minute. Fifty of them
+    would have filled every pass and hidden paid orders behind them. The payment is now cancelled at the
+    provider once the holds have gone, then the order expires. Found by the test day; the existing test
+    accepted either status.
+
 Decided 2026-12-27: the deployment for the load tests and the reconciliation day will run on the fabric
 testbed, not Azure.
 ### M5 progress
