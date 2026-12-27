@@ -9,6 +9,10 @@ namespace Ticketing.Application.Messaging;
 /// An attempt is counted only when the broker refused the event itself. Counting outages as well
 /// once meant that a broker down for a minute used up the attempts of healthy events, which were
 /// then skipped for good (ADR 0013).
+///
+/// The results of a batch are saved together, because a save per event could not keep up with a busy
+/// sale. If the worker crashes before that save, the whole batch is sent again, which consumers must
+/// expect anyway.
 /// </remarks>
 public sealed class OutboxDispatchService(IOutboxReader reader, IEventPublisher publisher)
 {
@@ -28,40 +32,42 @@ public sealed class OutboxDispatchService(IOutboxReader reader, IEventPublisher 
 
         var dispatched = 0;
         var rejected = 0;
+        string? unavailable = null;
 
-        foreach (var message in pending)
+        try
         {
-            var result = await publisher
-                .PublishAsync(message, cancellationToken)
-                .ConfigureAwait(false);
-
-            switch (result.Outcome)
+            foreach (var message in pending)
             {
-                case PublishOutcome.Accepted:
-                    // Not cancellable: the event is already out, and a shutdown that skipped this
-                    // write would send it a second time.
-                    await reader
-                        .MarkDispatchedAsync(message, CancellationToken.None)
-                        .ConfigureAwait(false);
+                var result = await publisher
+                    .PublishAsync(message, cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (result.Outcome == PublishOutcome.Accepted)
+                {
+                    reader.MarkDispatched(message);
                     dispatched++;
-
-                    break;
-
-                case PublishOutcome.Rejected:
-                    await reader
-                        .MarkFailedAsync(message, Shorten(result.Error), CancellationToken.None)
-                        .ConfigureAwait(false);
+                }
+                else if (result.Outcome == PublishOutcome.Rejected)
+                {
+                    reader.MarkFailed(message, Shorten(result.Error));
                     rejected++;
+                }
+                else
+                {
+                    // The rest of the batch would fail the same way. The row is left untouched.
+                    unavailable = result.Error ?? "The broker is unavailable.";
 
                     break;
-
-                default:
-                    // The rest of the batch would fail the same way. The row is left untouched.
-                    return new OutboxDispatchBatch(
-                        dispatched,
-                        rejected,
-                        HasMore: false,
-                        result.Error ?? "The broker is unavailable.");
+                }
+            }
+        }
+        finally
+        {
+            // Also when a shutdown stops the batch part way, and not cancellable: these events are
+            // already out, and skipping this write would send them a second time.
+            if (dispatched + rejected > 0)
+            {
+                await reader.SaveAsync(CancellationToken.None).ConfigureAwait(false);
             }
         }
 
@@ -70,8 +76,8 @@ public sealed class OutboxDispatchService(IOutboxReader reader, IEventPublisher 
         return new OutboxDispatchBatch(
             dispatched,
             rejected,
-            HasMore: pending.Count == batchSize && rejected == 0,
-            Unavailable: null);
+            HasMore: unavailable is null && pending.Count == batchSize && rejected == 0,
+            unavailable);
     }
 
     private static string? Shorten(string? error) =>

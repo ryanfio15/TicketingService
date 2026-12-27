@@ -37,10 +37,14 @@ lag alert; being wrong the other way loses them silently.
 **Clear a backlog without waiting for the timer.** While batches come back full, the next is read
 straight away.
 
+**Save a batch once** (added 2026-12-27). The results of a batch of up to 100 events are written together
+after the last one is confirmed, instead of one write per event. Whatever was confirmed is still saved
+when the broker fails or the worker is stopped part way.
+
 ## Consequences
 
-- Delivery is still at least once. A crash between the confirmation and the database write, or a
-  confirmation that arrives too late, sends an event twice. Consumers should ignore a message ID they
+- Delivery is still at least once. A confirmation that arrives too late sends an event twice, and a
+  crash before the database write sends up to a whole batch twice. Consumers should ignore a message ID they
   have already seen.
 - A permanent broker fault, such as a wrong password, now stops all events instead of discarding them.
   `ticketing.outbox.lag` rises until someone fixes it.

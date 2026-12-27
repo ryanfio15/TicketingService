@@ -52,6 +52,46 @@ public sealed class OutboxDispatchServiceTests
 
         batch.Dispatched.ShouldBe(1);
         outbox.Messages.Select(m => m.DispatchedAt is not null).ShouldBe([true, false, false]);
+        outbox.Saved.ShouldBe([outbox.Messages[0]]);
+    }
+
+    [Fact]
+    public async Task Dispatch_AFullBatch_IsSavedOnce()
+    {
+        var outbox = new FakeOutbox([.. Enumerable.Range(0, 100).Select(_ => Event("a"))]);
+
+        await new OutboxDispatchService(outbox, new FakeBroker())
+            .DispatchAsync(100, MaxAttempts, Token);
+
+        outbox.Saves.ShouldBe(1);
+        outbox.Saved.Count.ShouldBe(100);
+    }
+
+    [Fact]
+    public async Task Dispatch_WhenShutDownInterruptsABatch_SavesWhatWasConfirmed()
+    {
+        using var stopping = new CancellationTokenSource();
+        var outbox = new FakeOutbox(Event("a"), Event("b"), Event("c"));
+        var broker = new FakeBroker
+        {
+            Answer = m =>
+            {
+                if (m.Type == "b")
+                {
+                    stopping.Cancel();
+                    stopping.Token.ThrowIfCancellationRequested();
+                }
+
+                return PublishResult.Accepted;
+            },
+        };
+
+        await Should.ThrowAsync<OperationCanceledException>(() =>
+            new OutboxDispatchService(outbox, broker)
+                .DispatchAsync(100, MaxAttempts, stopping.Token));
+
+        outbox.Saved.ShouldBe([outbox.Messages[0]], "otherwise it is sent twice");
+        outbox.Messages[1].AttemptCount.ShouldBe(0);
     }
 
     [Fact]
@@ -130,7 +170,7 @@ public sealed class OutboxDispatchServiceTests
         await new OutboxDispatchService(outbox, broker)
             .DispatchAsync(100, MaxAttempts, stopping.Token);
 
-        outbox.Messages.Single().DispatchedAt.ShouldNotBeNull("otherwise it is sent twice");
+        outbox.Saved.ShouldHaveSingleItem("otherwise it is sent twice");
     }
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
@@ -156,7 +196,14 @@ public sealed class OutboxDispatchServiceTests
 
     private sealed class FakeOutbox(params OutboxMessage[] messages) : IOutboxReader
     {
-        public IReadOnlyList<OutboxMessage> Messages => messages;
+        private readonly List<OutboxMessage> _marked = [];
+
+        public OutboxMessage[] Messages => messages;
+
+        /// <summary>The marks that were stored, not only made.</summary>
+        public List<OutboxMessage> Saved { get; } = [];
+
+        public int Saves { get; private set; }
 
         public Task<IReadOnlyList<OutboxMessage>> ListPendingAsync(
             int batchSize,
@@ -169,20 +216,24 @@ public sealed class OutboxDispatchServiceTests
                     .Take(batchSize),
             ]);
 
-        public Task MarkDispatchedAsync(OutboxMessage message, CancellationToken cancellationToken)
+        public void MarkDispatched(OutboxMessage message)
         {
-            cancellationToken.ThrowIfCancellationRequested();
             message.MarkDispatched(Now);
-
-            return Task.CompletedTask;
+            _marked.Add(message);
         }
 
-        public Task MarkFailedAsync(
-            OutboxMessage message,
-            string? error,
-            CancellationToken cancellationToken)
+        public void MarkFailed(OutboxMessage message, string? error)
         {
             message.MarkFailed(error);
+            _marked.Add(message);
+        }
+
+        public Task SaveAsync(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Saved.AddRange(_marked);
+            _marked.Clear();
+            Saves++;
 
             return Task.CompletedTask;
         }

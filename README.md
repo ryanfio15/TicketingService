@@ -596,9 +596,10 @@ Found by reading the code, and not yet reproduced by a test.
 
 1. **Proxies must be configured.** Until your ingress is listed under `TrustedProxies`, all callers
    without a token share one rate-limit window.
-2. **The 500 orders/s burst narrowly misses its target.** With 2 API instances and a small database, all
-   500/s are served, but p95 is 448 ms instead of 300. It gets much slower once the database outgrows
-   SQL Server's memory. See [the results](tests/load/README.md#results).
+2. **The 500 orders/s burst does not reliably meet its target.** With 2 API instances and a new database,
+   nearly every order is served, but p95 was between 204 and 1,270 ms in three runs. The target is 300. It gets
+   much slower once the database outgrows SQL Server's memory. See
+   [the results](tests/load/README.md#results).
 3. **`/openapi/v1.json` is public in every environment.** `/docs` is available only in Development
    and Testing.
 

@@ -60,28 +60,30 @@ cores with 8 GB of RAM and network storage.
 | Measure | Target | Result |
 | --- | --- | --- |
 | Availability reads, 2,000/s for 5 min | p95 < 50 ms | **Pass:** 2.8 ms, no failures |
-| Orders, 200/s for 5 min | p95 < 300 ms | **Pass:** 59 ms |
-| Orders, 500/s for 1 min | p95 < 300 ms | **Fail, narrowly:** all 500/s served, no errors, p95 448 ms |
+| Orders, 200/s for 5 min | p95 < 300 ms | **Pass:** 49 ms in all three runs |
+| Orders, 500/s for 1 min | p95 < 300 ms | **Not reliably:** p95 204, 509 and 1,270 ms in three runs |
 | Ticket scans, 200/s for 3 min (refused scans) | p95 < 100 ms | **Pass:** 4 ms |
 | Oversell, 5,000 tries for 1,000 units | 0 oversold | **Pass:** exactly 1,000 held |
 
-The two order results are one run over 20 events that started with an almost empty database, with the
-worker running. Reads and scans were measured earlier the same day, before the fixes below.
-
-**What the burst needed.** The first version reached 310 to 330 orders/s. Three things held it back:
+The order results are three runs over 20 events, each on a new database with the worker running. No
+order failed, and at most 95 of 90,000 were not started in time. Reads and scans were measured earlier
+the same day, before the fixes below.
+**What the burst needed.** The first version reached 310 to 330 orders/s. Three things held it back, and a fourth slowed the worker:
 
 - Every hold created a table variable, and those queued in `tempdb`. The SQL now uses plain variables.
 - Every new row in `IdempotencyRecords` went to the same page. The table now has 16 partitions (ADR 0016).
 - The worker read the whole `OutboxMessages` table every second or two. Both queries now have an index
   that holds only waiting events, in time order.
+- The worker saved after every event it published. It now saves once per batch, and clears 20,000 waiting
+  events in about 11 seconds instead of 32 (ADR 0013).
 
 **The database has to fit in memory.** With 8 GB of RAM, SQL Server had under 3 GB for data. Once the
 load tests had grown the database to about 5 GB, even 200 orders/s failed (p95 4.6 s), with the old
 code as well as the new. Start each run with a small database, and give production enough memory for
 the data in daily use.
 
-**Still open.** Two more 50 second bursts straight afterwards reached 434 to 441 orders/s, with p95 around
-5 s. The worker also publishes events more slowly than a burst creates them: 31,669 were waiting at the end.
+**Still open.** 500 orders/s is the most this hardware can do, so small differences between runs decide
+whether the burst passes. A run on a database that already held 90,000 orders had a p95 of 1.48 s.
 ## What these scripts deliberately do not do
 
 **They do not run in CI.** A load test on a shared runner measures the runner, and a threshold
