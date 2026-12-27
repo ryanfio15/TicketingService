@@ -105,11 +105,24 @@ public interface IPaymentRepository
     /// <param name="payment">The payment to add.</param>
     void Add(Payment payment);
 
-    /// <summary>Loads an order's payment, for modification.</summary>
+    /// <summary>Loads the payment an order was bought with, not an exchange top-up, for modification.</summary>
     /// <param name="orderId">The order.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>The tracked payment, or null.</returns>
     Task<Payment?> GetByOrderAsync(Guid orderId, CancellationToken cancellationToken);
+
+    /// <summary>Loads the top-up for an exchange, ignoring tenant scoping, for modification.</summary>
+    /// <param name="exchangeId">The exchange.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The payment, or null when the provider was never asked for one.</returns>
+    Task<Payment?> GetTopUpAsync(Guid exchangeId, CancellationToken cancellationToken);
+
+    /// <summary>Loads every payment taken for an order, the original sale first, for modification.</summary>
+    /// <param name="orderId">The order.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>Payments the provider confirmed, including any since refunded.</returns>
+    /// <remarks>Ignores tenant scoping, because the worker settles refunds too.</remarks>
+    Task<IReadOnlyList<Payment>> ListTakenAsync(Guid orderId, CancellationToken cancellationToken);
 
     /// <summary>Loads a payment by the provider's reference, ignoring tenant scoping.</summary>
     /// <param name="provider">The provider's name.</param>

@@ -11,6 +11,7 @@ using Ticketing.Application.Pricing;
 using Ticketing.Application.Reporting;
 using Ticketing.Application.Tickets;
 using Ticketing.Domain.Catalog;
+using Ticketing.Domain.Common;
 using Ticketing.Domain.Inventory;
 using Ticketing.Domain.Pricing;
 using Ticketing.Domain.Tickets;
@@ -299,6 +300,32 @@ public sealed class ReportingFlowTests : IAsyncLifetime
         bySlot.Single(r => r.SlotId == _slotId).Net.ShouldBe(27.50m);
         bySlot.Single(r => r.SlotId == target).Units.ShouldBe(1);
         bySlot.Single(r => r.SlotId == target).Net.ShouldBe(35.00m);
+    }
+
+    [Fact]
+    public async Task Sales_AfterAnExchangeIntoACheaperTicket_TakeTheDifferenceOffOnce()
+    {
+        var purchase = await BuyAsync(quantity: 1);
+        Guid childId;
+
+        await using (var context = _fixture.CreateContext(Tenant()))
+        {
+            var child = TicketType.Create(
+                _organizationId, _productId, "CHILD", "Child", Money.Of(10.00m, Currency.Usd), 1, 50).Value;
+
+            context.TicketTypes.Add(child);
+            await context.SaveChangesAsync(Token);
+            childId = child.Id;
+        }
+
+        await ExchangeAsync(
+            purchase.OrderId, purchase.TicketIds[0], await AddSlotAsync(_productId), childId);
+        await RebuildAsync();
+
+        var row = (await SalesAsync(SalesGrouping.Day)).Rows.ShouldHaveSingleItem();
+        row.Units.ShouldBe(1);
+        row.Net.ShouldBe(10.00m, "25.00 paid and 15.00 given back");
+        row.Refunded.ShouldBe(0m);
     }
 
     [Fact]

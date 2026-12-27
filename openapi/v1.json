@@ -130,7 +130,7 @@
           "AfterSale"
         ],
         "summary": "Moves admissions to another slot.",
-        "description": "The target units are held before anything is priced or surrendered, so an exchange that\ncannot be satisfied answers `409` with the original tickets untouched (spec section\n11 step 1). What happens next depends on the money:\n\n- nothing owed, or money owed *to* the buyer: applied immediately, answered `200`.\n- the buyer owes the difference: answered `202` with a client secret, and applied\n  when the provider confirms. Until then the original admissions stay valid, because a\n  buyer who abandons a half-finished exchange must still be able to use what they bought.\n\nRequires an `Idempotency-Key`, so a retry after a lost response returns the same\nexchange rather than holding a second set of units.",
+        "description": "The target units are held before anything is priced or surrendered, so an exchange that\ncannot be satisfied answers `409` with the original tickets untouched (spec section\n11 step 1). What happens next depends on the money:\n\n- nothing owed: applied immediately, answered `200`.\n- money owed *to* the buyer: the same, and the difference is refunded to the original payment.\n- the buyer owes the difference: answered `202` with a client secret, and applied\n  when the provider confirms. Until then the original admissions stay valid, because a\n  buyer who abandons a half-finished exchange must still be able to use what they bought.\n\nRequires an `Idempotency-Key`, so a retry after a lost response returns the same\nexchange rather than holding a second set of units.",
         "parameters": [
           {
             "name": "id",
@@ -205,7 +205,7 @@
             }
           },
           "403": {
-            "description": "The caller may not perform after-sale actions.",
+            "description": "The caller may not perform after-sale actions, or may not approve a refund this large.",
             "content": {
               "application/json": {
                 "schema": {

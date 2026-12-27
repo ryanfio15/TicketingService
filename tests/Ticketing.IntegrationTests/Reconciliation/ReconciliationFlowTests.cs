@@ -4,13 +4,18 @@ using System.Net.Http.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Ticketing.Api.Authentication;
+using Ticketing.Application.Channels;
+using Ticketing.Application.Inventory;
 using Ticketing.Application.Orders;
 using Ticketing.Application.Reconciliation;
+using Ticketing.Application.Reporting;
 using Ticketing.Application.Tickets;
 using Ticketing.Domain.Catalog;
+using Ticketing.Domain.Channels;
 using Ticketing.Domain.Inventory;
 using Ticketing.Domain.Orders;
 using Ticketing.Domain.Reconciliation;
+using Ticketing.Domain.Tickets;
 using Ticketing.Infrastructure.Payments;
 using Ticketing.IntegrationTests.Infrastructure;
 
@@ -71,6 +76,45 @@ public sealed class ReconciliationFlowTests : IAsyncLifetime
         // cross-tenant by design — the worker runs it for everybody at once — and the fixture
         // database is shared, so the counters legitimately include other tests' rows. What this
         // test is about is that a payment both sides agree on produces nothing.
+        (await OpenFindingsAsync()).ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task Payments_AfterARefund_StillAgree(int refundedTickets)
+    {
+        var purchase = await BuyAsync(quantity: 2);
+        using var support = CreateClient(Roles.Support);
+
+        using var refunded = await PostAsync(
+            support,
+            $"/api/v1/orders/{purchase.OrderId}/refunds",
+            new RefundRequest([.. purchase.TicketIds.Take(refundedTickets)], "buyer asked"));
+        refunded.StatusCode.ShouldBe(HttpStatusCode.Created);
+
+        await ReconcilePaymentsAsync();
+
+        (await OpenFindingsAsync()).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task Payments_PaidAfterTheHoldsLapsed_AreReturnedAndStillAgree()
+    {
+        var purchase = await BuyAsync(quantity: 2, lapseHolds: true);
+
+        purchase.TicketIds.ShouldBeEmpty();
+
+        await using (var context = _fixture.CreateContext(Tenant()))
+        {
+            (await context.Orders.AsNoTracking().SingleAsync(o => o.Id == purchase.OrderId, Token))
+                .Status.ShouldBe(OrderStatus.RefundedUnavailable);
+            (await context.Refunds.AsNoTracking().SingleAsync(r => r.OrderId == purchase.OrderId, Token))
+                .Status.ShouldBe(RefundStatus.Succeeded);
+        }
+
+        await ReconcilePaymentsAsync();
+
         (await OpenFindingsAsync()).ShouldBeEmpty();
     }
 
@@ -168,6 +212,52 @@ public sealed class ReconciliationFlowTests : IAsyncLifetime
         finding.Kind.ShouldBe(ReconciliationFindingKind.InventoryDrift);
         finding.ExpectedAmount.ShouldBe(2, "the pool still says two sold");
         finding.ActualAmount.ShouldBe(1, "only one admission exists");
+    }
+
+    [Fact]
+    public async Task Inventory_WithAnAllotment_ReturnsEachUnitToItsOwnPool()
+    {
+        var channelId = await CreateChannelWithAllotmentAsync(units: 10);
+        var viaChannel = await BuyAsync(quantity: 3, channelId);
+        var shared = await BuyAsync(quantity: 3);
+
+        using var support = CreateClient(Roles.Support);
+
+        using (var refunded = await PostAsync(
+            support,
+            $"/api/v1/orders/{viaChannel.OrderId}/refunds",
+            new RefundRequest([viaChannel.TicketIds[0]], "buyer asked")))
+        {
+            refunded.StatusCode.ShouldBe(HttpStatusCode.Created);
+        }
+
+        (await SoldAsync(channelId)).ShouldBe(2);
+        (await SoldAsync(null)).ShouldBe(3, "a refund of the channel's ticket is not the shared pool's");
+
+        using (var voided = await PostAsync(
+            support,
+            $"/api/v1/tickets/{shared.TicketIds[0]}/void",
+            new VoidTicketRequest(VoidReasonCode.IssuedInError, null)))
+        {
+            voided.StatusCode.ShouldBe(HttpStatusCode.OK);
+        }
+
+        (await SoldAsync(channelId)).ShouldBe(2);
+        (await SoldAsync(null)).ShouldBe(2);
+
+        using var finance = CreateClient(Roles.Finance);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var report = await finance.GetTicketingJsonAsync<ReportResponse<InventoryUtilizationRow>>(
+            $"/api/v1/reports/inventory-utilization?from={today.AddDays(28):yyyy-MM-dd}&to={today.AddDays(32):yyyy-MM-dd}",
+            Token);
+
+        report!.Rows.Count.ShouldBe(2);
+        report.Rows.ShouldAllBe(row => row.Sold == 2 && row.LiveTickets == 2);
+
+        await StartTheSlotAsync();
+        await ReconcileInventoryAsync();
+
+        (await OpenFindingsAsync()).ShouldBeEmpty();
     }
 
     [Fact]
@@ -337,12 +427,13 @@ public sealed class ReconciliationFlowTests : IAsyncLifetime
 
     private TestTenantContext Tenant() => new() { OrganizationId = _organizationId };
 
-    private HttpClient CreateClient(string role)
+    private HttpClient CreateClient(string role, Guid? channelId = null)
     {
         var client = _factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
             "Bearer",
-            TicketingApiFactory.CreateToken(organizationId: _organizationId, roles: [role]));
+            TicketingApiFactory.CreateToken(
+                organizationId: _organizationId, roles: [role], channelId: channelId));
 
         return client;
     }
@@ -410,7 +501,50 @@ public sealed class ReconciliationFlowTests : IAsyncLifetime
             .ToListAsync(Token);
     }
 
-    /// <summary>Removes one admission without touching the pool's counter.</summary>
+    private async Task<Guid> CreateChannelWithAllotmentAsync(int units)
+    {
+        using var admin = CreateClient(Roles.OrgAdmin);
+
+        using var created = await admin.PostAsJsonAsync(
+            "/api/v1/channels",
+            new CreateChannelRequest("Allotted", "ALLOTTED", ChannelType.Web),
+            Token);
+        created.StatusCode.ShouldBe(HttpStatusCode.Created);
+        var channel = (await created.Content.ReadTicketingJsonAsync<ChannelResponse>(Token))!;
+
+        using var activated = await admin.PostAsync(
+            new Uri($"/api/v1/channels/{channel.Id}/activate", UriKind.Relative), null, Token);
+        activated.StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        using var allotted = await admin.PutAsJsonAsync(
+            $"/api/v1/slots/{_slotId}/allotments",
+            new SetAllotmentRequest(channel.Id, units),
+            Token);
+        allotted.StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        return channel.Id;
+    }
+
+    private async Task<int> SoldAsync(Guid? channelId)
+    {
+        await using var context = _fixture.CreateContext(Tenant());
+
+        return (await context.InventoryPools.AsNoTracking()
+            .SingleAsync(p => p.SlotId == _slotId && p.ChannelId == channelId, Token)).Sold;
+    }
+
+    private static async Task<HttpResponseMessage> PostAsync<T>(HttpClient client, string uri, T body)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, uri)
+        {
+            Content = JsonContent.Create(body),
+        };
+
+        request.Headers.Add("Idempotency-Key", Guid.CreateVersion7().ToString());
+
+        return await client.SendAsync(request, Token);
+    }
+
     /// <summary>Moves one ticket to a new slot of the same product, at the same price.</summary>
     private async Task ExchangeOneTicketAsync()
     {
@@ -442,6 +576,7 @@ public sealed class ReconciliationFlowTests : IAsyncLifetime
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
     }
 
+    /// <summary>Removes one admission without touching the pool's counter.</summary>
     private async Task DeleteOneTicketAsync()
     {
         await using var context = _fixture.CreateContext(Tenant());
@@ -500,9 +635,12 @@ public sealed class ReconciliationFlowTests : IAsyncLifetime
         return refund.Id;
     }
 
-    private async Task<Purchase> BuyAsync(int quantity)
+    private async Task<Purchase> BuyAsync(
+        int quantity,
+        Guid? channelId = null,
+        bool lapseHolds = false)
     {
-        using var buyer = CreateClient(Roles.BoxOffice);
+        using var buyer = CreateClient(Roles.BoxOffice, channelId);
 
         var cart = await CheckoutHelper.CreateCartAsync(buyer, Token);
         await CheckoutHelper.AddItemAsync(buyer, cart, _slotId, _ticketTypeId, quantity, Token);
@@ -514,6 +652,12 @@ public sealed class ReconciliationFlowTests : IAsyncLifetime
         {
             providerRef = (await context.Payments.AsNoTracking()
                 .SingleAsync(p => p.OrderId == orderId, Token)).ProviderRef;
+
+            if (lapseHolds)
+            {
+                await context.Holds.Where(h => h.SlotId == _slotId).ExecuteUpdateAsync(
+                    set => set.SetProperty(h => h.Status, HoldStatus.Expired), Token);
+            }
         }
 
         FakePaymentGateway.Settle(providerRef);

@@ -21,6 +21,10 @@ namespace Ticketing.Application.Payments;
 /// <param name="orders">Order persistence.</param>
 /// <param name="inventory">Hold conversion.</param>
 /// <param name="outbox">Events published after the commit that produced them.</param>
+/// <param name="exchanges">Exchange lookup, for a top-up.</param>
+/// <param name="exchangeService">Applies an exchange once its top-up is paid.</param>
+/// <param name="settlement">Returns a payment that arrived too late.</param>
+/// <param name="ticketIssuer">Issues the admissions a confirmed order bought.</param>
 /// <param name="unitOfWork">Commit point.</param>
 /// <param name="timeProvider">The clock.</param>
 /// <remarks>
@@ -44,6 +48,7 @@ public sealed class PaymentWebhookService(
     IOutbox outbox,
     IExchangeRepository exchanges,
     ExchangeService exchangeService,
+    RefundSettlement settlement,
     TicketIssuer ticketIssuer,
     IUnitOfWork unitOfWork,
     TimeProvider timeProvider)
@@ -267,8 +272,8 @@ public sealed class PaymentWebhookService(
     /// <summary>Settles the difference on an exchange and applies it.</summary>
     /// <remarks>
     /// A decline leaves the exchange <c>AwaitingPayment</c> rather than cancelling it, so the
-    /// buyer can retry on the same intent while the target hold lasts. The worker reclaims it
-    /// once that hold lapses, which is the same arrangement an unpaid checkout has.
+    /// buyer can retry on the same intent while the target hold lasts. Paying after that returns
+    /// the money and cancels the exchange, and the buyer keeps the original admissions.
     /// </remarks>
     private async Task<Result<bool>> ApplyExchangeTopUpAsync(
         Payment payment,
@@ -291,12 +296,6 @@ public sealed class PaymentWebhookService(
                     await unitOfWork.TrySaveChangesAsync(cancellationToken).ConfigureAwait(false));
         }
 
-        var succeeded = payment.Succeed(now);
-        if (succeeded.IsFailure)
-        {
-            return Result<bool>.Failure(succeeded.Error);
-        }
-
         var exchange = await exchanges
             .GetCrossTenantAsync(exchangeId, cancellationToken)
             .ConfigureAwait(false);
@@ -306,28 +305,21 @@ public sealed class PaymentWebhookService(
             return Result<bool>.Failure(ExchangeErrors.NotFound);
         }
 
-        var applied = await exchangeService
-            .ApplyAsync(exchange, cancellationToken)
+        return await exchangeService
+            .SettleTopUpAsync(exchange, payment, cancellationToken)
             .ConfigureAwait(false);
-
-        return applied.IsFailure
-            ? Result<bool>.Failure(applied.Error)
-            : Result<bool>.Success(true);
     }
-
     private async Task<Result<bool>> RefundUnavailableAsync(
         Order order,
         Payment payment,
         CancellationToken cancellationToken)
     {
-        var amount = Money.Of(payment.Amount, Currency.FromCode(payment.Currency).Value);
-
-        var refunded = await gateway
-            .RefundAsync(
-                payment.ProviderRef,
-                amount,
+        var refunded = await settlement
+            .ReturnUnusedAsync(
+                payment,
                 // Keyed on the order so a retry of this path refunds once, not twice.
                 $"unavailable-{order.Id}",
+                "Paid after the held tickets were gone.",
                 cancellationToken)
             .ConfigureAwait(false);
 
@@ -336,12 +328,8 @@ public sealed class PaymentWebhookService(
             // Left unprocessed on purpose: the provider retries the webhook, and this path runs
             // again. The alternative -- marking it handled -- would leave a buyer charged for a
             // seat they cannot have, with nothing scheduled to notice.
-            return refunded.Error == PaymentErrors.ProviderUnavailable
-                ? Result<bool>.Failure(PaymentErrors.ProviderUnavailable)
-                : Result<bool>.Failure(refunded.Error);
+            return Result<bool>.Failure(refunded.Error);
         }
-
-        payment.Refund(payment.Amount);
 
         var marked = order.MarkRefundedUnavailable();
         if (marked.IsFailure)

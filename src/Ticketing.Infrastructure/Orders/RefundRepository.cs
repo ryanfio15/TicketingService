@@ -1,7 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Ticketing.Application.Orders;
 using Ticketing.Domain.Orders;
-using Ticketing.Domain.Payments;
 using Ticketing.Infrastructure.Persistence;
 
 namespace Ticketing.Infrastructure.Orders;
@@ -55,17 +54,4 @@ internal sealed class RefundRepository(TicketingDbContext context) : IRefundRepo
             .Take(limit)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
-
-    /// <inheritdoc />
-    public Task<string?> FindProviderRefAsync(Guid orderId, CancellationToken cancellationToken) =>
-        context.Payments
-            .AsNoTracking()
-            .IgnoreQueryFilters()
-            .Where(p => p.OrderId == orderId && p.Purpose == PaymentPurpose.OrderCheckout)
-            .Select(p => (string?)p.ProviderRef)
-            .FirstOrDefaultAsync(cancellationToken);
-
-    /// <inheritdoc />
-    public Task SaveAsync(Refund refund, CancellationToken cancellationToken) =>
-        context.SaveChangesAsync(cancellationToken);
 }

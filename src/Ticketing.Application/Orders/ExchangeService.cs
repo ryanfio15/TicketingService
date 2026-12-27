@@ -32,6 +32,9 @@ namespace Ticketing.Application.Orders;
 /// <param name="tickets">Ticket persistence.</param>
 /// <param name="exchanges">Exchange persistence.</param>
 /// <param name="payments">Payment persistence, for a top-up.</param>
+/// <param name="refunds">Refund persistence, for a cheaper replacement.</param>
+/// <param name="settlement">Sends a recorded refund to the provider.</param>
+/// <param name="authority">How much the caller's role may give back.</param>
 /// <param name="slots">Slot lookup.</param>
 /// <param name="products">Product lookup, for the exchange fee.</param>
 /// <param name="inventory">Holds and counter movements.</param>
@@ -47,6 +50,9 @@ public sealed class ExchangeService(
     ITicketRepository tickets,
     IExchangeRepository exchanges,
     IPaymentRepository payments,
+    IRefundRepository refunds,
+    RefundSettlement settlement,
+    IRefundAuthority authority,
     ISlotRepository slots,
     IProductRepository products,
     IInventoryRepository inventory,
@@ -93,9 +99,13 @@ public sealed class ExchangeService(
             return Result<ExchangeResponse>.Failure(ExchangeErrors.TicketsNotOnOrder);
         }
 
-        if (surrendered.Exists(t => t.RedemptionCount > 0))
+        foreach (var ticket in surrendered)
         {
-            return Result<ExchangeResponse>.Failure(TicketErrors.AlreadyRedeemed);
+            var exchangeable = ticket.CheckExchangeable();
+            if (exchangeable.IsFailure)
+            {
+                return Result<ExchangeResponse>.Failure(exchangeable.Error);
+            }
         }
 
         var target = await slots
@@ -194,6 +204,16 @@ public sealed class ExchangeService(
             return Result<ExchangeResponse>.Failure(exchange.Error);
         }
 
+        if (exchange.Value.Difference < 0m && !authority.MayApprove(-exchange.Value.Difference))
+        {
+            // The same limit as a refund, or an exchange would be the way around it.
+            await inventory
+                .ReleaseHoldAsync(placed.HoldId, order.OrganizationId, cancellationToken)
+                .ConfigureAwait(false);
+
+            return Result<ExchangeResponse>.Failure(RefundErrors.ExceedsAuthority);
+        }
+
         foreach (var ticket in surrendered)
         {
             exchange.Value.Surrender(ticket.Id);
@@ -202,8 +222,8 @@ public sealed class ExchangeService(
         exchanges.Add(exchange.Value);
         await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
-        // Step 3. Owing nothing is the common case and finishes here; owing money hands the
-        // buyer back to the payment saga and finishes on the webhook.
+        // Step 3. Owing nothing is the common case and finishes here, as does being owed money;
+        // owing it hands the buyer back to the payment saga and finishes on the webhook.
         if (exchange.Value.Difference <= 0m)
         {
             var applied = await ApplyAsync(exchange.Value, cancellationToken).ConfigureAwait(false);
@@ -260,31 +280,16 @@ public sealed class ExchangeService(
             .Where(t => exchange.Surrendered.Any(s => s.TicketId == t.Id))
             .ToList();
 
+        // A buyer can take a while to pay a top-up, and use, refund or exchange the ticket
+        // meanwhile. Checked before anything is changed.
         foreach (var ticket in giving)
         {
-            var marked = ticket.MarkExchanged(now);
-            if (marked.IsFailure)
+            var exchangeable = ticket.CheckExchangeable();
+            if (exchangeable.IsFailure)
             {
-                return Result<ExchangeResponse>.Failure(marked.Error);
+                return Result<ExchangeResponse>.Failure(exchangeable.Error);
             }
         }
-
-        // The old units go back to their own pools, and the new hold becomes a sale. Both are
-        // conditional statements on their own connections, as everywhere else.
-        foreach (var bySlot in giving.GroupBy(t => t.SlotId))
-        {
-            await inventory
-                .ReturnSoldUnitsAsync(
-                    bySlot.Key,
-                    exchange.OrganizationId,
-                    bySlot.Count(),
-                    cancellationToken)
-                .ConfigureAwait(false);
-        }
-
-        await inventory
-            .ConvertHoldAsync(exchange.HoldId, exchange.OrganizationId, now, cancellationToken)
-            .ConfigureAwait(false);
 
         var target = await slots
             .GetCrossTenantAsync(exchange.TargetSlotId, cancellationToken)
@@ -293,6 +298,45 @@ public sealed class ExchangeService(
         if (target is null)
         {
             return Result<ExchangeResponse>.Failure(OrderErrors.NotFound);
+        }
+
+        // The new hold becomes a sale, then the old units go back to their own pools. Both are
+        // conditional statements on their own connections, as everywhere else.
+        var converted = await inventory
+            .ConvertHoldAsync(exchange.HoldId, exchange.OrganizationId, now, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (converted)
+        {
+            foreach (var sold in order.Lines.Where(l => giving.Exists(t => t.OrderLineId == l.Id)))
+            {
+                await inventory
+                    .ReturnSoldUnitsAsync(
+                        sold.HoldId,
+                        exchange.OrganizationId,
+                        giving.Count(t => t.OrderLineId == sold.Id),
+                        cancellationToken)
+                    .ConfigureAwait(false);
+            }
+        }
+        else
+        {
+            // Never oversell to keep a payment (spec section 9). A hold already converted is not
+            // that: an earlier attempt sold the units to this exchange and died before saving, and
+            // it returned the old ones too.
+            var hold = await inventory
+                .FindHoldAsync(exchange.HoldId, exchange.OrganizationId, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (hold?.Status != HoldStatus.Converted)
+            {
+                return Result<ExchangeResponse>.Failure(ExchangeErrors.TargetUnavailable);
+            }
+        }
+
+        foreach (var ticket in giving)
+        {
+            ticket.MarkExchanged(now);
         }
 
         var unitPrice = exchange.Quantity == 0
@@ -349,6 +393,12 @@ public sealed class ExchangeService(
 
         exchange.Apply(now);
 
+        var refund = RecordRefund(exchange, order, now);
+        if (refund.IsFailure)
+        {
+            return Result<ExchangeResponse>.Failure(refund.Error);
+        }
+
         outbox.Queue(
             exchange.OrganizationId,
             WebhookEventTypes.TicketExchanged,
@@ -368,8 +418,172 @@ public sealed class ExchangeService(
 
         await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
+        // After the commit, like any refund: a crash here leaves it Pending, and the
+        // reconciliation pass sends it.
+        if (refund.Value is { } owed)
+        {
+            await settlement.SettleAsync(owed, cancellationToken).ConfigureAwait(false);
+        }
+
         return Result<ExchangeResponse>.Success(
             ToResponse(exchange, replacements, clientSecret: null));
+    }
+
+    /// <summary>Acts on a top-up the provider says was paid.</summary>
+    /// <param name="exchange">The exchange it pays for.</param>
+    /// <param name="topUp">The payment.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>
+    /// True once the exchange is applied or the money returned, false when something else did it
+    /// first, or an error worth trying again.
+    /// </returns>
+    /// <remarks>Shared by the provider's webhook and the worker, which covers a lost webhook.</remarks>
+    public async Task<Result<bool>> SettleTopUpAsync(
+        Exchange exchange,
+        Payment topUp,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(exchange);
+        ArgumentNullException.ThrowIfNull(topUp);
+
+        if (exchange.Status == ExchangeStatus.Applied || topUp.Status == PaymentStatus.Refunded)
+        {
+            // Told again about a top-up already dealt with, either way.
+            return Result<bool>.Success(true);
+        }
+
+        var succeeded = topUp.Succeed(timeProvider.GetUtcNow());
+        if (succeeded.IsFailure)
+        {
+            return Result<bool>.Failure(succeeded.Error);
+        }
+
+        if (exchange.Status == ExchangeStatus.Cancelled)
+        {
+            // Given up as abandoned, and paid afterwards.
+            return await CancelPaidAsync(
+                    exchange, topUp, ExchangeErrors.TargetUnavailable, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        var applied = await ApplyAsync(exchange, cancellationToken).ConfigureAwait(false);
+
+        if (applied.IsSuccess)
+        {
+            return Result<bool>.Success(true);
+        }
+
+        // The target's units are gone, or the tickets were used or refunded in the meantime.
+        // Trying again cannot help, so the money goes back.
+        return applied.Error == ExchangeErrors.TargetUnavailable
+            || applied.Error == TicketErrors.AlreadyRedeemed
+            || applied.Error == TicketErrors.NotExchangeable
+                ? await CancelPaidAsync(exchange, topUp, applied.Error, cancellationToken)
+                    .ConfigureAwait(false)
+                : Result<bool>.Failure(applied.Error);
+    }
+
+    /// <summary>Calls off an exchange whose top-up was paid but which can no longer happen.</summary>
+    /// <param name="exchange">The exchange, not applied.</param>
+    /// <param name="topUp">The payment, marked succeeded.</param>
+    /// <param name="why">What stopped it.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>
+    /// True once the money is returned, false when another delivery did it first, or the provider's
+    /// error, so the event is delivered again.
+    /// </returns>
+    /// <remarks>The original admissions are untouched, so the buyer keeps what they had.</remarks>
+    private async Task<Result<bool>> CancelPaidAsync(
+        Exchange exchange,
+        Payment topUp,
+        Error why,
+        CancellationToken cancellationToken)
+    {
+
+        var order = await orders
+            .GetCrossTenantAsync(exchange.OrderId, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (order is null)
+        {
+            return Result<bool>.Failure(OrderErrors.NotFound);
+        }
+
+        var refund = await settlement
+            .ReturnUnusedAsync(
+                topUp,
+                $"unavailable-{exchange.Id}",
+                $"Exchange {exchange.Id} could not be completed.",
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        if (refund.IsFailure)
+        {
+            return Result<bool>.Failure(refund.Error);
+        }
+
+        // Still held when it was the tickets, not the units, that stopped it.
+        await inventory
+            .ReleaseHoldAsync(exchange.HoldId, exchange.OrganizationId, cancellationToken)
+            .ConfigureAwait(false);
+
+        exchange.Cancel(why.Message);
+
+        outbox.Queue(
+            exchange.OrganizationId,
+            WebhookEventTypes.OrderRefunded,
+            RefundService.RefundEvent(refund.Value, order),
+            EventAudience.Sale(order.ChannelId));
+
+        return Result<bool>.Success(
+            await unitOfWork.TrySaveChangesAsync(cancellationToken).ConfigureAwait(false));
+    }
+
+    /// <summary>Records what a cheaper replacement owes the buyer, if anything.</summary>
+    /// <remarks>
+    /// Names no tickets and leaves <c>Order.RefundedAmount</c> alone. The order's total has already
+    /// come down by the same amount, so counting it as a refund too would take it off twice, in
+    /// reports and in what may still be refunded.
+    /// </remarks>
+    private Result<Refund?> RecordRefund(Exchange exchange, Order order, DateTimeOffset now)
+    {
+        if (exchange.Difference >= 0m)
+        {
+            return Result<Refund?>.Success(null);
+        }
+
+        var refund = Refund.Record(
+            exchange.OrganizationId,
+            order.Id,
+            $"Exchange {exchange.Id}",
+            -exchange.Difference,
+            fee: 0m,
+            exchange.Currency,
+            exchange.RequestedBy,
+            now);
+
+        if (refund.IsFailure)
+        {
+            return Result<Refund?>.Failure(refund.Error);
+        }
+
+        refunds.Add(refund.Value);
+
+        outbox.Queue(
+            exchange.OrganizationId,
+            WebhookEventTypes.OrderRefunded,
+            RefundService.RefundEvent(refund.Value, order),
+            EventAudience.Sale(order.ChannelId));
+
+        auditLog.RecordFor(
+            exchange.OrganizationId,
+            exchange.RequestedBy,
+            nameof(Refund),
+            refund.Value.Id.ToString(),
+            "Refunded",
+            after: RefundService.RefundEvent(refund.Value, order));
+
+        return Result<Refund?>.Success(refund.Value);
     }
 
     private async Task<Result<ExchangeResponse>> RequestTopUpAsync(

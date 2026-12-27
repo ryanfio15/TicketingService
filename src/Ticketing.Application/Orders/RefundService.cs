@@ -5,7 +5,6 @@ using Ticketing.Application.Catalog.Slots;
 using Ticketing.Application.Common;
 using Ticketing.Application.Inventory;
 using Ticketing.Application.Messaging;
-using Ticketing.Application.Payments;
 using Ticketing.Application.Tickets;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Messaging;
@@ -18,11 +17,10 @@ namespace Ticketing.Application.Orders;
 /// <param name="orders">Order lookup.</param>
 /// <param name="tickets">Ticket persistence.</param>
 /// <param name="refunds">Refund persistence.</param>
-/// <param name="payments">Payment lookup, for the provider reference.</param>
 /// <param name="products">Product lookup, for the refund policy.</param>
 /// <param name="slots">Slot lookup, for the cutoff.</param>
 /// <param name="inventory">Returns units to the pool.</param>
-/// <param name="gateway">The payment provider.</param>
+/// <param name="settlement">Sends the recorded refund to the provider.</param>
 /// <param name="outbox">Events, written in the same transaction (invariant 5).</param>
 /// <param name="auditLog">Sensitive actions are audited (invariant 9).</param>
 /// <param name="authority">What the caller's role may approve.</param>
@@ -33,11 +31,10 @@ public sealed class RefundService(
     IOrderRepository orders,
     ITicketRepository tickets,
     IRefundRepository refunds,
-    IPaymentRepository payments,
     IProductRepository products,
     ISlotRepository slots,
     IInventoryRepository inventory,
-    IPaymentGateway gateway,
+    RefundSettlement settlement,
     IOutbox outbox,
     IAuditLog auditLog,
     IRefundAuthority authority,
@@ -164,50 +161,9 @@ public sealed class RefundService(
         // for its payment intent after committing the order: a provider call inside the
         // transaction holds locks across a network round trip, and an unrecorded refund that the
         // provider has already paid is unrecoverable, whereas a Pending one is just unfinished.
-        await SettleAsync(refund.Value, order, cancellationToken).ConfigureAwait(false);
+        await settlement.SettleAsync(refund.Value, cancellationToken).ConfigureAwait(false);
 
         return Result<RefundResponse>.Success(RefundMapping.ToResponse(refund.Value, order.Currency));
-    }
-
-    private async Task SettleAsync(
-        Refund refund,
-        Order order,
-        CancellationToken cancellationToken)
-    {
-        var payment = await payments
-            .GetByOrderAsync(order.Id, cancellationToken)
-            .ConfigureAwait(false);
-
-        if (payment is null)
-        {
-            // A zero-total or OnAccount order never had a provider payment. Spec section 11:
-            // no gateway is called and the credit appears in reconciliation instead.
-            refund.Succeed(timeProvider.GetUtcNow());
-            await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-
-            return;
-        }
-
-        var currency = Currency.FromCode(refund.Currency);
-        var money = Money.Of(refund.Amount, currency.Value);
-
-        var result = await gateway
-            // The refund's own id, so retrying this step refunds once however many times it runs.
-            .RefundAsync(payment.ProviderRef, money, refund.Id.ToString(), cancellationToken)
-            .ConfigureAwait(false);
-
-        if (result.IsFailure)
-        {
-            refund.Fail(result.Error.Message);
-            payment.Refund(0m);
-        }
-        else
-        {
-            refund.Succeed(timeProvider.GetUtcNow());
-            payment.Refund(refund.Amount);
-        }
-
-        await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Works out what goes back, and what the policy keeps.</summary>
@@ -274,9 +230,15 @@ public sealed class RefundService(
     {
         var now = timeProvider.GetUtcNow();
 
-        foreach (var bySlot in selected.GroupBy(t => t.SlotId))
+        foreach (var line in order.Lines)
         {
-            var slot = await slots.GetAsync(bySlot.Key, cancellationToken).ConfigureAwait(false);
+            var units = selected.Count(t => t.OrderLineId == line.Id);
+            if (units == 0)
+            {
+                continue;
+            }
+
+            var slot = await slots.GetAsync(line.SlotId, cancellationToken).ConfigureAwait(false);
             if (slot is null || slot.StartsAt <= now)
             {
                 continue;
@@ -284,15 +246,15 @@ public sealed class RefundService(
 
             await inventory
                 .ReturnSoldUnitsAsync(
-                    bySlot.Key,
+                    line.HoldId,
                     order.OrganizationId,
-                    bySlot.Count(),
+                    units,
                     cancellationToken)
                 .ConfigureAwait(false);
         }
     }
 
-    private static string RefundEvent(Refund refund, Order order) =>
+    internal static string RefundEvent(Refund refund, Order order) =>
         $$"""
         {"refundId":"{{refund.Id}}","orderId":"{{order.Id}}","organizationId":"{{order.OrganizationId}}","amount":{{refund.Amount.ToString(CultureInfo.InvariantCulture)}},"fee":{{refund.Fee.ToString(CultureInfo.InvariantCulture)}},"currency":"{{refund.Currency}}","status":"{{refund.Status}}"}
         """;

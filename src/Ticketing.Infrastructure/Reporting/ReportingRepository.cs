@@ -553,7 +553,11 @@ internal sealed class ReportingRepository(ISqlConnectionFactory connections) : I
             OUTER APPLY (
                 SELECT COUNT(*) AS LiveTickets
                 FROM Tickets t
-                WHERE t.SlotId = p.SlotId AND t.Status IN ('Issued', 'Redeemed')
+                INNER JOIN OrderLines l ON l.Id = t.OrderLineId
+                INNER JOIN Holds h ON h.Id = l.HoldId
+                WHERE t.SlotId = p.SlotId
+                  AND h.PoolId = p.Id
+                  AND t.Status IN ('Issued', 'Redeemed')
             ) t
             WHERE p.OrganizationId = @OrganizationId
               AND CAST(s.StartsAt AT TIME ZONE 'UTC' AT TIME ZONE z.Zone AS date)

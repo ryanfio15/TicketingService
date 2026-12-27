@@ -7,6 +7,7 @@ using Ticketing.Application.Orders;
 using Ticketing.Application.Pricing;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Messaging;
+using Ticketing.Domain.Orders;
 using Ticketing.Domain.Tickets;
 
 namespace Ticketing.Application.Tickets;
@@ -76,7 +77,8 @@ public sealed class VoidService(
         // Spec section 11: a void returns inventory "only if configured". Returning it while the
         // slot is still ahead is the useful default -- a withdrawn admission that leaves its seat
         // unsellable costs the venue the seat twice.
-        await ReturnUnitAsync(ticket, cancellationToken).ConfigureAwait(false);
+        var order = await orders.GetAsync(ticket.OrderId, cancellationToken).ConfigureAwait(false);
+        await ReturnUnitAsync(ticket, order, cancellationToken).ConfigureAwait(false);
 
         // The maintainer's M4 decision, finally wired up: a void returns the promo-code use, a
         // refund does not. A void means the sale never really happened, so the campaign should
@@ -89,8 +91,6 @@ public sealed class VoidService(
                 timeProvider.GetUtcNow(),
                 cancellationToken)
             .ConfigureAwait(false);
-
-        var order = await orders.GetAsync(ticket.OrderId, cancellationToken).ConfigureAwait(false);
 
         outbox.Queue(
             ticket.OrganizationId,
@@ -109,17 +109,21 @@ public sealed class VoidService(
         return Result<TicketResponse>.Success(TicketMapping.ToResponse(ticket));
     }
 
-    private async Task ReturnUnitAsync(Ticket ticket, CancellationToken cancellationToken)
+    private async Task ReturnUnitAsync(
+        Ticket ticket,
+        Order? order,
+        CancellationToken cancellationToken)
     {
         var slot = await slots.GetAsync(ticket.SlotId, cancellationToken).ConfigureAwait(false);
+        var line = order?.Lines.FirstOrDefault(l => l.Id == ticket.OrderLineId);
 
-        if (slot is null || slot.StartsAt <= timeProvider.GetUtcNow())
+        if (line is null || slot is null || slot.StartsAt <= timeProvider.GetUtcNow())
         {
             return;
         }
 
         await inventory
-            .ReturnSoldUnitsAsync(ticket.SlotId, ticket.OrganizationId, 1, cancellationToken)
+            .ReturnSoldUnitsAsync(line.HoldId, ticket.OrganizationId, 1, cancellationToken)
             .ConfigureAwait(false);
     }
 

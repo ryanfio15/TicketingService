@@ -86,7 +86,8 @@ public sealed class AfterSaleController(
     /// cannot be satisfied answers <c>409</c> with the original tickets untouched (spec section
     /// 11 step 1). What happens next depends on the money:
     ///
-    /// - nothing owed, or money owed *to* the buyer: applied immediately, answered <c>200</c>.
+    /// - nothing owed: applied immediately, answered <c>200</c>.
+    /// - money owed *to* the buyer: the same, and the difference is refunded to the original payment.
     /// - the buyer owes the difference: answered <c>202</c> with a client secret, and applied
     ///   when the provider confirms. Until then the original admissions stay valid, because a
     ///   buyer who abandons a half-finished exchange must still be able to use what they bought.
@@ -98,7 +99,9 @@ public sealed class AfterSaleController(
     /// <response code="202">Awaiting payment of the difference; use the client secret.</response>
     /// <response code="400">The Idempotency-Key header is missing or too long.</response>
     /// <response code="401">No token was supplied, or it failed validation.</response>
-    /// <response code="403">The caller may not perform after-sale actions.</response>
+    /// <response code="403">
+    /// The caller may not perform after-sale actions, or may not approve a refund this large.
+    /// </response>
     /// <response code="404">No such order, slot or ticket type in the caller's organization.</response>
     /// <response code="409">Already redeemed, or the target slot has no units left.</response>
     /// <response code="422">The request named no tickets, or tickets from another order.</response>

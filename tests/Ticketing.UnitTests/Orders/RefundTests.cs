@@ -122,6 +122,20 @@ public sealed class RefundTests
         product.IsRefundableAt(startsAt, startsAt.AddMinutes(1)).ShouldBeFalse();
     }
 
+    [Fact]
+    public void DrawFrom_MoreThanTheRefundOrTheSamePaymentTwice_Fails()
+    {
+        var refund = Record(amount: 25.00m).Value;
+        var payment = Guid.CreateVersion7();
+
+        refund.DrawFrom(payment, 20.00m).IsSuccess.ShouldBeTrue();
+
+        refund.DrawFrom(payment, 1.00m).IsFailure.ShouldBeTrue();
+        refund.DrawFrom(Guid.CreateVersion7(), 5.01m).IsFailure.ShouldBeTrue();
+        refund.DrawFrom(Guid.CreateVersion7(), 0m).IsFailure.ShouldBeTrue();
+        refund.DrawFrom(Guid.CreateVersion7(), 5.00m).IsSuccess.ShouldBeTrue();
+    }
+
     [Theory]
     [InlineData(-1, 0)]
     [InlineData(0, -5)]

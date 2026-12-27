@@ -318,11 +318,33 @@ Found 2026-12-27 while closing the items above:
     live, so every exchange would have raised a false finding once its slot had started.
 28. **An order paid at the same moment its slot is moved** could keep the old entry window. Not seen; found
     by reading the code.
-29. **An exchange into a cheaper ticket does not refund the difference.** Spec section 11 says it is
-    returned. `ExchangeService` lowers the order total and moves no money. Found by reading the code.
-30. **Slots with a channel allotment will raise false reconciliation findings.** Each pool's sold count is
-    compared with every ticket of the slot, not with its own. Found by reading the code.
+29. ~~An exchange into a cheaper ticket does not refund the difference.~~ **Fixed.** It is recorded and
+    sent like any refund, under the same role limit. It names no tickets and is not added to the
+    order's refunded amount, because the order total has already come down by it.
+30. ~~Slots with a channel allotment will raise false reconciliation findings.~~ **Fixed.** Tickets are
+    now counted against the pool they were sold from. The same mix-up was worse on the way back: a
+    refund, void, exchange or cancellation returned the unit to **every** pool of the slot, which could
+    have oversold it. It now goes back to its own pool only.
+31. ~~Every refunded order would raise a false payment finding.~~ **Fixed.** Reconciliation ignored a
+    payment once any of it was refunded, while the provider still lists it.
+32. ~~A refund cannot exceed the original payment.~~ **Fixed** (ADR 0015). A refund is split over the
+    original payment and any exchange top-ups. Adds the `RefundPayments` table.
+33. ~~A payment that arrives after its units are gone is refunded without a refund record.~~ **Fixed**
+    (ADR 0015).
+34. ~~An exchange top-up paid after its hold expired still issued the ticket.~~ **Fixed.** That oversold
+    the slot. The money is now returned and the buyer keeps the original ticket. The same happens when
+    the ticket was used, refunded or exchanged before the top-up was paid; two unfinished exchanges of
+    one ticket could otherwise have issued two replacements.
+35. ~~A lost top-up notification is not recovered.~~ **Fixed.** The worker asks the provider about
+    exchanges left unpaid for ten minutes, and finishes those that were paid. After an hour unpaid, an
+    exchange is cancelled. If the buyer pays later still, the money is returned.
+36. ~~The documented deployment step could not create the database.~~ **Fixed** by using a migration bundle.
+    A generated SQL script fails at `OutboxAudience`, because SQL Server checks a whole batch before
+    running it and the column does not exist yet. In new migrations, wrap an `UPDATE` of a column added
+    in the same migration in `EXEC(N'...')`.
 
+Decided 2026-12-27: the deployment for the load tests and the reconciliation day will run on the fabric
+testbed, not Azure.
 ### M5 progress
 
 - [x] **Ticket aggregate and issuance.** One row per admission unit, 128-bit Base32 code from

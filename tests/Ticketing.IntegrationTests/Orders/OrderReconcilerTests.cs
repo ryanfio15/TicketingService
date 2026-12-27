@@ -137,6 +137,13 @@ public sealed class OrderReconcilerTests : IAsyncLifetime
 
         payment.Status.ShouldBe(PaymentStatus.Refunded, "the buyer gets their money back");
 
+        var refund = await context.Refunds.AsNoTracking()
+            .SingleAsync(r => r.OrderId == order.Id, Token);
+
+        refund.Status.ShouldBe(RefundStatus.Succeeded);
+        refund.Payments.ShouldHaveSingleItem().SettledAt.ShouldNotBeNull(
+            "without it the daily reconciliation reports the refund as unknown");
+
         var notified = await context.OutboxMessages
             .AnyAsync(m => m.Type == "order.refunded_unavailable", Token);
 
@@ -261,8 +268,12 @@ public sealed class OrderReconcilerTests : IAsyncLifetime
             racedRef,
             () => DeliverWebhookAsync(racedRef));
 
+        // The settlement sends the refunds, so it has to go through the watched gateway too.
         await ActivatorUtilities
-            .CreateInstance<OrderReconciler>(scope.ServiceProvider, gateway)
+            .CreateInstance<OrderReconciler>(
+                scope.ServiceProvider,
+                gateway,
+                ActivatorUtilities.CreateInstance<RefundSettlement>(scope.ServiceProvider, gateway))
             .ReconcileAsync(TimeSpan.FromMinutes(10), batchSize: 50, Token);
 
         gateway.Interrupted.ShouldBeTrue("the test is only meaningful if the webhook got in first");
