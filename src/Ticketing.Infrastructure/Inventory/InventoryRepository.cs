@@ -91,18 +91,20 @@ internal sealed class InventoryRepository(
     /// <summary>Credits sold units back to a pool (spec section 11).</summary>
     /// <remarks>
     /// Guarded by <c>Sold &gt;= @Quantity</c> so a double refund cannot credit twice, and by the
-    /// organization so one tenant cannot return units into another's pool. The slot is resolved
-    /// in the statement rather than passed as a pool id, because the caller has an order line and
-    /// a line knows its slot.
+    /// organization so one tenant cannot return units into another's pool. The pool is found
+    /// through the hold the units were sold from. Matching on the slot would credit every pool
+    /// the slot has, the shared one and each channel's allotment, for a single ticket.
     /// </remarks>
     private const string ReturnSoldUnitsSql = """
         SET NOCOUNT ON;
 
-        UPDATE InventoryPools
-        SET    Sold = Sold - @Quantity
-        WHERE  SlotId = @SlotId
-          AND  OrganizationId = @OrganizationId
-          AND  Sold >= @Quantity;
+        UPDATE p
+        SET    Sold = p.Sold - @Quantity
+        FROM   InventoryPools p
+               INNER JOIN Holds h ON h.PoolId = p.Id
+        WHERE  h.Id = @HoldId
+          AND  p.OrganizationId = @OrganizationId
+          AND  p.Sold >= @Quantity;
 
         SELECT @@ROWCOUNT;
         """;
@@ -622,7 +624,7 @@ internal sealed class InventoryRepository(
 
     /// <inheritdoc />
     public async Task<bool> ReturnSoldUnitsAsync(
-        Guid slotId,
+        Guid holdId,
         Guid organizationId,
         int quantity,
         CancellationToken cancellationToken)
@@ -640,7 +642,7 @@ internal sealed class InventoryRepository(
                 ReturnSoldUnitsSql,
                 new
                 {
-                    SlotId = slotId,
+                    HoldId = holdId,
                     OrganizationId = organizationId,
                     Quantity = quantity,
                 },

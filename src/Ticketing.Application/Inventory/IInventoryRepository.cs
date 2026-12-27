@@ -242,8 +242,8 @@ public interface IInventoryRepository
     /// not used to decide whether a transition may proceed — that judgement belongs in the
     /// guarded statement, where it cannot be raced.
     /// </remarks>
-    /// <summary>Returns sold units to a slot's pool, for a refund or an exchange.</summary>
-    /// <param name="slotId">The slot whose pool to credit.</param>
+    /// <summary>Returns sold units to the pool they came from, for a refund or an exchange.</summary>
+    /// <param name="holdId">The hold on the order line the units were sold on.</param>
     /// <param name="organizationId">The tenant that owns it, passed explicitly (ADR 0007).</param>
     /// <param name="quantity">How many units to return. Must be greater than zero.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
@@ -256,7 +256,7 @@ public interface IInventoryRepository
     /// than an error.
     /// </remarks>
     Task<bool> ReturnSoldUnitsAsync(
-        Guid slotId,
+        Guid holdId,
         Guid organizationId,
         int quantity,
         CancellationToken cancellationToken);

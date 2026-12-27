@@ -166,7 +166,7 @@ public sealed class SlotCancellationProcessor(
                 EventAudience.Sale(ordersById.GetValueOrDefault(ticket.OrderId)?.ChannelId));
         }
 
-        await ReturnUnitsAsync(cancellation, voided, cancellationToken).ConfigureAwait(false);
+        await ReturnUnitsAsync(cancellation, voided, ordersById, cancellationToken).ConfigureAwait(false);
 
         var prepared = await PrepareRefundsAsync(voided, ordersById, cancellationToken)
             .ConfigureAwait(false);
@@ -358,10 +358,11 @@ public sealed class SlotCancellationProcessor(
         return failed;
     }
 
-    /// <summary>Returns the voided units to their pool, when the slot is still ahead.</summary>
+    /// <summary>Returns the voided units to their pools, when the slot is still ahead.</summary>
     private async Task ReturnUnitsAsync(
         SlotCancellation cancellation,
         List<Ticket> voided,
+        Dictionary<Guid, Order> ordersById,
         CancellationToken cancellationToken)
     {
         if (voided.Count == 0)
@@ -378,13 +379,24 @@ public sealed class SlotCancellationProcessor(
             return;
         }
 
-        await inventory
-            .ReturnSoldUnitsAsync(
-                cancellation.SlotId,
-                cancellation.OrganizationId,
-                voided.Count,
-                cancellationToken)
-            .ConfigureAwait(false);
+        foreach (var group in voided.GroupBy(t => t.OrderLineId))
+        {
+            var line = ordersById.GetValueOrDefault(group.First().OrderId)?.Lines
+                .FirstOrDefault(l => l.Id == group.Key);
+
+            if (line is null)
+            {
+                continue;
+            }
+
+            await inventory
+                .ReturnSoldUnitsAsync(
+                    line.HoldId,
+                    cancellation.OrganizationId,
+                    group.Count(),
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
     }
 
     private static string TicketEvent(Ticket ticket, DateTimeOffset voidedAt) =>

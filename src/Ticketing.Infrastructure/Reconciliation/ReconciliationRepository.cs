@@ -99,12 +99,20 @@ internal sealed class ReconciliationRepository(
                     pool.ChannelId,
                     pool.Sold,
 
+                    // Only the tickets sold from this pool, found through the hold on their order
+                    // line: a slot with allotments has several pools.
                     // Not Exchanged: an exchange puts the units it takes back on sale.
-                    LiveTickets = context.Tickets
-                        .IgnoreQueryFilters()
-                        .Count(t => t.SlotId == pool.SlotId
-                            && (t.Status == TicketStatus.Issued
-                                || t.Status == TicketStatus.Redeemed)),
+                    LiveTickets = (
+                        from ticket in context.Tickets.IgnoreQueryFilters()
+                        from order in context.Orders.IgnoreQueryFilters()
+                            .Where(o => o.Id == ticket.OrderId)
+                        from line in order.Lines.Where(l => l.Id == ticket.OrderLineId)
+                        join hold in context.Holds.IgnoreQueryFilters() on line.HoldId equals hold.Id
+                        where ticket.SlotId == pool.SlotId
+                            && hold.PoolId == pool.Id
+                            && (ticket.Status == TicketStatus.Issued
+                                || ticket.Status == TicketStatus.Redeemed)
+                        select ticket.Id).Count(),
                 })
             .Where(row => row.Sold != row.LiveTickets)
             .ToListAsync(cancellationToken)

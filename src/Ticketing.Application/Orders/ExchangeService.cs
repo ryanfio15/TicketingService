@@ -271,13 +271,13 @@ public sealed class ExchangeService(
 
         // The old units go back to their own pools, and the new hold becomes a sale. Both are
         // conditional statements on their own connections, as everywhere else.
-        foreach (var bySlot in giving.GroupBy(t => t.SlotId))
+        foreach (var sold in order.Lines.Where(l => giving.Exists(t => t.OrderLineId == l.Id)))
         {
             await inventory
                 .ReturnSoldUnitsAsync(
-                    bySlot.Key,
+                    sold.HoldId,
                     exchange.OrganizationId,
-                    bySlot.Count(),
+                    giving.Count(t => t.OrderLineId == sold.Id),
                     cancellationToken)
                 .ConfigureAwait(false);
         }

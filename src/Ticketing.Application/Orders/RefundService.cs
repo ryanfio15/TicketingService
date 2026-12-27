@@ -274,9 +274,15 @@ public sealed class RefundService(
     {
         var now = timeProvider.GetUtcNow();
 
-        foreach (var bySlot in selected.GroupBy(t => t.SlotId))
+        foreach (var line in order.Lines)
         {
-            var slot = await slots.GetAsync(bySlot.Key, cancellationToken).ConfigureAwait(false);
+            var units = selected.Count(t => t.OrderLineId == line.Id);
+            if (units == 0)
+            {
+                continue;
+            }
+
+            var slot = await slots.GetAsync(line.SlotId, cancellationToken).ConfigureAwait(false);
             if (slot is null || slot.StartsAt <= now)
             {
                 continue;
@@ -284,9 +290,9 @@ public sealed class RefundService(
 
             await inventory
                 .ReturnSoldUnitsAsync(
-                    bySlot.Key,
+                    line.HoldId,
                     order.OrganizationId,
-                    bySlot.Count(),
+                    units,
                     cancellationToken)
                 .ConfigureAwait(false);
         }
