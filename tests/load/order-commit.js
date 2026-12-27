@@ -41,7 +41,10 @@ export const options = {
     },
   },
   thresholds: {
-    order_commit_duration: ['p(95)<300'],
+    // One per phase, so a slow burst does not hide whether the sustained rate was met.
+    'order_commit_duration{scenario:sustained}': ['p(95)<300'],
+    'order_commit_duration{scenario:burst}': ['p(95)<300'],
+    dropped_iterations: ['count<100'],
 
     // Sold-out responses are not failures: the slot has finite inventory and a load test that ran
     // long enough will exhaust it. They are counted so a run can be discarded if the fixture was

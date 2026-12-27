@@ -533,6 +533,9 @@ on, but an event or webhook could go out twice. See
    .\efbundle.exe
    ```
 
+   Run it from a folder that does not contain `appsettings.json`: next to that file it fails to start,
+   because its logging section cannot be loaded there.
+
    Running it again changes nothing. Do not use `dotnet ef migrations script`: the generated SQL fails
    at `OutboxAudience`, which adds a column and fills it in the same batch.
 

@@ -64,7 +64,7 @@ internal sealed class TicketConfiguration : IEntityTypeConfiguration<Ticket>
             .HasDatabaseName("UX_Tickets_Code");
 
         // Reading an order's tickets for delivery (GET /orders/{id}/tickets).
-        builder.HasIndex(t => new { t.OrganizationId, t.OrderId });
+        builder.HasIndex(t => new { t.OrderId, t.OrganizationId });
 
         // The offline manifest for a slot, including its ?since= deltas.
         builder.HasIndex(t => new { t.OrganizationId, t.SlotId, t.Status });

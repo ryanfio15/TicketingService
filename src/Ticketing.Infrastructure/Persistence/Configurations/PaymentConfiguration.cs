@@ -34,8 +34,12 @@ internal sealed class PaymentConfiguration : IEntityTypeConfiguration<Payment>
         // would make that lookup ambiguous at exactly the wrong moment.
         builder.HasIndex(p => new { p.Provider, p.ProviderRef }).IsUnique();
 
-        // Reading an order's payment, and the reconciler's sweep.
-        builder.HasIndex(p => new { p.OrganizationId, p.OrderId });
+        // Reading an order's payments. The order comes first because checkout, the webhook and the
+        // worker look it up without an organization, and an index led by one scanned the table.
+        builder.HasIndex(p => new { p.OrderId, p.OrganizationId });
+
+        // The worker's lookup of an exchange's top-up. Most payments have none.
+        builder.HasIndex(p => p.ExchangeId).HasFilter("[ExchangeId] IS NOT NULL");
     }
 }
 

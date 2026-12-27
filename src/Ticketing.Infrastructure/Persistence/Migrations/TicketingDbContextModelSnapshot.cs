@@ -1199,12 +1199,15 @@ namespace Ticketing.Infrastructure.Persistence.Migrations
 
                     SqlServerKeyBuilderExtensions.IsClustered(b.HasKey("Id"), false);
 
+                    b.HasIndex("ExchangeId")
+                        .HasFilter("[ExchangeId] IS NOT NULL");
+
                     b.HasIndex("Sequence")
                         .IsUnique();
 
                     SqlServerIndexBuilderExtensions.IsClustered(b.HasIndex("Sequence"));
 
-                    b.HasIndex("OrganizationId", "OrderId");
+                    b.HasIndex("OrderId", "OrganizationId");
 
                     b.HasIndex("Provider", "ProviderRef")
                         .IsUnique();
@@ -1705,7 +1708,7 @@ namespace Ticketing.Infrastructure.Persistence.Migrations
 
                     SqlServerIndexBuilderExtensions.IsClustered(b.HasIndex("Sequence"));
 
-                    b.HasIndex("OrganizationId", "OrderId");
+                    b.HasIndex("OrderId", "OrganizationId");
 
                     b.HasIndex("OrganizationId", "OrderLineId");
 
