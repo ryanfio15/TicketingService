@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Dapper;
 using Ticketing.Application.Reporting;
 using Ticketing.Infrastructure.Persistence;
@@ -13,14 +14,110 @@ namespace Ticketing.Infrastructure.Reporting;
 /// the thing worth reviewing. Every statement is parameterised; nothing here interpolates a
 /// caller's value.
 ///
-/// Venue-local day bucketing is done with <c>AT TIME ZONE</c>, which SQL Server resolves against
-/// the host's time zone database. The venue's IANA identifier is translated to a Windows id on
-/// the way in, because SQL Server on Windows will not accept an IANA name — the one place in this
-/// system where the two naming schemes have to meet.
+/// Days are each venue's own. Every query joins to <see cref="VenueZones"/>, which lists the
+/// organization's venues with their time zones, or only the venue the caller filtered by. Zones go
+/// in as Windows ids because SQL Server on Windows will not accept an IANA name — the one place in
+/// this system where the two naming schemes have to meet.
 /// </remarks>
 /// <param name="connections">Opens connections for the hot paths.</param>
 internal sealed class ReportingRepository(ISqlConnectionFactory connections) : IReportingRepository
 {
+    /// <summary>Turns the <c>@VenueZones</c> parameter into rows to join to.</summary>
+    private const string VenueZones = """
+        SELECT VenueId, Zone
+        FROM OPENJSON(@VenueZones) WITH (VenueId uniqueidentifier, Zone nvarchar(64))
+        """;
+
+    /// <summary>What a frozen breakdown adds up to per unit, for the order line <c>l</c>.</summary>
+    /// <remarks>
+    /// The numbers are <c>PricingStage</c>: 6 is fees, 7 is tax, and a reduction in any stage before
+    /// those is a discount. A line added by an exchange has no breakdown, only a reference to the
+    /// exchange, so its whole price counts as gross.
+    /// </remarks>
+    private const string Breakdown = """
+        SELECT
+            ISNULL(-SUM(CASE WHEN c.Stage < 6 AND c.Amount < 0 THEN c.Amount END), 0) AS Discount,
+            ISNULL(SUM(CASE WHEN c.Stage = 6 THEN c.Amount END), 0) AS Fee,
+            ISNULL(SUM(CASE WHEN c.Stage = 7 THEN c.Amount END), 0) AS Tax
+        FROM OPENJSON(CASE WHEN ISJSON(l.Breakdown) = 1 THEN l.Breakdown END)
+            WITH (Stage int '$.stage', Amount decimal(19, 4) '$.amount.amount') c
+        """;
+
+    /// <inheritdoc />
+    public async Task<bool> VenueExistsAsync(
+        Guid organizationId,
+        Guid venueId,
+        CancellationToken cancellationToken)
+    {
+        const string sql = """
+            SELECT COUNT(*) FROM Venues WHERE OrganizationId = @OrganizationId AND Id = @VenueId;
+            """;
+
+        await using var connection = await connections
+            .OpenAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        return await connection
+            .ExecuteScalarAsync<int>(new CommandDefinition(
+                sql,
+                new { OrganizationId = organizationId, VenueId = venueId },
+                cancellationToken: cancellationToken))
+            .ConfigureAwait(false) > 0;
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<TaxReviewRow>> ReadTaxReviewAsync(
+        Guid organizationId,
+        (DateTimeOffset ConfirmedAt, Guid OrderId)? after,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        // Paid orders only: tax on an order nobody paid for is owed to nobody.
+        const string sql = $"""
+            SELECT TOP (@Limit)
+                o.Id AS OrderId,
+                o.ConfirmedAt,
+                o.Status,
+                o.Total,
+                ISNULL(tax.Charged, 0) AS TaxCharged,
+                o.RefundedAmount AS Refunded,
+                o.Currency
+            FROM Orders o
+            OUTER APPLY (
+                SELECT SUM(b.Tax * l.Quantity) AS Charged
+                FROM OrderLines l
+                CROSS APPLY ({Breakdown}) b
+                WHERE l.OrderId = o.Id
+            ) tax
+            WHERE o.OrganizationId = @OrganizationId
+              AND o.RequiresTaxReview = 1
+              AND o.ConfirmedAt IS NOT NULL
+              AND (@AfterAt IS NULL
+                   OR o.ConfirmedAt > @AfterAt
+                   OR (o.ConfirmedAt = @AfterAt AND o.Id > @AfterId))
+            ORDER BY o.ConfirmedAt, o.Id;
+            """;
+
+        await using var connection = await connections
+            .OpenAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        var rows = await connection
+            .QueryAsync<TaxReviewRow>(new CommandDefinition(
+                sql,
+                new
+                {
+                    OrganizationId = organizationId,
+                    AfterAt = after?.ConfirmedAt,
+                    AfterId = after?.OrderId,
+                    Limit = limit,
+                },
+                cancellationToken: cancellationToken))
+            .ConfigureAwait(false);
+
+        return rows.AsList();
+    }
+
     /// <inheritdoc />
     public async Task<IReadOnlyList<Guid>> ListOrganizationsWithActivityAsync(
         DateTimeOffset since,
@@ -62,7 +159,7 @@ internal sealed class ReportingRepository(ISqlConnectionFactory connections) : I
         // Refunds are apportioned across a line's units rather than attached to one of them: a
         // refund names tickets, and a ticket belongs to a line, so the money comes back to the
         // bucket the line sits in.
-        const string sql = """
+        const string sql = $"""
             -- Refunds are apportioned per refunded ticket, not per refund: a refund names
             -- tickets, each ticket belongs to one order line, and a line sits in exactly one
             -- rollup bucket. Dividing the refund across its own tickets and then summing by line
@@ -91,15 +188,20 @@ internal sealed class ReportingRepository(ISqlConnectionFactory connections) : I
                 WHERE t.OrganizationId = @OrganizationId AND t.Status = 'Voided'
                 GROUP BY t.OrderLineId
             ),
+            VenueZones AS ({VenueZones}),
             Buckets AS (
                 SELECT
-                    CAST(o.ConfirmedAt AT TIME ZONE 'UTC' AT TIME ZONE @WindowsTimeZone AS date) AS Day,
+                    d.Day,
                     s.ProductId,
                     l.SlotId,
                     o.ChannelId,
                     l.TicketTypeId,
                     l.Quantity AS Units,
-                    l.UnitPrice * l.Quantity AS Gross,
+                    -- Net taken apart, so gross - discounts + fees + tax always comes back to it.
+                    l.LineTotal + (b.Discount - b.Fee - b.Tax) * l.Quantity AS Gross,
+                    b.Discount * l.Quantity AS Discounts,
+                    b.Fee * l.Quantity AS Fees,
+                    b.Tax * l.Quantity AS Tax,
                     l.LineTotal AS Net,
                     ISNULL(r.Refunded, 0) AS Refunded,
                     ISNULL(v.VoidedUnits, 0) AS VoidedUnits,
@@ -107,12 +209,17 @@ internal sealed class ReportingRepository(ISqlConnectionFactory connections) : I
                 FROM OrderLines l
                 INNER JOIN Orders o ON o.Id = l.OrderId
                 INNER JOIN Slots s ON s.Id = l.SlotId
+                INNER JOIN Products p ON p.Id = s.ProductId
+                INNER JOIN VenueZones z ON z.VenueId = p.VenueId
+                CROSS APPLY (
+                    SELECT CAST(o.ConfirmedAt AT TIME ZONE 'UTC' AT TIME ZONE z.Zone AS date) AS Day
+                ) d
+                CROSS APPLY ({Breakdown}) b
                 LEFT JOIN RefundsByLine r ON r.OrderLineId = l.Id
                 LEFT JOIN VoidsByLine v ON v.OrderLineId = l.Id
                 WHERE o.OrganizationId = @OrganizationId
                   AND o.ConfirmedAt IS NOT NULL
-                  AND CAST(o.ConfirmedAt AT TIME ZONE 'UTC' AT TIME ZONE @WindowsTimeZone AS date)
-                      BETWEEN @FromDay AND @ToDay
+                  AND d.Day BETWEEN @FromDay AND @ToDay
             )
             SELECT
                 Day,
@@ -122,6 +229,9 @@ internal sealed class ReportingRepository(ISqlConnectionFactory connections) : I
                 TicketTypeId,
                 SUM(Units) AS Units,
                 SUM(Gross) AS Gross,
+                SUM(Discounts) AS Discounts,
+                SUM(Fees) AS Fees,
+                SUM(Tax) AS Tax,
                 SUM(Net) AS Net,
                 SUM(Refunded) AS Refunded,
                 SUM(VoidedUnits) AS VoidedUnits,
@@ -140,7 +250,7 @@ internal sealed class ReportingRepository(ISqlConnectionFactory connections) : I
                 Units, Gross, Discounts, Fees, Tax, Net, Refunded, VoidedUnits, Currency, ComputedAt)
             SELECT
                 NEWID(), @OrganizationId, r.Day, r.ProductId, r.SlotId, r.ChannelId, r.TicketTypeId,
-                r.Units, r.Gross, 0, 0, 0, r.Net, r.Refunded, r.VoidedUnits, r.Currency, @ComputedAt
+                r.Units, r.Gross, r.Discounts, r.Fees, r.Tax, r.Net, r.Refunded, r.VoidedUnits, r.Currency, @ComputedAt
             FROM #Rollups r;
 
             COMMIT TRANSACTION;
@@ -164,8 +274,9 @@ internal sealed class ReportingRepository(ISqlConnectionFactory connections) : I
                     FromDay = fromDay.ToDateTime(TimeOnly.MinValue),
                     ToDay = toDay.ToDateTime(TimeOnly.MinValue),
                     ComputedAt = computedAt,
-                    WindowsTimeZone = await ResolveTimeZoneAsync(
-                        connection, organizationId, cancellationToken).ConfigureAwait(false),
+                    VenueZones = await ListVenueZonesAsync(
+                        connection, organizationId, venueId: null, cancellationToken)
+                        .ConfigureAwait(false),
                 },
                 cancellationToken: cancellationToken))
             .ConfigureAwait(false);
@@ -215,6 +326,9 @@ internal sealed class ReportingRepository(ISqlConnectionFactory connections) : I
               AND Day BETWEEN @From AND @To
               AND (@ProductId IS NULL OR ProductId = @ProductId)
               AND (@ChannelId IS NULL OR ChannelId = @ChannelId)
+              AND (@VenueId IS NULL OR ProductId IN (
+                  SELECT p.Id FROM Products p
+                  WHERE p.OrganizationId = @OrganizationId AND p.VenueId = @VenueId))
             GROUP BY {groupBy}
             ORDER BY {groupBy};
             """;
@@ -233,6 +347,7 @@ internal sealed class ReportingRepository(ISqlConnectionFactory connections) : I
                     To = query.To.ToDateTime(TimeOnly.MinValue),
                     query.ProductId,
                     query.ChannelId,
+                    query.VenueId,
                 },
                 cancellationToken: cancellationToken))
             .ConfigureAwait(false)).AsList();
@@ -247,11 +362,13 @@ internal sealed class ReportingRepository(ISqlConnectionFactory connections) : I
         Guid organizationId,
         DateOnly from,
         DateOnly to,
+        Guid? venueId,
         CancellationToken cancellationToken)
     {
         // Refunds and voids in one list, because to a finance reader they are the same question —
         // "what did we give back, and who decided?" — differing only in whether money moved.
-        const string sql = """
+        const string sql = $"""
+            WITH VenueZones AS ({VenueZones})
             SELECT
                 'Refund' AS Kind,
                 r.CreatedAt AS OccurredAt,
@@ -263,8 +380,28 @@ internal sealed class ReportingRepository(ISqlConnectionFactory connections) : I
                 r.Reason,
                 r.RequestedBy AS Actor
             FROM Refunds r
+            CROSS APPLY (
+                -- A refund belongs to the venue of the tickets it gave back, or of the order when it
+                -- names none.
+                SELECT TOP 1 z.Zone
+                FROM (
+                    SELECT t.SlotId
+                    FROM RefundTickets rt
+                    INNER JOIN Tickets t ON t.Id = rt.TicketId
+                    WHERE rt.RefundId = r.Id
+                    UNION ALL
+                    SELECT l.SlotId
+                    FROM OrderLines l
+                    WHERE l.OrderId = r.OrderId
+                      AND NOT EXISTS (SELECT 1 FROM RefundTickets rt WHERE rt.RefundId = r.Id)
+                ) given
+                INNER JOIN Slots s ON s.Id = given.SlotId
+                INNER JOIN Products p ON p.Id = s.ProductId
+                INNER JOIN VenueZones z ON z.VenueId = p.VenueId
+                ORDER BY given.SlotId
+            ) venue
             WHERE r.OrganizationId = @OrganizationId
-              AND CAST(r.CreatedAt AT TIME ZONE 'UTC' AT TIME ZONE @WindowsTimeZone AS date)
+              AND CAST(r.CreatedAt AT TIME ZONE 'UTC' AT TIME ZONE venue.Zone AS date)
                   BETWEEN @From AND @To
 
             UNION ALL
@@ -280,6 +417,9 @@ internal sealed class ReportingRepository(ISqlConnectionFactory connections) : I
                 t.VoidReason AS Reason,
                 a.ActorId AS Actor
             FROM Tickets t
+            INNER JOIN Slots s ON s.Id = t.SlotId
+            INNER JOIN Products p ON p.Id = s.ProductId
+            INNER JOIN VenueZones z ON z.VenueId = p.VenueId
             OUTER APPLY (
                 -- The ticket records why it was voided but not by whom; the actor is on the
                 -- audit row invariant 9 requires for the same action. Joining to it is what lets
@@ -294,14 +434,14 @@ internal sealed class ReportingRepository(ISqlConnectionFactory connections) : I
             ) a
             WHERE t.OrganizationId = @OrganizationId
               AND t.Status = 'Voided'
-              AND CAST(t.UpdatedAt AT TIME ZONE 'UTC' AT TIME ZONE @WindowsTimeZone AS date)
+              AND CAST(t.UpdatedAt AT TIME ZONE 'UTC' AT TIME ZONE z.Zone AS date)
                   BETWEEN @From AND @To
 
             ORDER BY OccurredAt DESC;
             """;
 
-        return await QueryWithTimeZoneAsync<RefundReportRow>(
-            sql, organizationId, from, to, cancellationToken).ConfigureAwait(false);
+        return await QueryByVenueDayAsync<RefundReportRow>(
+            sql, organizationId, from, to, venueId, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -309,12 +449,14 @@ internal sealed class ReportingRepository(ISqlConnectionFactory connections) : I
         Guid organizationId,
         DateOnly from,
         DateOnly to,
+        Guid? venueId,
         CancellationToken cancellationToken)
     {
         // Bucketed by the slot's own local date rather than the scan's: a gate report is read
         // against the performance it belongs to, and a scan at 00:05 for a show that started at
         // 23:30 belongs to that show.
-        const string sql = """
+        const string sql = $"""
+            WITH VenueZones AS ({VenueZones})
             SELECT
                 s.Id AS SlotId,
                 s.StartsAt,
@@ -324,6 +466,8 @@ internal sealed class ReportingRepository(ISqlConnectionFactory connections) : I
                 ISNULL(r.Rejected, 0) AS RejectedScans,
                 ISNULL(r.Duplicates, 0) AS DuplicateScans
             FROM Slots s
+            INNER JOIN Products p ON p.Id = s.ProductId
+            INNER JOIN VenueZones z ON z.VenueId = p.VenueId
             OUTER APPLY (
                 SELECT
                     COUNT(*) AS Sold,
@@ -346,13 +490,13 @@ internal sealed class ReportingRepository(ISqlConnectionFactory connections) : I
                   AND rd.DryRun = 0
             ) r
             WHERE s.OrganizationId = @OrganizationId
-              AND CAST(s.StartsAt AT TIME ZONE 'UTC' AT TIME ZONE @WindowsTimeZone AS date)
+              AND CAST(s.StartsAt AT TIME ZONE 'UTC' AT TIME ZONE z.Zone AS date)
                   BETWEEN @From AND @To
             ORDER BY s.StartsAt;
             """;
 
-        return await QueryWithTimeZoneAsync<RedemptionReportRow>(
-            sql, organizationId, from, to, cancellationToken).ConfigureAwait(false);
+        return await QueryByVenueDayAsync<RedemptionReportRow>(
+            sql, organizationId, from, to, venueId, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -360,12 +504,14 @@ internal sealed class ReportingRepository(ISqlConnectionFactory connections) : I
         Guid organizationId,
         DateOnly from,
         DateOnly to,
+        Guid? venueId,
         CancellationToken cancellationToken)
     {
         // LiveTickets is the drift check spec section 12.7 asks for: a pool's Sold counter must
         // equal the admissions that actually exist for it. Counted here rather than asserted, so
         // the report can show the difference instead of an alert having to explain it.
-        const string sql = """
+        const string sql = $"""
+            WITH VenueZones AS ({VenueZones})
             SELECT
                 p.SlotId,
                 s.StartsAt,
@@ -376,19 +522,21 @@ internal sealed class ReportingRepository(ISqlConnectionFactory connections) : I
                 ISNULL(t.LiveTickets, 0) AS LiveTickets
             FROM InventoryPools p
             INNER JOIN Slots s ON s.Id = p.SlotId
+            INNER JOIN Products pr ON pr.Id = s.ProductId
+            INNER JOIN VenueZones z ON z.VenueId = pr.VenueId
             OUTER APPLY (
                 SELECT COUNT(*) AS LiveTickets
                 FROM Tickets t
                 WHERE t.SlotId = p.SlotId AND t.Status IN ('Issued', 'Redeemed', 'Exchanged')
             ) t
             WHERE p.OrganizationId = @OrganizationId
-              AND CAST(s.StartsAt AT TIME ZONE 'UTC' AT TIME ZONE @WindowsTimeZone AS date)
+              AND CAST(s.StartsAt AT TIME ZONE 'UTC' AT TIME ZONE z.Zone AS date)
                   BETWEEN @From AND @To
             ORDER BY s.StartsAt, p.ChannelId;
             """;
 
-        return await QueryWithTimeZoneAsync<InventoryUtilizationRow>(
-            sql, organizationId, from, to, cancellationToken).ConfigureAwait(false);
+        return await QueryByVenueDayAsync<InventoryUtilizationRow>(
+            sql, organizationId, from, to, venueId, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -459,11 +607,12 @@ internal sealed class ReportingRepository(ISqlConnectionFactory connections) : I
         return rows.AsList();
     }
 
-    private async Task<IReadOnlyList<TRow>> QueryWithTimeZoneAsync<TRow>(
+    private async Task<IReadOnlyList<TRow>> QueryByVenueDayAsync<TRow>(
         string sql,
         Guid organizationId,
         DateOnly from,
         DateOnly to,
+        Guid? venueId,
         CancellationToken cancellationToken)
     {
         await using var connection = await connections
@@ -478,8 +627,9 @@ internal sealed class ReportingRepository(ISqlConnectionFactory connections) : I
                     OrganizationId = organizationId,
                     From = from.ToDateTime(TimeOnly.MinValue),
                     To = to.ToDateTime(TimeOnly.MinValue),
-                    WindowsTimeZone = await ResolveTimeZoneAsync(
-                        connection, organizationId, cancellationToken).ConfigureAwait(false),
+                    VenueZones = await ListVenueZonesAsync(
+                        connection, organizationId, venueId, cancellationToken)
+                        .ConfigureAwait(false),
                 },
                 cancellationToken: cancellationToken))
             .ConfigureAwait(false);
@@ -487,48 +637,37 @@ internal sealed class ReportingRepository(ISqlConnectionFactory connections) : I
         return rows.AsList();
     }
 
-    /// <summary>
-    /// The time zone a report's days are bucketed in, as a name SQL Server will accept.
-    /// </summary>
+    /// <summary>The venues a report covers and their time zones, as JSON for OPENJSON.</summary>
     /// <remarks>
-    /// Spec section 12.7: "Date filters use the venue's time zone." An organization with venues in
-    /// several zones has no single answer, and this takes the first venue's — which is correct for
-    /// the common case and wrong for a multi-region operator. Recorded as a limitation rather than
-    /// hidden: the honest fix is a venue filter on every report, which changes the API contract
-    /// and belongs in a version that can afford it.
-    ///
-    /// The translation exists because SQL Server on Windows indexes its time zones by Windows id
-    /// while everything in this system stores IANA, per CLAUDE.md. On Linux it accepts IANA
-    /// directly, so the lookup is attempted and the original returned when it fails.
+    /// Everything in this system stores IANA names, per CLAUDE.md, and SQL Server indexes its zones
+    /// by Windows id. A name with no Windows equivalent is passed through as it is.
     /// </remarks>
-    private static async Task<string> ResolveTimeZoneAsync(
+    private static async Task<string> ListVenueZonesAsync(
         Microsoft.Data.SqlClient.SqlConnection connection,
         Guid organizationId,
+        Guid? venueId,
         CancellationToken cancellationToken)
     {
         const string sql = """
-            SELECT TOP 1 TimeZoneId FROM Venues
-            WHERE OrganizationId = @OrganizationId
-            ORDER BY Name;
+            SELECT Id, TimeZoneId FROM Venues
+            WHERE OrganizationId = @OrganizationId AND (@VenueId IS NULL OR Id = @VenueId);
             """;
 
-        var ianaId = await connection
-            .ExecuteScalarAsync<string?>(new CommandDefinition(
+        var venues = await connection
+            .QueryAsync<(Guid Id, string TimeZoneId)>(new CommandDefinition(
                 sql,
-                new { OrganizationId = organizationId },
+                new { OrganizationId = organizationId, VenueId = venueId },
                 cancellationToken: cancellationToken))
             .ConfigureAwait(false);
 
-        if (string.IsNullOrWhiteSpace(ianaId))
+        return JsonSerializer.Serialize(venues.Select(venue => new
         {
-            return "UTC";
-        }
-
-        return TimeZoneInfo.TryConvertIanaIdToWindowsId(ianaId, out var windowsId)
-            ? windowsId
-            : ianaId;
+            VenueId = venue.Id,
+            Zone = TimeZoneInfo.TryConvertIanaIdToWindowsId(venue.TimeZoneId, out var windowsId)
+                ? windowsId
+                : venue.TimeZoneId,
+        }));
     }
-
     /// <summary>A sales row as it comes back, carrying the rollup timestamp alongside.</summary>
     private sealed class SalesRowWithStaleness
     {
