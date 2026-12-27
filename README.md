@@ -522,12 +522,19 @@ on, but an event or webhook could go out twice. See
 ### Deployment order
 
 1. **Migrate** the database, as a single job. The runtime images contain no migration tooling, so
-   generate a script in your pipeline and run it with the migration login:
+   build a migration bundle in your pipeline and run it with the migration login:
 
    ```powershell
-   dotnet ef migrations script --idempotent `
-     -p src/Ticketing.Infrastructure -s src/Ticketing.Api -o migrate.sql
+   # Add --target-runtime linux-x64 when the bundle will run on Linux.
+   dotnet ef migrations bundle `
+     -p src/Ticketing.Infrastructure -s src/Ticketing.Api -o efbundle.exe
+
+   $env:ConnectionStrings__Ticketing = "<connection string for the migration login>"
+   .\efbundle.exe
    ```
+
+   Running it again changes nothing. Do not use `dotnet ef migrations script`: the generated SQL fails
+   at `OutboxAudience`, which adds a column and fills it in the same batch.
 
    The first run against a new database also turns on `READ_COMMITTED_SNAPSHOT`, which briefly
    disconnects other sessions and needs permission to alter the database.

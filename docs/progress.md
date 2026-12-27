@@ -337,6 +337,11 @@ Found 2026-12-27 while closing the items above:
     one ticket could otherwise have issued two replacements.
 35. **A lost top-up notification is not recovered.** The order reconciler checks unpaid orders with the
     provider, but nothing does so for exchanges. Found by reading the code.
+36. ~~The documented deployment step could not create the database.~~ **Fixed** by using a migration bundle.
+    A generated SQL script fails at `OutboxAudience`, because SQL Server checks a whole batch before
+    running it and the column does not exist yet. In new migrations, wrap an `UPDATE` of a column added
+    in the same migration in `EXEC(N'...')`.
+
 Decided 2026-12-27: the deployment for the load tests and the reconciliation day will run on the fabric
 testbed, not Azure.
 ### M5 progress
