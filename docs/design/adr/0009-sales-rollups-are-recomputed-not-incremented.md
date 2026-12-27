@@ -95,3 +95,7 @@ unchanged and still met, because reports read the rollup table either way.
   frozen breakdown, and gross is worked back from net, so gross - discounts + fees + tax is always
   exactly net. Gross used to include discounts, fees and tax, so it reads differently now. A line added
   by an exchange has no breakdown and counts entirely as gross.
+- ~~Exchanged orders count twice.~~ **Fixed 2026-12-27**, as the maintainer decided. The surrendered
+  tickets come off the line they were sold on, and the replacement counts at its own price plus any
+  exchange fee, so the order's lines add up to its total. All of it stays on the day of the original
+  sale, as refunds do.

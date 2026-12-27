@@ -257,7 +257,7 @@ fails if the code drifts from it.
 | Tickets | `/orders/{id}/tickets`, `/tickets/{id}/barcode` |
 | Gate | `/redemptions`, `/redemptions/batch`, `/slots/{id}/manifest` |
 | After sale | `/orders/{id}/refunds`, `/orders/{id}/exchanges`, `/tickets/{id}/void`, `/slots/{id}/cancel` |
-| Channels and partners | `/channels`, `/partners`, `/partners/{id}/credentials`, `/partners/{id}/webhook` |
+| Channels and partners | `/channels`, `/channels/{id}/partner`, `/partners`, `/partners/{id}/credentials`, `/partners/{id}/webhook` |
 | Admin | `/users`, `/audit`, `/reports/...`, `/whoami` |
 | Provider callback | `/webhooks/payments/{provider}` |
 
@@ -590,10 +590,8 @@ Found by reading the code, and not yet reproduced by a test.
    The k6 scripts exist but have never been run.
 3. **`/openapi/v1.json` is public in every environment.** `/docs` is available only in Development
    and Testing.
-4. **Partners set up through the API get no webhooks yet.** Nothing in the API links a channel to a
-   partner, and events are sent to the partner that owns the channel.
-5. **Exchanged orders count twice in sales reports** and partner statements: the original line and its
-   replacement are both added up.
+4. **An exchange into a cheaper ticket does not refund the difference.** The order total goes down, but
+   no money is returned. Refund it by hand in the payment provider until this is fixed.
 
 Functional gaps are tracked in [docs/progress.md](docs/progress.md).
 

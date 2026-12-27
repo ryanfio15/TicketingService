@@ -10,6 +10,8 @@ using Ticketing.Application.Orders;
 using Ticketing.Application.Pricing;
 using Ticketing.Application.Reporting;
 using Ticketing.Application.Tickets;
+using Ticketing.Domain.Catalog;
+using Ticketing.Domain.Inventory;
 using Ticketing.Domain.Pricing;
 using Ticketing.Domain.Tickets;
 using Ticketing.Infrastructure.Payments;
@@ -269,6 +271,66 @@ public sealed class ReportingFlowTests : IAsyncLifetime
         // why a rollup pass rebuilds several days rather than only today.
         row.Units.ShouldBe(2);
         row.Refunded.ShouldBe(25.00m);
+    }
+
+    [Fact]
+    public async Task Sales_AfterAnExchange_CountTheReplacementAndTheFeeOnce()
+    {
+        _factory.ConfigurationOverrides["Tax:Rates:US-NY"] = "10";
+        await SetExchangeFeeAsync(7.50m);
+
+        // Two at 27.50 with tax, and one of them moves to another slot at the same price.
+        var purchase = await BuyAsync(quantity: 2);
+        var target = await AddSlotAsync(_productId);
+        await ExchangeAsync(purchase.OrderId, purchase.TicketIds[0], target, _ticketTypeId);
+        await RebuildAsync();
+
+        var row = (await SalesAsync(SalesGrouping.Day)).Rows.ShouldHaveSingleItem();
+        row.Units.ShouldBe(2, "the buyer still holds two tickets");
+        row.Net.ShouldBe(62.50m, "55.00 for the tickets and 7.50 to move one");
+        (row.Gross - row.Discounts + row.Fees + row.Tax).ShouldBe(row.Net);
+
+        await using var context = _fixture.CreateContext(Tenant());
+        row.Net.ShouldBe(
+            (await context.Orders.AsNoTracking().SingleAsync(o => o.Id == purchase.OrderId, Token)).Total);
+
+        var bySlot = (await SalesAsync(SalesGrouping.Slot)).Rows;
+        bySlot.Single(r => r.SlotId == _slotId).Units.ShouldBe(1);
+        bySlot.Single(r => r.SlotId == _slotId).Net.ShouldBe(27.50m);
+        bySlot.Single(r => r.SlotId == target).Units.ShouldBe(1);
+        bySlot.Single(r => r.SlotId == target).Net.ShouldBe(35.00m);
+    }
+
+    [Fact]
+    public async Task Sales_AfterExchangingTheSameTicketTwice_ShowOnlyWhereItEndedUp()
+    {
+        var purchase = await BuyAsync(quantity: 1);
+        var second = await AddSlotAsync(_productId);
+        var third = await AddSlotAsync(_productId);
+
+        var moved = await ExchangeAsync(purchase.OrderId, purchase.TicketIds[0], second, _ticketTypeId);
+        await ExchangeAsync(purchase.OrderId, moved, third, _ticketTypeId);
+        await RebuildAsync();
+
+        var row = (await SalesAsync(SalesGrouping.Slot)).Rows.ShouldHaveSingleItem();
+        row.SlotId.ShouldBe(third);
+        row.Units.ShouldBe(1);
+        row.Net.ShouldBe(25.00m);
+    }
+
+    [Fact]
+    public async Task InventoryUtilization_AfterAnExchange_StillAgreesWithTheTickets()
+    {
+        var purchase = await BuyAsync(quantity: 2);
+        var target = await AddSlotAsync(_productId);
+        await ExchangeAsync(purchase.OrderId, purchase.TicketIds[0], target, _ticketTypeId);
+
+        using var finance = CreateClient(Roles.Finance);
+        var report = await finance.GetTicketingJsonAsync<ReportResponse<InventoryUtilizationRow>>(
+            SlotRangeUri("inventory-utilization"), Token);
+
+        report!.Rows.Count.ShouldBe(2);
+        report.Rows.ShouldAllBe(row => row.Sold == 1 && row.LiveTickets == 1);
     }
 
     [Fact]
@@ -553,6 +615,64 @@ public sealed class ReportingFlowTests : IAsyncLifetime
             "invariant 2: the second scan of one ticket is refused");
     }
 
+    private async Task<Guid> AddSlotAsync(Guid productId)
+    {
+        await using var context = _fixture.CreateContext(Tenant());
+
+        var start = DateTimeOffset.UtcNow.AddDays(31);
+        var slot = Slot.Create(
+            _organizationId, productId, start, start.AddHours(2), null, start).Value;
+
+        context.Slots.Add(slot);
+        context.InventoryPools.Add(InventoryPool.Open(_organizationId, slot.Id, 10).Value);
+        await context.SaveChangesAsync(Token);
+
+        return slot.Id;
+    }
+
+    private async Task SetExchangeFeeAsync(decimal fee)
+    {
+        await using var context = _fixture.CreateContext(Tenant());
+
+        var product = await context.Products.SingleAsync(p => p.Id == _productId, Token);
+        product.SetExchangeFee(fee).IsSuccess.ShouldBeTrue();
+
+        await context.SaveChangesAsync(Token);
+    }
+
+    /// <summary>Exchanges one ticket, paying whatever is owed, and returns its replacement.</summary>
+    private async Task<Guid> ExchangeAsync(
+        Guid orderId,
+        Guid ticketId,
+        Guid targetSlotId,
+        Guid ticketTypeId)
+    {
+        using var support = CreateClient(Roles.Support);
+        using var request = new HttpRequestMessage(
+            HttpMethod.Post, $"/api/v1/orders/{orderId}/exchanges")
+        {
+            Content = JsonContent.Create(
+                new ExchangeRequest([ticketId], targetSlotId, ticketTypeId, "buyer asked to move")),
+        };
+
+        request.Headers.Add("Idempotency-Key", Guid.CreateVersion7().ToString());
+
+        using var response = await support.SendAsync(request, Token);
+        response.IsSuccessStatusCode.ShouldBeTrue();
+        var exchange = (await response.Content.ReadTicketingJsonAsync<ExchangeResponse>(Token))!;
+
+        await using var context = _fixture.CreateContext(Tenant());
+
+        if (exchange.ClientSecret is not null)
+        {
+            await SettleAsync((await context.Payments.AsNoTracking()
+                .SingleAsync(p => p.ExchangeId == exchange.Id, Token)).ProviderRef);
+        }
+
+        return (await context.Tickets.AsNoTracking()
+            .SingleAsync(t => t.ExchangedFromTicketId == ticketId, Token)).Id;
+    }
+
     private async Task AddPriceRuleAsync(string label, PricingStage stage, decimal percent)
     {
         using var manager = CreateClient(Roles.ProductManager);
@@ -584,28 +704,31 @@ public sealed class ReportingFlowTests : IAsyncLifetime
                 .SingleAsync(p => p.OrderId == orderId, Token)).ProviderRef;
         }
 
-        FakePaymentGateway.Settle(providerRef);
-
-        var body = FakePaymentGateway.WebhookBodyFor(
-            providerRef, "evt_" + Guid.CreateVersion7().ToString("N"));
-
-        using (var anonymous = _factory.CreateClient())
-        using (var request = new HttpRequestMessage(
-            HttpMethod.Post, "/api/v1/webhooks/payments/fake")
-        {
-            Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json"),
-        })
-        {
-            request.Headers.Add(FakePaymentGateway.SignatureHeader, FakePaymentGateway.Sign(body));
-
-            using var response = await anonymous.SendAsync(request, Token);
-            response.StatusCode.ShouldBe(HttpStatusCode.OK);
-        }
+        await SettleAsync(providerRef);
 
         var tickets = await buyer.GetTicketingJsonAsync<IReadOnlyList<TicketResponse>>(
             $"/api/v1/orders/{orderId}/tickets", Token);
 
         return new Purchase(orderId, [.. tickets!.Select(t => t.Id)]);
+    }
+
+    private async Task SettleAsync(string providerRef)
+    {
+        FakePaymentGateway.Settle(providerRef);
+
+        var body = FakePaymentGateway.WebhookBodyFor(
+            providerRef, "evt_" + Guid.CreateVersion7().ToString("N"));
+
+        using var anonymous = _factory.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/webhooks/payments/fake")
+        {
+            Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json"),
+        };
+
+        request.Headers.Add(FakePaymentGateway.SignatureHeader, FakePaymentGateway.Sign(body));
+
+        using var response = await anonymous.SendAsync(request, Token);
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
     }
 
     private sealed record Purchase(Guid OrderId, IReadOnlyList<Guid> TicketIds);

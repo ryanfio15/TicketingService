@@ -7,6 +7,8 @@ using Ticketing.Api.Authentication;
 using Ticketing.Application.Orders;
 using Ticketing.Application.Reconciliation;
 using Ticketing.Application.Tickets;
+using Ticketing.Domain.Catalog;
+using Ticketing.Domain.Inventory;
 using Ticketing.Domain.Orders;
 using Ticketing.Domain.Reconciliation;
 using Ticketing.Infrastructure.Payments;
@@ -166,6 +168,19 @@ public sealed class ReconciliationFlowTests : IAsyncLifetime
         finding.Kind.ShouldBe(ReconciliationFindingKind.InventoryDrift);
         finding.ExpectedAmount.ShouldBe(2, "the pool still says two sold");
         finding.ActualAmount.ShouldBe(1, "only one admission exists");
+    }
+
+    [Fact]
+    public async Task Inventory_AfterAnExchange_RaisesNothing()
+    {
+        // The unit went back on sale, so the ticket given up must not be counted against it.
+        await BuyAsync(quantity: 2);
+        await ExchangeOneTicketAsync();
+        await StartTheSlotAsync();
+
+        await ReconcileInventoryAsync();
+
+        (await OpenFindingsAsync()).ShouldBeEmpty();
     }
 
     [Fact]
@@ -396,6 +411,37 @@ public sealed class ReconciliationFlowTests : IAsyncLifetime
     }
 
     /// <summary>Removes one admission without touching the pool's counter.</summary>
+    /// <summary>Moves one ticket to a new slot of the same product, at the same price.</summary>
+    private async Task ExchangeOneTicketAsync()
+    {
+        await using var context = _fixture.CreateContext(Tenant());
+
+        var ticket = await context.Tickets.AsNoTracking().FirstAsync(t => t.SlotId == _slotId, Token);
+        var from = await context.Slots.AsNoTracking().SingleAsync(s => s.Id == _slotId, Token);
+
+        var startsAt = from.StartsAt.AddDays(1);
+
+        var target = Slot.Create(
+            _organizationId, from.ProductId, startsAt, startsAt.AddHours(2), null, startsAt).Value;
+
+        context.Slots.Add(target);
+        context.InventoryPools.Add(InventoryPool.Open(_organizationId, target.Id, 10).Value);
+        await context.SaveChangesAsync(Token);
+
+        using var support = CreateClient(Roles.Support);
+        using var request = new HttpRequestMessage(
+            HttpMethod.Post, $"/api/v1/orders/{ticket.OrderId}/exchanges")
+        {
+            Content = JsonContent.Create(new ExchangeRequest(
+                [ticket.Id], target.Id, ticket.TicketTypeId, "buyer asked to move")),
+        };
+
+        request.Headers.Add("Idempotency-Key", Guid.CreateVersion7().ToString());
+
+        using var response = await support.SendAsync(request, Token);
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+    }
+
     private async Task DeleteOneTicketAsync()
     {
         await using var context = _fixture.CreateContext(Tenant());
