@@ -97,6 +97,11 @@ public sealed class DatabaseFixture : IAsyncLifetime
         _connectionString = new SqlConnectionStringBuilder(_container.GetConnectionString())
         {
             InitialCatalog = DatabaseName,
+
+            // This also limits how long a caller may queue for a pooled connection. The concurrency
+            // tests queue a thousand callers for a hundred connections, and on a slow machine the
+            // last of them wait longer than the default 15 seconds.
+            ConnectTimeout = 60,
         }.ConnectionString;
 
         // Apply the real migrations rather than EnsureCreated, so the tests exercise the
