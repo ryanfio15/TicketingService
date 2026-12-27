@@ -81,6 +81,34 @@ public sealed class Refund : AggregateRoot
         _tickets.Add(new RefundTicket(ticketId));
     }
 
+    private readonly List<RefundPayment> _payments = [];
+
+    /// <summary>Which payments the money comes out of. Empty until the refund is first sent.</summary>
+    /// <remarks>
+    /// Usually one, the original sale. An exchange top-up is a second payment, and a provider
+    /// returns no more on a payment than was taken on it. Stored before the provider is called, so
+    /// a retry asks for exactly the same amounts.
+    /// </remarks>
+    public IReadOnlyCollection<RefundPayment> Payments => _payments;
+
+    /// <summary>Takes part of this refund out of a payment.</summary>
+    /// <param name="paymentId">The payment.</param>
+    /// <param name="amount">How much of it. Must be positive.</param>
+    /// <returns>Success, or a validation error.</returns>
+    public Result DrawFrom(Guid paymentId, decimal amount)
+    {
+        if (amount <= 0m
+            || _payments.Sum(p => p.Amount) + amount > Amount
+            || _payments.Exists(p => p.PaymentId == paymentId))
+        {
+            return Result.Failure(RefundErrors.AmountInvalid);
+        }
+
+        _payments.Add(new RefundPayment(paymentId, amount));
+
+        return Result.Success();
+    }
+
     /// <summary>Owning tenant.</summary>
     public Guid OrganizationId { get; private set; }
 
@@ -221,6 +249,33 @@ public sealed class Refund : AggregateRoot
 /// <summary>One admission covered by a refund.</summary>
 /// <param name="TicketId">The ticket refunded.</param>
 public sealed record RefundTicket(Guid TicketId);
+
+/// <summary>The part of a refund that comes out of one payment.</summary>
+public sealed class RefundPayment
+{
+    internal RefundPayment(Guid paymentId, decimal amount)
+    {
+        PaymentId = paymentId;
+        Amount = amount;
+    }
+
+    private RefundPayment()
+    {
+    }
+
+    /// <summary>The payment.</summary>
+    public Guid PaymentId { get; private set; }
+
+    /// <summary>How much of the refund it covers.</summary>
+    public decimal Amount { get; private set; }
+
+    /// <summary>When the provider returned it, in UTC. Null until then.</summary>
+    public DateTimeOffset? SettledAt { get; private set; }
+
+    /// <summary>Records that the provider returned this part.</summary>
+    /// <param name="settledAt">When.</param>
+    public void Settle(DateTimeOffset settledAt) => SettledAt ??= settledAt;
+}
 
 /// <summary>Errors raised by refunds.</summary>
 public static class RefundErrors

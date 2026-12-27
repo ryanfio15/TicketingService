@@ -30,7 +30,9 @@ public sealed record ReconciliationResult(
 /// <param name="payments">Payment persistence.</param>
 /// <param name="inventory">Hold conversion, for a payment that turns out to have succeeded.</param>
 /// <param name="gateway">The provider, asked what really happened.</param>
+/// <param name="settlement">Returns a payment that arrived too late.</param>
 /// <param name="outbox">Events published after the commit that produced them.</param>
+/// <param name="ticketIssuer">Issues the admissions a confirmed order bought.</param>
 /// <param name="unitOfWork">Commit point.</param>
 /// <param name="timeProvider">The clock.</param>
 /// <remarks>
@@ -50,6 +52,7 @@ public sealed class OrderReconciler(
     IPaymentRepository payments,
     IInventoryRepository inventory,
     IPaymentGateway gateway,
+    RefundSettlement settlement,
     IOutbox outbox,
     TicketIssuer ticketIssuer,
     IUnitOfWork unitOfWork,
@@ -181,10 +184,12 @@ public sealed class OrderReconciler(
         if (!converted
             && !await inventory.AreHoldsConvertedAsync(order, cancellationToken).ConfigureAwait(false))
         {
-            var amount = Money.Of(payment.Amount, Currency.FromCode(payment.Currency).Value);
-
-            var refunded = await gateway
-                .RefundAsync(payment.ProviderRef, amount, $"unavailable-{order.Id}", cancellationToken)
+            var refunded = await settlement
+                .ReturnUnusedAsync(
+                    payment,
+                    $"unavailable-{order.Id}",
+                    "Paid after the held tickets were gone.",
+                    cancellationToken)
                 .ConfigureAwait(false);
 
             if (refunded.IsFailure)
@@ -194,7 +199,6 @@ public sealed class OrderReconciler(
                 return null;
             }
 
-            payment.Refund(payment.Amount);
             order.MarkRefundedUnavailable();
             outbox.Queue(
                 order.OrganizationId,

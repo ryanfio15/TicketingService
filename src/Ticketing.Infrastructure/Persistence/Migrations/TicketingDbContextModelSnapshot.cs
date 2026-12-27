@@ -2008,6 +2008,31 @@ namespace Ticketing.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("Ticketing.Domain.Orders.Refund", b =>
                 {
+                    b.OwnsMany("Ticketing.Domain.Orders.RefundPayment", "Payments", b1 =>
+                        {
+                            b1.Property<Guid>("RefundId")
+                                .HasColumnType("uniqueidentifier");
+
+                            b1.Property<Guid>("PaymentId")
+                                .HasColumnType("uniqueidentifier");
+
+                            b1.Property<decimal>("Amount")
+                                .HasPrecision(19, 4)
+                                .HasColumnType("decimal(19,4)");
+
+                            b1.Property<DateTimeOffset?>("SettledAt")
+                                .HasColumnType("datetimeoffset");
+
+                            b1.HasKey("RefundId", "PaymentId");
+
+                            b1.HasIndex("SettledAt");
+
+                            b1.ToTable("RefundPayments", (string)null);
+
+                            b1.WithOwner()
+                                .HasForeignKey("RefundId");
+                        });
+
                     b.OwnsMany("Ticketing.Domain.Orders.RefundTicket", "Tickets", b1 =>
                         {
                             b1.Property<Guid>("RefundId")
@@ -2026,6 +2051,8 @@ namespace Ticketing.Infrastructure.Persistence.Migrations
                             b1.WithOwner()
                                 .HasForeignKey("RefundId");
                         });
+
+                    b.Navigation("Payments");
 
                     b.Navigation("Tickets");
                 });

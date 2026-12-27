@@ -292,6 +292,20 @@ public sealed class Ticket : AggregateRoot
         return Result.Success();
     }
 
+    /// <summary>Whether the ticket can still be given up in an exchange.</summary>
+    /// <returns>Success, or why not.</returns>
+    public Result CheckExchangeable()
+    {
+        if (RedemptionCount > 0)
+        {
+            return Result.Failure(TicketErrors.AlreadyRedeemed);
+        }
+
+        return Status == TicketStatus.Issued
+            ? Result.Success()
+            : Result.Failure(TicketErrors.NotExchangeable);
+    }
+
     /// <summary>Marks the ticket given up as part of an exchange.</summary>
     /// <returns>Success, or a state error.</returns>
     public Result MarkExchanged(DateTimeOffset at)
@@ -301,14 +315,10 @@ public sealed class Ticket : AggregateRoot
             return Result.Success();
         }
 
-        if (RedemptionCount > 0)
+        var exchangeable = CheckExchangeable();
+        if (exchangeable.IsFailure)
         {
-            return Result.Failure(TicketErrors.AlreadyRedeemed);
-        }
-
-        if (Status != TicketStatus.Issued)
-        {
-            return Result.Failure(TicketErrors.NotExchangeable);
+            return exchangeable;
         }
 
         Status = TicketStatus.Exchanged;

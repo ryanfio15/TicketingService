@@ -3,7 +3,6 @@ using Ticketing.Application.Abstractions;
 using Ticketing.Application.Inventory;
 using Ticketing.Application.Messaging;
 using Ticketing.Application.Orders;
-using Ticketing.Application.Payments;
 using Ticketing.Application.Pricing;
 using Ticketing.Application.Tickets;
 using Ticketing.Domain.Catalog;
@@ -39,10 +38,9 @@ public readonly record struct SlotCancellationBatch(
 /// <param name="slots">Slot lookup, for whether units come back.</param>
 /// <param name="orders">Order lookup, for the frozen prices.</param>
 /// <param name="refunds">Refund persistence.</param>
-/// <param name="payments">Payment lookup, for the provider reference.</param>
 /// <param name="inventory">Returns units to the pool.</param>
 /// <param name="promoCodes">Promo-code use accounting.</param>
-/// <param name="gateway">The payment provider.</param>
+/// <param name="settlement">Sends each recorded refund to the provider.</param>
 /// <param name="outbox">Events, written in the same transaction (invariant 5).</param>
 /// <param name="auditLog">Sensitive actions are audited (invariant 9).</param>
 /// <param name="unitOfWork">Commits each batch.</param>
@@ -72,10 +70,9 @@ public sealed class SlotCancellationProcessor(
     ISlotRepository slots,
     IOrderRepository orders,
     IRefundRepository refunds,
-    IPaymentRepository payments,
     IInventoryRepository inventory,
     IPromoCodeStore promoCodes,
-    IPaymentGateway gateway,
+    RefundSettlement settlement,
     IOutbox outbox,
     IAuditLog auditLog,
     IUnitOfWork unitOfWork,
@@ -222,12 +219,12 @@ public sealed class SlotCancellationProcessor(
     }
 
     /// <summary>Records a <c>Pending</c> refund per affected order, against the frozen prices.</summary>
-    private async Task<List<PendingRefund>> PrepareRefundsAsync(
+    private async Task<List<Refund>> PrepareRefundsAsync(
         List<Ticket> voided,
         Dictionary<Guid, Order> ordersById,
         CancellationToken cancellationToken)
     {
-        var prepared = new List<PendingRefund>();
+        var prepared = new List<Refund>();
 
         foreach (var group in voided.GroupBy(t => t.OrderId))
         {
@@ -304,7 +301,7 @@ public sealed class SlotCancellationProcessor(
                 "Refunded",
                 after: RefundEvent(refund.Value, order));
 
-            prepared.Add(new PendingRefund(refund.Value, order));
+            prepared.Add(refund.Value);
         }
 
         return prepared;
@@ -313,51 +310,25 @@ public sealed class SlotCancellationProcessor(
     /// <summary>Calls the provider for each recorded refund, after the commit.</summary>
     /// <returns>How many the provider refused.</returns>
     private async Task<int> SettleAsync(
-        List<PendingRefund> prepared,
+        List<Refund> prepared,
         CancellationToken cancellationToken)
     {
         var failed = 0;
 
-        foreach (var (refund, order) in prepared)
+        foreach (var refund in prepared)
         {
-            var payment = await payments
-                .GetByOrderAsync(order.Id, cancellationToken)
-                .ConfigureAwait(false);
+            // Spec section 11: "A failed refund goes to a finance queue; the tickets stay
+            // invalid because money is owed, not tickets."
+            await settlement.SettleAsync(refund, cancellationToken).ConfigureAwait(false);
 
-            if (payment is null)
+            if (refund.Status == RefundStatus.Failed)
             {
-                // A zero-total or OnAccount order never had a provider payment, so there is
-                // nothing to call: the credit shows up in reconciliation instead.
-                refund.Succeed(timeProvider.GetUtcNow());
-
-                continue;
-            }
-
-            var currency = Currency.FromCode(refund.Currency);
-            var money = Money.Of(refund.Amount, currency.Value);
-
-            var result = await gateway
-                // The refund's own id as the idempotency key, so a retried pass refunds once.
-                .RefundAsync(payment.ProviderRef, money, refund.Id.ToString(), cancellationToken)
-                .ConfigureAwait(false);
-
-            if (result.IsFailure)
-            {
-                // Spec section 11: "A failed refund goes to a finance queue; the tickets stay
-                // invalid because money is owed, not tickets."
-                refund.Fail(result.Error.Message);
                 failed++;
-            }
-            else
-            {
-                refund.Succeed(timeProvider.GetUtcNow());
-                payment.Refund(refund.Amount);
             }
         }
 
         return failed;
     }
-
     /// <summary>Returns the voided units to their pools, when the slot is still ahead.</summary>
     private async Task ReturnUnitsAsync(
         SlotCancellation cancellation,
@@ -408,6 +379,4 @@ public sealed class SlotCancellationProcessor(
         $$"""
         {"refundId":"{{refund.Id}}","orderId":"{{order.Id}}","organizationId":"{{order.OrganizationId}}","amount":{{refund.Amount.ToString(CultureInfo.InvariantCulture)}},"fee":0,"currency":"{{refund.Currency}}","status":"{{refund.Status}}"}
         """;
-
-    private sealed record PendingRefund(Refund Refund, Order Order);
 }

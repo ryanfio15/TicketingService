@@ -111,6 +111,13 @@ public interface IPaymentRepository
     /// <returns>The tracked payment, or null.</returns>
     Task<Payment?> GetByOrderAsync(Guid orderId, CancellationToken cancellationToken);
 
+    /// <summary>Loads every payment taken for an order, the original sale first, for modification.</summary>
+    /// <param name="orderId">The order.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>Payments the provider confirmed, including any since refunded.</returns>
+    /// <remarks>Ignores tenant scoping, because the worker settles refunds too.</remarks>
+    Task<IReadOnlyList<Payment>> ListTakenAsync(Guid orderId, CancellationToken cancellationToken);
+
     /// <summary>Loads a payment by the provider's reference, ignoring tenant scoping.</summary>
     /// <param name="provider">The provider's name.</param>
     /// <param name="providerRef">The provider's identifier for the payment.</param>

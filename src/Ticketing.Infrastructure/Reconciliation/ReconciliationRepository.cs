@@ -54,24 +54,25 @@ internal sealed class ReconciliationRepository(
         // Refunds are matched on the payment's reference rather than their own. The provider's
         // ledger reports a refund against the charge it reverses, and that charge reference is
         // the only identifier both sides agree on.
+        //
+        // Read per payment rather than per refund: a refund can be split over two, and one that
+        // failed half-way still returned its first part.
         var refunds = await context.Refunds
             .AsNoTracking()
             .IgnoreQueryFilters()
-            .Where(r => r.Status == RefundStatus.Succeeded
-                && r.SettledAt >= from
-                && r.SettledAt < to)
+            .SelectMany(r => r.Payments, (refund, part) => new { refund, part })
+            .Where(x => x.part.SettledAt >= from && x.part.SettledAt < to)
             .Join(
-                context.Payments.AsNoTracking().IgnoreQueryFilters()
-                    .Where(p => p.Purpose == PaymentPurpose.OrderCheckout),
-                refund => refund.OrderId,
-                payment => payment.OrderId,
-                (refund, payment) => new RecordedSettlement(
-                    refund.OrganizationId,
+                context.Payments.AsNoTracking().IgnoreQueryFilters(),
+                x => x.part.PaymentId,
+                payment => payment.Id,
+                (x, payment) => new RecordedSettlement(
+                    x.refund.OrganizationId,
                     payment.ProviderRef,
-                    refund.Amount,
-                    refund.Currency,
+                    x.part.Amount,
+                    x.refund.Currency,
                     true,
-                    refund.SettledAt!.Value))
+                    x.part.SettledAt!.Value))
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
 

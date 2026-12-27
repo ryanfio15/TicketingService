@@ -5,6 +5,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Ticketing.Api.Authentication;
 using Ticketing.Application.Orders;
+using Ticketing.Application.Payments;
+using Ticketing.Application.Reconciliation;
 using Ticketing.Application.Tickets;
 using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Common;
@@ -262,6 +264,125 @@ public sealed class ExchangeFlowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Refund_OfAnUpgradedTicket_ComesOutOfBothPayments()
+    {
+        using var client = CreateClient(Roles.Support);
+        var (orderId, replacementId) = await BuyAndUpgradeAsync(client, 60.00m);
+
+        using var refunded = await PostRefundAsync(client, orderId, [replacementId]);
+        refunded.StatusCode.ShouldBe(HttpStatusCode.Created);
+
+        await using var context = _fixture.CreateContext(Tenant());
+        var refund = await context.Refunds.AsNoTracking().SingleAsync(r => r.OrderId == orderId, Token);
+        refund.Status.ShouldBe(RefundStatus.Succeeded);
+        refund.Payments.Select(p => p.Amount).ShouldBe([25.00m, 35.00m], ignoreOrder: true);
+
+        var payments = await context.Payments.AsNoTracking()
+            .Where(p => p.OrderId == orderId).ToListAsync(Token);
+        payments.Count.ShouldBe(2);
+        payments.ShouldAllBe(p => p.Status == PaymentStatus.Refunded);
+
+        (await PaymentFindingsAsync()).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task Refund_WhenOnlyTheSecondPaymentIsRefused_KeepsTrackOfWhatWasReturned()
+    {
+        using var client = CreateClient(Roles.Support);
+        var (orderId, replacementId) = await BuyAndUpgradeAsync(client, 60.00m);
+
+        await using (var before = _fixture.CreateContext(Tenant()))
+        {
+            // Somebody has already returned the top-up by hand at the provider.
+            var topUp = await before.Payments.AsNoTracking().SingleAsync(
+                p => p.OrderId == orderId && p.Purpose == PaymentPurpose.ExchangeTopUp, Token);
+
+            await using var scope = _factory.Services.CreateAsyncScope();
+            (await scope.ServiceProvider.GetRequiredService<IPaymentGateway>().RefundAsync(
+                topUp.ProviderRef, Money.Of(35.00m, Currency.Usd), "by-hand", Token))
+                .IsSuccess.ShouldBeTrue();
+        }
+
+        using var refunded = await PostRefundAsync(client, orderId, [replacementId]);
+        refunded.StatusCode.ShouldBe(HttpStatusCode.Created);
+
+        await using var context = _fixture.CreateContext(Tenant());
+        var refund = await context.Refunds.AsNoTracking().SingleAsync(r => r.OrderId == orderId, Token);
+        refund.Status.ShouldBe(RefundStatus.Failed, "35.00 is still for finance to look at");
+        refund.Payments.Single(p => p.SettledAt is not null).Amount.ShouldBe(25.00m);
+        (await PaymentAsync(context, orderId)).RefundedAmount.ShouldBe(25.00m);
+    }
+
+    [Fact]
+    public async Task Exchange_ToppedUpAfterTheUnitsAreGone_ReturnsTheMoneyAndKeepsTheTicket()
+    {
+        using var client = CreateClient(Roles.Support);
+        var (orderId, ticketIds) = await BuyAsync(client, quantity: 1);
+        var exchange = await StartUpgradeAsync(client, orderId, ticketIds, 60.00m);
+
+        await using (var context = _fixture.CreateContext(Tenant()))
+        {
+            var holdId = (await context.Exchanges.AsNoTracking()
+                .SingleAsync(e => e.Id == exchange.Id, Token)).HoldId;
+
+            // What the expiry sweep does.
+            await context.Holds.Where(h => h.Id == holdId).ExecuteUpdateAsync(
+                set => set.SetProperty(h => h.Status, HoldStatus.Expired), Token);
+            await context.InventoryPools.Where(p => p.SlotId == _targetSlotId).ExecuteUpdateAsync(
+                set => set.SetProperty(p => p.Held, 0), Token);
+        }
+
+        await SettleTopUpAsync(exchange.Id);
+        await ShouldBeCalledOffAsync(orderId, exchange.Id, TicketStatus.Issued, ticketIds[0]);
+
+        // The provider may say so again, in a new event.
+        await SettleTopUpAsync(exchange.Id);
+        await ShouldBeCalledOffAsync(orderId, exchange.Id, TicketStatus.Issued, ticketIds[0]);
+    }
+
+    [Fact]
+    public async Task Exchange_ToppedUpAfterTheTicketWasRefunded_ReturnsTheMoneyAndTheUnits()
+    {
+        using var client = CreateClient(Roles.Support);
+        var (orderId, ticketIds) = await BuyAsync(client, quantity: 1);
+        var exchange = await StartUpgradeAsync(client, orderId, ticketIds, 60.00m);
+
+        using (var refunded = await PostRefundAsync(client, orderId, ticketIds))
+        {
+            refunded.StatusCode.ShouldBe(HttpStatusCode.Created);
+        }
+
+        await SettleTopUpAsync(exchange.Id);
+
+        await ShouldBeCalledOffAsync(orderId, exchange.Id, TicketStatus.Refunded, ticketIds[0]);
+    }
+
+    [Fact]
+    public async Task Exchange_StartedTwiceForOneTicket_IssuesOneReplacement()
+    {
+        using var client = CreateClient(Roles.Support);
+        var (orderId, ticketIds) = await BuyAsync(client, quantity: 1);
+        var first = await StartUpgradeAsync(client, orderId, ticketIds, 60.00m);
+        var second = await StartUpgradeAsync(client, orderId, ticketIds, 70.00m);
+
+        await SettleTopUpAsync(first.Id);
+        await SettleTopUpAsync(second.Id);
+
+        await using var context = _fixture.CreateContext(Tenant());
+        (await context.Tickets.CountAsync(
+            t => t.OrderId == orderId && t.Status == TicketStatus.Issued, Token)).ShouldBe(1);
+
+        var target = await context.InventoryPools.AsNoTracking()
+            .SingleAsync(p => p.SlotId == _targetSlotId, Token);
+        target.Sold.ShouldBe(1);
+        target.Held.ShouldBe(0);
+
+        (await context.Payments.AsNoTracking().SingleAsync(p => p.ExchangeId == second.Id, Token))
+            .Status.ShouldBe(PaymentStatus.Refunded);
+        (await PaymentFindingsAsync()).ShouldBe(0);
+    }
+
+    [Fact]
     public async Task Refund_AfterAToppedUpExchange_GoesAgainstTheOriginalPayment()
     {
         using var client = CreateClient(Roles.Support);
@@ -375,6 +496,82 @@ public sealed class ExchangeFlowTests : IAsyncLifetime
         await context.SaveChangesAsync(Token);
 
         return type.Id;
+    }
+
+    private async Task<ExchangeResponse> StartUpgradeAsync(
+        HttpClient client,
+        Guid orderId,
+        IReadOnlyList<Guid> ticketIds,
+        decimal price)
+    {
+        using var response = await PostExchangeAsync(
+            client, orderId, ticketIds, _targetSlotId, await AddTicketTypeAsync(price));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+
+        return (await response.Content.ReadTicketingJsonAsync<ExchangeResponse>(Token))!;
+    }
+
+    private async Task<(Guid OrderId, Guid ReplacementId)> BuyAndUpgradeAsync(
+        HttpClient client,
+        decimal price)
+    {
+        var (orderId, ticketIds) = await BuyAsync(client, quantity: 1);
+        var exchange = await StartUpgradeAsync(client, orderId, ticketIds, price);
+        await SettleTopUpAsync(exchange.Id);
+
+        await using var context = _fixture.CreateContext(Tenant());
+
+        return (orderId, (await context.Tickets.AsNoTracking()
+            .SingleAsync(t => t.ExchangedFromTicketId == ticketIds[0], Token)).Id);
+    }
+
+    /// <summary>The exchange is cancelled, its payment returned once, and nothing was issued.</summary>
+    private async Task ShouldBeCalledOffAsync(
+        Guid orderId,
+        Guid exchangeId,
+        TicketStatus originalStatus,
+        Guid originalId)
+    {
+        await using var context = _fixture.CreateContext(Tenant());
+
+        (await context.Exchanges.AsNoTracking().SingleAsync(e => e.Id == exchangeId, Token))
+            .Status.ShouldBe(ExchangeStatus.Cancelled);
+
+        var ticket = await context.Tickets.AsNoTracking()
+            .SingleAsync(t => t.OrderId == orderId, Token);
+        ticket.Id.ShouldBe(originalId);
+        ticket.Status.ShouldBe(originalStatus);
+
+        var target = await context.InventoryPools.AsNoTracking()
+            .SingleAsync(p => p.SlotId == _targetSlotId, Token);
+        target.Sold.ShouldBe(0);
+        target.Held.ShouldBe(0);
+
+        var topUp = await context.Payments.AsNoTracking()
+            .SingleAsync(p => p.ExchangeId == exchangeId, Token);
+        topUp.Status.ShouldBe(PaymentStatus.Refunded);
+
+        var refunds = await context.Refunds.AsNoTracking()
+            .Where(r => r.OrderId == orderId).ToListAsync(Token);
+        refunds.SelectMany(r => r.Payments).Count(p => p.PaymentId == topUp.Id).ShouldBe(1);
+
+        (await PaymentFindingsAsync()).ShouldBe(0);
+    }
+
+    /// <summary>Runs the daily payment check and counts what it raised for this organization.</summary>
+    private async Task<int> PaymentFindingsAsync()
+    {
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var result = await scope.ServiceProvider.GetRequiredService<ReconciliationService>()
+            .ReconcilePaymentsAsync(
+                DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1), Token);
+        result.Ran.ShouldBeTrue();
+
+        await using var context = _fixture.CreateContext(Tenant());
+
+        return await context.ReconciliationFindings.CountAsync(
+            f => f.OrganizationId == _organizationId && f.ResolvedAt == null, Token);
     }
 
     private static Task<Payment> PaymentAsync(TicketingDbContext context, Guid orderId) =>

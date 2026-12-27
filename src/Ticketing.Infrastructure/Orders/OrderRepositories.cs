@@ -124,6 +124,21 @@ internal sealed class PaymentRepository(TicketingDbContext context) : IPaymentRe
                 cancellationToken);
 
     /// <inheritdoc />
+    public async Task<IReadOnlyList<Payment>> ListTakenAsync(
+        Guid orderId,
+        CancellationToken cancellationToken) =>
+        await context.Payments
+            .IgnoreQueryFilters()
+            .Where(p => p.OrderId == orderId
+                && (p.Status == PaymentStatus.Succeeded
+                    || p.Status == PaymentStatus.PartiallyRefunded
+                    || p.Status == PaymentStatus.Refunded))
+            .OrderBy(p => p.Purpose)
+            .ThenBy(p => p.CreatedAt)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+    /// <inheritdoc />
     public Task<Payment?> GetByProviderRefAsync(
         string provider,
         string providerRef,

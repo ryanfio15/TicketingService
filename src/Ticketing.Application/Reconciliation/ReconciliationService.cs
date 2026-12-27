@@ -11,6 +11,7 @@ namespace Ticketing.Application.Reconciliation;
 /// </summary>
 /// <param name="reconciliation">Finding persistence and the comparison reads.</param>
 /// <param name="refunds">Refund persistence, for the stuck-pending sweep.</param>
+/// <param name="settlement">Sends a stuck refund again.</param>
 /// <param name="gateway">The payment provider.</param>
 /// <param name="timeProvider">The clock.</param>
 /// <remarks>
@@ -22,6 +23,7 @@ namespace Ticketing.Application.Reconciliation;
 public sealed class ReconciliationService(
     IReconciliationRepository reconciliation,
     IRefundRepository refunds,
+    RefundSettlement settlement,
     IPaymentGateway gateway,
     TimeProvider timeProvider)
 {
@@ -284,32 +286,12 @@ public sealed class ReconciliationService(
 
         foreach (var refund in stuck)
         {
-            var providerRef = await refunds
-                .FindProviderRefAsync(refund.OrderId, cancellationToken)
-                .ConfigureAwait(false);
-
-            if (providerRef is null)
-            {
-                stillStuck += await RecordStuckAsync(refund, now, fingerprints, cancellationToken)
-                    .ConfigureAwait(false);
-
-                continue;
-            }
-
-            var result = await gateway
-                .RefundAsync(
-                    providerRef,
-                    Domain.Common.Money.Of(
-                        refund.Amount,
-                        Domain.Common.Currency.FromCode(refund.Currency).Value),
-                    refund.Id.ToString(),
-                    cancellationToken)
+            var result = await settlement
+                .SendAsync(refund, cancellationToken)
                 .ConfigureAwait(false);
 
             if (result.IsSuccess)
             {
-                refund.Succeed(now);
-                await refunds.SaveAsync(refund, cancellationToken).ConfigureAwait(false);
                 completed++;
             }
             else

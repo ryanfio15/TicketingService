@@ -327,11 +327,16 @@ Found 2026-12-27 while closing the items above:
     have oversold it. It now goes back to its own pool only.
 31. ~~Every refunded order would raise a false payment finding.~~ **Fixed.** Reconciliation ignored a
     payment once any of it was refunded, while the provider still lists it.
-32. **A refund cannot exceed the original payment.** An exchange top-up is a second payment, and refunds
-    use only the first. A larger refund is refused and waits in the finance queue.
-33. **A payment that arrives after its units are gone** is refunded without a refund record, so
-    reconciliation will report that refund as unknown. Found by reading the code.
-
+32. ~~A refund cannot exceed the original payment.~~ **Fixed** (ADR 0015). A refund is split over the
+    original payment and any exchange top-ups. Adds the `RefundPayments` table.
+33. ~~A payment that arrives after its units are gone is refunded without a refund record.~~ **Fixed**
+    (ADR 0015).
+34. ~~An exchange top-up paid after its hold expired still issued the ticket.~~ **Fixed.** That oversold
+    the slot. The money is now returned and the buyer keeps the original ticket. The same happens when
+    the ticket was used, refunded or exchanged before the top-up was paid; two unfinished exchanges of
+    one ticket could otherwise have issued two replacements.
+35. **A lost top-up notification is not recovered.** The order reconciler checks unpaid orders with the
+    provider, but nothing does so for exchanges. Found by reading the code.
 Decided 2026-12-27: the deployment for the load tests and the reconciliation day will run on the fabric
 testbed, not Azure.
 ### M5 progress

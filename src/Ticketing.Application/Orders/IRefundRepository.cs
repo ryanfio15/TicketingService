@@ -48,22 +48,8 @@ public interface IRefundRepository
         DateTimeOffset olderThan,
         int limit,
         CancellationToken cancellationToken);
-
-    /// <summary>The provider's payment reference for an order, if it has one.</summary>
-    /// <param name="orderId">The order.</param>
-    /// <param name="cancellationToken">Cancels the operation.</param>
-    /// <returns>The reference, or null.</returns>
-    /// <remarks>
-    /// Needed by the stuck-refund sweep, which has no tenant and so cannot go through the
-    /// payment repository's tenant-scoped reads.
-    /// </remarks>
-    Task<string?> FindProviderRefAsync(Guid orderId, CancellationToken cancellationToken);
-
-    /// <summary>Commits a change to one refund.</summary>
-    /// <param name="refund">The refund, already updated.</param>
-    /// <param name="cancellationToken">Cancels the operation.</param>
-    Task SaveAsync(Refund refund, CancellationToken cancellationToken);
 }
+
 
 /// <summary>What the current caller's role may approve (docs/design/phase1.md section 11).</summary>
 /// <remarks>

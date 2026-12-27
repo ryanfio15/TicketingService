@@ -99,6 +99,26 @@ public sealed class ReconciliationFlowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Payments_PaidAfterTheHoldsLapsed_AreReturnedAndStillAgree()
+    {
+        var purchase = await BuyAsync(quantity: 2, lapseHolds: true);
+
+        purchase.TicketIds.ShouldBeEmpty();
+
+        await using (var context = _fixture.CreateContext(Tenant()))
+        {
+            (await context.Orders.AsNoTracking().SingleAsync(o => o.Id == purchase.OrderId, Token))
+                .Status.ShouldBe(OrderStatus.RefundedUnavailable);
+            (await context.Refunds.AsNoTracking().SingleAsync(r => r.OrderId == purchase.OrderId, Token))
+                .Status.ShouldBe(RefundStatus.Succeeded);
+        }
+
+        await ReconcilePaymentsAsync();
+
+        (await OpenFindingsAsync()).ShouldBeEmpty();
+    }
+
+    [Fact]
     public async Task Payments_WhenTheProviderHasNoRecord_RaisesMissingAtProvider()
     {
         var purchase = await BuyAsync(quantity: 2);
@@ -615,7 +635,10 @@ public sealed class ReconciliationFlowTests : IAsyncLifetime
         return refund.Id;
     }
 
-    private async Task<Purchase> BuyAsync(int quantity, Guid? channelId = null)
+    private async Task<Purchase> BuyAsync(
+        int quantity,
+        Guid? channelId = null,
+        bool lapseHolds = false)
     {
         using var buyer = CreateClient(Roles.BoxOffice, channelId);
 
@@ -629,6 +652,12 @@ public sealed class ReconciliationFlowTests : IAsyncLifetime
         {
             providerRef = (await context.Payments.AsNoTracking()
                 .SingleAsync(p => p.OrderId == orderId, Token)).ProviderRef;
+
+            if (lapseHolds)
+            {
+                await context.Holds.Where(h => h.SlotId == _slotId).ExecuteUpdateAsync(
+                    set => set.SetProperty(h => h.Status, HoldStatus.Expired), Token);
+            }
         }
 
         FakePaymentGateway.Settle(providerRef);

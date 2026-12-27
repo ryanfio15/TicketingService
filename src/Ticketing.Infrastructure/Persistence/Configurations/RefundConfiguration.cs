@@ -45,6 +45,23 @@ internal sealed class RefundConfiguration : IEntityTypeConfiguration<Refund>
             tickets.HasIndex(t => t.TicketId);
         });
 
+        // Which payments it came out of, and when each part was returned.
+        builder.OwnsMany(r => r.Payments, payments =>
+        {
+            payments.ToTable("RefundPayments");
+            payments.WithOwner().HasForeignKey("RefundId");
+
+            // Parts are added to a refund already saved. EF would take a key that is already set
+            // for an existing row and send an UPDATE.
+            payments.Property(p => p.PaymentId).IsRequired().ValueGeneratedNever();
+            payments.Property(p => p.Amount).IsRequired();
+            payments.Property(p => p.SettledAt);
+            payments.HasKey("RefundId", nameof(RefundPayment.PaymentId));
+
+            // The daily reconciliation reads a window of these.
+            payments.HasIndex(p => p.SettledAt);
+        });
+
         // An order's refund history.
         builder.HasIndex(r => new { r.OrganizationId, r.OrderId });
 
