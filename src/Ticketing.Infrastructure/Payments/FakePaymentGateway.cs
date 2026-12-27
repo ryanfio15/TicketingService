@@ -102,6 +102,26 @@ internal sealed class FakePaymentGateway : IPaymentGateway
             : Result<PaymentStatus>.Failure(PaymentErrors.NotFound));
 
     /// <inheritdoc />
+    public Task<Result<PaymentStatus>> CancelIntentAsync(
+        string providerRef,
+        CancellationToken cancellationToken)
+    {
+        if (!Intents.TryGetValue(providerRef, out var intent))
+        {
+            return Task.FromResult(Result<PaymentStatus>.Failure(PaymentErrors.NotFound));
+        }
+
+        // A paid intent cannot be cancelled, here or at a real provider.
+        if (intent.Status is PaymentStatus.Pending or PaymentStatus.Failed)
+        {
+            intent = intent with { Status = PaymentStatus.Failed, Cancelled = true };
+            Intents[providerRef] = intent;
+        }
+
+        return Task.FromResult(Result<PaymentStatus>.Success(intent.Status));
+    }
+
+    /// <inheritdoc />
     public Task<Result<RefundResult>> RefundAsync(
         string providerRef,
         Money amount,
@@ -279,14 +299,14 @@ internal sealed class FakePaymentGateway : IPaymentGateway
 
     /// <summary>Marks a fake intent paid, as the provider's own UI would.</summary>
     /// <param name="providerRef">The intent to settle.</param>
-    /// <returns>True when the intent existed.</returns>
+    /// <returns>True when the intent existed and had not been cancelled.</returns>
     /// <remarks>
     /// Declines when the amount's minor units end in <see cref="DeclineCents"/>, so a test can
     /// drive a decline purely by what the basket costs.
     /// </remarks>
     public static bool Settle(string providerRef)
     {
-        if (!Intents.TryGetValue(providerRef, out var intent))
+        if (!Intents.TryGetValue(providerRef, out var intent) || intent.Cancelled)
         {
             return false;
         }
@@ -335,7 +355,12 @@ internal sealed class FakePaymentGateway : IPaymentGateway
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
-    private sealed record Intent(decimal Amount, string Currency, PaymentStatus Status, decimal Refunded);
+    private sealed record Intent(
+        decimal Amount,
+        string Currency,
+        PaymentStatus Status,
+        decimal Refunded,
+        bool Cancelled = false);
 
     private sealed record FakeWebhookBody(
         string EventId,

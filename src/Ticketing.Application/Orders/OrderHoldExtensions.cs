@@ -40,4 +40,33 @@ internal static class OrderHoldExtensions
         // An order with no lines has no converted holds; "all of none" must not read as sold.
         return order.Lines.Count > 0;
     }
+
+    /// <summary>Whether none of an order's holds protect or sold any units any more.</summary>
+    /// <param name="inventory">The inventory port.</param>
+    /// <param name="order">The order whose holds to look at.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>True when every hold has expired or been released.</returns>
+    /// <remarks>
+    /// Reads the status rather than the expiry time. The sweep runs every few seconds, and until
+    /// it has run the units are still counted as held.
+    /// </remarks>
+    public static async Task<bool> HaveHoldsLapsedAsync(
+        this IInventoryRepository inventory,
+        Order order,
+        CancellationToken cancellationToken)
+    {
+        foreach (var line in order.Lines)
+        {
+            var hold = await inventory
+                .FindHoldAsync(line.HoldId, order.OrganizationId, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (hold?.Status is HoldStatus.Active or HoldStatus.Converted)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 }

@@ -60,46 +60,62 @@ public sealed class OrderReconciler(
 {
     /// <summary>Examines orders left pending longer than a grace period.</summary>
     /// <param name="pendingFor">How long an order may sit pending before being examined.</param>
-    /// <param name="batchSize">Most orders to examine in one pass.</param>
+    /// <param name="batchSize">Most orders to load at a time.</param>
+    /// <param name="maxBatches">Most batches to work through in one pass.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>What the pass did.</returns>
     public async Task<ReconciliationResult> ReconcileAsync(
         TimeSpan pendingFor,
         int batchSize,
+        int maxBatches,
         CancellationToken cancellationToken)
     {
         var now = timeProvider.GetUtcNow();
 
-        var stale = await orders
-            .ListStalePendingAsync(now - pendingFor, batchSize, cancellationToken)
-            .ConfigureAwait(false);
-
+        var examined = 0;
         var confirmed = 0;
         var expired = 0;
         var unavailable = 0;
+        DateTimeOffset? after = null;
 
-        foreach (var order in stale)
+        for (var batch = 0; batch < maxBatches; batch++)
         {
-            var outcome = await ReconcileOneAsync(order, now, cancellationToken)
+            var stale = await orders
+                .ListStalePendingAsync(now - pendingFor, after, batchSize, cancellationToken)
                 .ConfigureAwait(false);
 
-            switch (outcome)
+            foreach (var order in stale)
             {
-                case OrderStatus.Confirmed:
-                    confirmed++;
-                    break;
-                case OrderStatus.Expired:
-                    expired++;
-                    break;
-                case OrderStatus.RefundedUnavailable:
-                    unavailable++;
-                    break;
-                default:
-                    break;
+                var outcome = await ReconcileOneAsync(order, now, cancellationToken)
+                    .ConfigureAwait(false);
+
+                switch (outcome)
+                {
+                    case OrderStatus.Confirmed:
+                        confirmed++;
+                        break;
+                    case OrderStatus.Expired:
+                        expired++;
+                        break;
+                    case OrderStatus.RefundedUnavailable:
+                        unavailable++;
+                        break;
+                    default:
+                        break;
+                }
             }
+
+            examined += stale.Count;
+
+            if (stale.Count < batchSize)
+            {
+                break;
+            }
+
+            after = stale[^1].CreatedAt;
         }
 
-        return new ReconciliationResult(stale.Count, confirmed, expired, unavailable);
+        return new ReconciliationResult(examined, confirmed, expired, unavailable);
     }
 
     private async Task<OrderStatus?> ReconcileOneAsync(
@@ -116,12 +132,28 @@ public sealed class OrderReconciler(
             // Checkout committed the order but never got an intent back -- the provider was
             // unreachable, or the instance died between the two. There is no payment to ask
             // about, so the order is abandoned and its units go back.
-            return await ExpireAsync(order, cancellationToken).ConfigureAwait(false);
+            return await ExpireAsync(order, payment, now, cancellationToken).ConfigureAwait(false);
         }
 
         var status = await gateway
             .GetStatusAsync(payment.ProviderRef, cancellationToken)
             .ConfigureAwait(false);
+
+        if (status is { IsSuccess: true, Value: PaymentStatus.Pending })
+        {
+            // The buyer has not finished. While their units are held they still can.
+            if (!await inventory.HaveHoldsLapsedAsync(order, cancellationToken).ConfigureAwait(false))
+            {
+                return null;
+            }
+
+            // The units have gone, so the payment is withdrawn before the order is expired.
+            // Expiring it first would leave a payment open for an order that no longer exists.
+            // The buyer may have paid a moment ago, in which case this answers Succeeded.
+            status = await gateway
+                .CancelIntentAsync(payment.ProviderRef, cancellationToken)
+                .ConfigureAwait(false);
+        }
 
         if (status.IsFailure)
         {
@@ -136,11 +168,10 @@ public sealed class OrderReconciler(
             PaymentStatus.Succeeded => await ApplyLatePaymentAsync(order, payment, now, cancellationToken)
                 .ConfigureAwait(false),
 
-            // Still genuinely pending at the provider: the buyer has not finished. Left alone
-            // until the holds lapse, at which point a later pass expires it.
+            // The provider is still processing it and would not cancel. The next pass asks again.
             PaymentStatus.Pending => null,
 
-            _ => await ExpireAsync(order, cancellationToken).ConfigureAwait(false),
+            _ => await ExpireAsync(order, payment, now, cancellationToken).ConfigureAwait(false),
         };
     }
 
@@ -238,7 +269,11 @@ public sealed class OrderReconciler(
             ? outcome
             : null;
 
-    private async Task<OrderStatus?> ExpireAsync(Order order, CancellationToken cancellationToken)
+    private async Task<OrderStatus?> ExpireAsync(
+        Order order,
+        Payment? payment,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
     {
         // The holds are released rather than left to lapse, so the seats go back on sale now
         // instead of at the end of their window.
@@ -261,6 +296,11 @@ public sealed class OrderReconciler(
         if (expired.IsFailure)
         {
             return null;
+        }
+
+        if (payment?.Status == PaymentStatus.Pending)
+        {
+            payment.Fail("abandoned", now);
         }
 
         outbox.Queue(

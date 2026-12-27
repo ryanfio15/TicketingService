@@ -123,6 +123,22 @@ public interface IPaymentGateway
         string providerRef,
         CancellationToken cancellationToken);
 
+    /// <summary>Withdraws an unpaid payment, so it can no longer be paid.</summary>
+    /// <param name="providerRef">The provider's identifier for the payment.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>
+    /// The payment's status afterwards, or <see cref="PaymentErrors.ProviderUnavailable"/>.
+    /// <see cref="PaymentStatus.Failed"/> means it is withdrawn.
+    /// </returns>
+    /// <remarks>
+    /// The buyer may pay at the same moment, and then there is nothing to withdraw. That is
+    /// reported as <see cref="PaymentStatus.Succeeded"/> rather than as an error, because the
+    /// caller has to act on the money.
+    /// </remarks>
+    Task<Result<PaymentStatus>> CancelIntentAsync(
+        string providerRef,
+        CancellationToken cancellationToken);
+
     /// <summary>Refunds some or all of a payment.</summary>
     /// <param name="providerRef">The provider's identifier for the payment.</param>
     /// <param name="amount">How much to refund.</param>
