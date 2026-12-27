@@ -1,5 +1,4 @@
 using Microsoft.EntityFrameworkCore;
-using Ticketing.Application.Abstractions;
 using Ticketing.Application.Messaging;
 using Ticketing.Domain.Messaging;
 using Ticketing.Infrastructure.Persistence;
@@ -8,7 +7,6 @@ namespace Ticketing.Infrastructure.Messaging;
 
 /// <summary>EF Core implementation of <see cref="IOutbox"/>.</summary>
 /// <param name="context">The write-side context.</param>
-/// <param name="tenantContext">The organization the caller acts for.</param>
 /// <param name="timeProvider">The clock.</param>
 /// <remarks>
 /// Stages the row on the caller's context so the caller's <c>SaveChanges</c> commits it alongside
@@ -16,21 +14,17 @@ namespace Ticketing.Infrastructure.Messaging;
 /// </remarks>
 internal sealed class EfOutbox(
     TicketingDbContext context,
-    ITenantContext tenantContext,
     TimeProvider timeProvider) : IOutbox
 {
     /// <inheritdoc />
-    public void Queue(string type, string payload) =>
-        Queue(tenantContext.OrganizationId, type, payload);
-
-    /// <inheritdoc />
-    public void Queue(Guid organizationId, string type, string payload)
+    public void Queue(Guid organizationId, string type, string payload, EventAudience audience)
     {
         var message = OutboxMessage.Queue(
             organizationId,
             type,
             payload,
-            timeProvider.GetUtcNow());
+            timeProvider.GetUtcNow(),
+            audience);
 
         if (message.IsSuccess)
         {
@@ -41,7 +35,10 @@ internal sealed class EfOutbox(
 
 /// <summary>EF Core implementation of <see cref="IOutboxReader"/>.</summary>
 /// <param name="context">The write-side context.</param>
-internal sealed class EfOutboxReader(TicketingDbContext context) : IOutboxReader
+/// <param name="timeProvider">The clock.</param>
+internal sealed class EfOutboxReader(
+    TicketingDbContext context,
+    TimeProvider timeProvider) : IOutboxReader
 {
     /// <inheritdoc />
     public async Task<IReadOnlyList<OutboxMessage>> ListPendingAsync(
@@ -65,7 +62,7 @@ internal sealed class EfOutboxReader(TicketingDbContext context) : IOutboxReader
     {
         ArgumentNullException.ThrowIfNull(message);
 
-        message.MarkDispatched(DateTimeOffset.UtcNow);
+        message.MarkDispatched(timeProvider.GetUtcNow());
         await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 

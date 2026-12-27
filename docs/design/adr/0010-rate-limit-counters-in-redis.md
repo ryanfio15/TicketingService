@@ -2,6 +2,8 @@
 
 - Status: accepted
 - Date: 2026-12-22
+- Amended: 2026-12-27: the `reports` and `X-Forwarded-For` shortfalls are closed, and people are
+  counted separately. See the end.
 - Deciders: maintainer
 
 ## Context
@@ -96,3 +98,16 @@ to section 5 will otherwise think they have found a bug.
   `RateLimitingTests.Allowed_RequestsAreNotRejected` asserts the fall-through rather than trusting
   it: if a framework version ever stopped, every request would be refused, which is too total a
   failure to leave resting on an assumption about someone else's code.
+
+## Amendment, 2026-12-27
+
+- **`reports` is now 2 at once.** Each request takes a place in a Redis sorted set and gives it back
+  when it ends, including when the client disconnects. A place that is never given back, because the
+  instance died, frees itself after two minutes. This was about thirty lines, so the package is still
+  not needed.
+- **`X-Forwarded-For` is believed only from proxies listed under `TrustedProxies`.** None are by
+  default.
+- **People are counted by subject and apps by `client_id`.** The limiter used to prefer `azp`, which
+  Keycloak also puts on a person's token to name the app they signed in with. Everybody using the web
+  store or the staff console therefore shared one allowance. Only a service account's token has
+  `client_id`; this was checked against Keycloak 26.4, and `KeycloakCredentialTests` keeps checking it.

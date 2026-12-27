@@ -1,3 +1,4 @@
+using Ticketing.Domain.Messaging;
 using Ticketing.Domain.Webhooks;
 
 namespace Ticketing.Application.Webhooks;
@@ -34,28 +35,29 @@ public sealed class WebhookFanOutService(
 
         if (events.Count == 0)
         {
-            return new WebhookFanOutBatch(0, 0);
+            return new WebhookFanOutBatch(0, 0, HasMore: false);
         }
 
         var now = timeProvider.GetUtcNow();
 
-        // Subscribers are read once per organization rather than once per event: a busy tenant's
-        // batch is mostly its own events, and the list changes far more slowly than events arrive.
-        var subscribersByOrganization = new Dictionary<Guid, IReadOnlyList<WebhookSubscriber>>();
-        var created = 0;
+        // Subscribers are read once per audience rather than once per event: a busy batch is mostly
+        // a few channels' sales, and the list changes far more slowly than events arrive.
+        var subscribersByAudience =
+            new Dictionary<(Guid, EventAudience), IReadOnlyList<WebhookSubscriber>>();
+        var owed = new List<WebhookDelivery>();
 
         foreach (var message in events)
         {
-            if (!subscribersByOrganization.TryGetValue(message.OrganizationId, out var subscribers))
+            var key = (message.OrganizationId, message.Audience);
+
+            if (!subscribersByAudience.TryGetValue(key, out var subscribers))
             {
                 subscribers = await deliveries
-                    .ListSubscribersAsync(message.OrganizationId, cancellationToken)
+                    .ListSubscribersAsync(message.OrganizationId, message.Audience, cancellationToken)
                     .ConfigureAwait(false);
 
-                subscribersByOrganization[message.OrganizationId] = subscribers;
+                subscribersByAudience[key] = subscribers;
             }
-
-            var batch = new List<WebhookDelivery>(subscribers.Count);
 
             foreach (var subscriber in subscribers)
             {
@@ -70,22 +72,33 @@ public sealed class WebhookFanOutService(
 
                 if (delivery.IsSuccess)
                 {
-                    batch.Add(delivery.Value);
+                    owed.Add(delivery.Value);
                 }
             }
 
             // Marked fanned out even when nobody is subscribed. The alternative leaves the event
             // rescanned on every pass forever, and "no subscribers" is a complete answer.
-            created += await deliveries
-                .AddFanOutAsync(message, batch, now, cancellationToken)
-                .ConfigureAwait(false);
+            message.MarkWebhooksFannedOut(now);
         }
 
-        return new WebhookFanOutBatch(events.Count, created);
+        // Normally none. An event is fanned out twice only if somebody clears its mark by hand.
+        var existing = await deliveries
+            .ListExistingAsync(
+                owed.Select(d => d.PartnerId).Distinct().ToList(),
+                events.Select(e => e.Id).ToList(),
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        owed.RemoveAll(d => existing.Contains((d.PartnerId, d.OutboxMessageId)));
+
+        await deliveries.SaveFanOutAsync(owed, cancellationToken).ConfigureAwait(false);
+
+        return new WebhookFanOutBatch(events.Count, owed.Count, HasMore: events.Count >= batchSize);
     }
 }
 
 /// <summary>What one fan-out pass did.</summary>
 /// <param name="EventsConsidered">Outbox events taken in this pass.</param>
 /// <param name="DeliveriesCreated">Deliveries written across those events.</param>
-public sealed record WebhookFanOutBatch(int EventsConsidered, int DeliveriesCreated);
+/// <param name="HasMore">Whether more events are probably waiting.</param>
+public sealed record WebhookFanOutBatch(int EventsConsidered, int DeliveriesCreated, bool HasMore);

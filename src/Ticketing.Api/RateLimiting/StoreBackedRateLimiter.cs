@@ -56,6 +56,11 @@ internal sealed class StoreBackedRateLimiter(
         int permitCount,
         CancellationToken cancellationToken)
     {
+        if (settings.Concurrent)
+        {
+            return await EnterAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         var decision = await store
             .TryAcquireAsync(
                 key,
@@ -73,9 +78,45 @@ internal sealed class StoreBackedRateLimiter(
         return new StoreLease(decision.Allowed, decision.RetryAfter);
     }
 
-    /// <summary>A lease carrying the retry interval, under the framework's well-known name.</summary>
-    private sealed class StoreLease(bool acquired, TimeSpan retryAfter) : RateLimitLease
+    private async ValueTask<RateLimitLease> EnterAsync(CancellationToken cancellationToken)
     {
+        var leaseId = Guid.CreateVersion7();
+
+        var decision = await store
+            .TryEnterAsync(key, leaseId, settings.PermitLimit, settings.Window, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (httpContextAccessor.HttpContext is { } httpContext)
+        {
+            RateLimitingExtensions.WriteHeaders(httpContext, decision);
+        }
+
+        return new StoreLease(
+            decision.Allowed,
+            decision.RetryAfter,
+            decision.Allowed ? () => store.Leave(key, leaseId) : null);
+    }
+
+    /// <summary>A lease carrying the retry interval, under the framework's well-known name.</summary>
+    /// <remarks>
+    /// The middleware disposes it when the request ends, including when the client disconnects or
+    /// the endpoint throws, which is what gives a concurrent request's place back.
+    /// </remarks>
+    private sealed class StoreLease(bool acquired, TimeSpan retryAfter, Action? release = null)
+        : RateLimitLease
+    {
+        private Action? _release = release;
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                Interlocked.Exchange(ref _release, null)?.Invoke();
+            }
+
+            base.Dispose(disposing);
+        }
+
         public override bool IsAcquired => acquired;
 
         public override IEnumerable<string> MetadataNames => [MetadataName.RetryAfter.Name];

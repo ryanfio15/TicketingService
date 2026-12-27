@@ -3,10 +3,14 @@ using Ticketing.Application.Catalog.Products;
 using Ticketing.Application.Catalog.Venues;
 using Ticketing.Application.Common;
 using Ticketing.Application.Inventory;
+using Ticketing.Application.Messaging;
+using Ticketing.Application.Tickets;
 using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Inventory;
+using Ticketing.Domain.Messaging;
 using Ticketing.Domain.Venues;
+using Ticketing.Domain.Webhooks;
 
 namespace Ticketing.Application.Catalog.Slots;
 
@@ -18,17 +22,23 @@ namespace Ticketing.Application.Catalog.Slots;
 /// <param name="products">Product persistence, for the owning product's state and venue.</param>
 /// <param name="venues">Venue persistence, for the time zone local times are read in.</param>
 /// <param name="pools">Inventory pool persistence, so every new slot has units to sell.</param>
+/// <param name="tickets">Ticket persistence, so sold tickets move with their slot.</param>
+/// <param name="outbox">Events, in the same transaction (invariant 5).</param>
 /// <param name="unitOfWork">Commit point.</param>
 /// <param name="auditLog">Audit trail.</param>
 /// <param name="tenantContext">The organization the caller acts for.</param>
+/// <param name="timeProvider">Clock.</param>
 public sealed class SlotService(
     ISlotRepository slots,
     IProductRepository products,
     IVenueRepository venues,
     IInventoryPoolRepository pools,
+    ITicketRepository tickets,
+    IOutbox outbox,
     IUnitOfWork unitOfWork,
     IAuditLog auditLog,
-    ITenantContext tenantContext)
+    ITenantContext tenantContext,
+    TimeProvider timeProvider)
 {
     /// <summary>Creates a product's slots in bulk from a recurrence rule.</summary>
     /// <param name="productId">The owning product.</param>
@@ -238,6 +248,7 @@ public sealed class SlotService(
         }
 
         var before = Snapshot(slot);
+        var (startedAt, endedAt) = (slot.StartsAt, slot.EndsAt);
 
         var reschedule = slot.Reschedule(
             request.StartsAt,
@@ -250,11 +261,35 @@ public sealed class SlotService(
             return Result<SlotResponse>.Failure(reschedule.Error);
         }
 
-        // Moving a slot changes when buyers must turn up, so it is a sensitive action. Notifying
-        // channels that sold it arrives with the outbox in M4.
+        // Moving a slot changes when buyers must turn up, so it is a sensitive action.
         auditLog.Record(nameof(Slot), slot.Id.ToString(), "Rescheduled", before, Snapshot(slot));
 
-        await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        if (slot.StartsAt == startedAt && slot.EndsAt == endedAt)
+        {
+            // Only the sales window changed, which matters to nobody who already holds a ticket.
+            await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+            return Result<SlotResponse>.Success(ToResponse(slot));
+        }
+
+        outbox.Queue(
+            slot.OrganizationId,
+            WebhookEventTypes.SlotChanged,
+            ChangedEvent(slot, startedAt, endedAt),
+            EventAudience.SellersOf(slot.Id));
+
+        // A ticket carries its own entry window, so sold ones have to move with the slot. Left
+        // behind, they would be refused at the gate at the new time.
+        await unitOfWork
+            .SaveChangesAsync(
+                token => tickets.MoveEntryWindowAsync(
+                    slot.Id,
+                    TicketIssuer.EntryOpensAt(slot.StartsAt),
+                    slot.EndsAt,
+                    timeProvider.GetUtcNow(),
+                    token),
+                cancellationToken)
+            .ConfigureAwait(false);
 
         return Result<SlotResponse>.Success(ToResponse(slot));
     }
@@ -297,6 +332,14 @@ public sealed class SlotService(
     private static string Snapshot(Slot slot) =>
         $$"""
         {"startsAt":"{{Iso(slot.StartsAt)}}","endsAt":"{{Iso(slot.EndsAt)}}","salesOpenAt":{{IsoOrNull(slot.SalesOpenAt)}},"salesCloseAt":"{{Iso(slot.SalesCloseAt)}}","status":"{{slot.Status}}"}
+        """;
+
+    private static string ChangedEvent(
+        Slot slot,
+        DateTimeOffset previousStartsAt,
+        DateTimeOffset previousEndsAt) =>
+        $$"""
+        {"slotId":"{{slot.Id}}","productId":"{{slot.ProductId}}","organizationId":"{{slot.OrganizationId}}","startsAt":"{{Iso(slot.StartsAt)}}","endsAt":"{{Iso(slot.EndsAt)}}","previousStartsAt":"{{Iso(previousStartsAt)}}","previousEndsAt":"{{Iso(previousEndsAt)}}"}
         """;
 
     private static string BatchSnapshot(List<Slot> created) =>

@@ -9,6 +9,7 @@ using Ticketing.Application.Partners;
 using Ticketing.Application.Webhooks;
 using Ticketing.Domain.Channels;
 using Ticketing.Domain.Messaging;
+using Ticketing.Domain.Orders;
 using Ticketing.Domain.Webhooks;
 using Ticketing.Infrastructure.Webhooks;
 using Ticketing.IntegrationTests.Infrastructure;
@@ -35,6 +36,7 @@ public sealed class WebhookDeliveryFlowTests : IAsyncLifetime
     private readonly Guid _organizationId = Guid.CreateVersion7();
 
     private Guid _partnerId;
+    private Guid _channelId;
 
     public WebhookDeliveryFlowTests(DatabaseFixture fixture)
     {
@@ -51,6 +53,7 @@ public sealed class WebhookDeliveryFlowTests : IAsyncLifetime
 
         using var admin = CreateClient(Roles.OrgAdmin);
         _partnerId = await CreateSubscribedPartnerAsync(admin);
+        _channelId = await CreateChannelForAsync(_partnerId);
     }
 
     /// <summary>
@@ -102,6 +105,59 @@ public sealed class WebhookDeliveryFlowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task FanOut_OfOnePartnersSale_IsNotSentToAnotherPartner()
+    {
+        using var admin = CreateClient(Roles.OrgAdmin);
+        var competitorId = await CreateSubscribedPartnerAsync(admin);
+        await CreateChannelForAsync(competitorId);
+
+        await QueueEventAsync(WebhookEventTypes.OrderConfirmed, """{"orderId":"1"}""");
+
+        (await FanOutAsync()).DeliveriesCreated.ShouldBe(1);
+
+        await using var context = _fixture.CreateContext(Tenant());
+        var delivery = await context.WebhookDeliveries.AsNoTracking().SingleAsync(Token);
+        delivery.PartnerId.ShouldBe(_partnerId);
+    }
+
+    [Fact]
+    public async Task FanOut_OfADirectSale_IsSentToNobody()
+    {
+        await QueueEventAsync(
+            WebhookEventTypes.OrderConfirmed,
+            """{"orderId":"1"}""",
+            EventAudience.Sale(channelId: null));
+
+        var batch = await FanOutAsync();
+
+        batch.EventsConsidered.ShouldBe(1, "it is considered once and then left alone");
+        batch.DeliveriesCreated.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task FanOut_OfASlotEvent_ReachesOnlyPartnersThatSoldTheSlot()
+    {
+        using var admin = CreateClient(Roles.OrgAdmin);
+        var sellerId = await CreateSubscribedPartnerAsync(admin);
+        var sellerChannelId = await CreateChannelForAsync(sellerId);
+
+        var slotId = Guid.CreateVersion7();
+        await RecordSaleAsync(sellerChannelId, slotId);
+        await RecordSaleAsync(_channelId, slotId: Guid.CreateVersion7());
+
+        await QueueEventAsync(
+            WebhookEventTypes.SlotCancelled,
+            """{"slotId":"1"}""",
+            EventAudience.SellersOf(slotId));
+
+        (await FanOutAsync()).DeliveriesCreated.ShouldBe(1);
+
+        await using var context = _fixture.CreateContext(Tenant());
+        var delivery = await context.WebhookDeliveries.AsNoTracking().SingleAsync(Token);
+        delivery.PartnerId.ShouldBe(sellerId);
+    }
+
+    [Fact]
     public async Task FanOut_IgnoresEventsSubscribersDoNotReceive()
     {
         // The outbox is this system's internal log. Publishing it wholesale would turn every
@@ -121,19 +177,19 @@ public sealed class WebhookDeliveryFlowTests : IAsyncLifetime
 
         await FanOutAsync();
 
-        // Simulates a crash between the inserts and the watermark update: the rows are there, the
-        // event still reads as not fanned out. The unique index is what makes the second pass
-        // harmless, not the watermark.
+        // The rows are there and the event reads as not fanned out. A new event in the same batch
+        // must still get through.
         await ClearFanOutWatermarkAsync();
+        await QueueEventAsync(WebhookEventTypes.OrderConfirmed, """{"orderId":"2"}""");
 
         var second = await FanOutAsync();
-        second.DeliveriesCreated.ShouldBe(0, "the unique index rejected the duplicate");
+        second.DeliveriesCreated.ShouldBe(1);
 
         await using var context = _fixture.CreateContext(Tenant());
         var count = await context.WebhookDeliveries.AsNoTracking()
             .CountAsync(d => d.PartnerId == _partnerId, Token);
 
-        count.ShouldBe(1);
+        count.ShouldBe(2);
     }
 
     [Fact]
@@ -180,6 +236,72 @@ public sealed class WebhookDeliveryFlowTests : IAsyncLifetime
         delivery.Status.ShouldBe(WebhookDeliveryStatus.Delivered);
         delivery.DeliveredAt.ShouldBe(_clock.GetUtcNow());
         delivery.NextAttemptAt.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task Dispatch_SendsToAPartnerInParallel_UpToItsCap()
+    {
+        await QueueEventsAsync(10, _channelId);
+        await FanOutAsync();
+
+        // Answers nobody until the cap is reached, so sending one at a time would never finish.
+        var sender = new RecordingSender();
+        var release = new TaskCompletionSource();
+        sender.OnSend = async (_, cancellationToken) =>
+        {
+            if (sender.InFlight == 4)
+            {
+                release.TrySetResult();
+            }
+
+            await release.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+
+            return new WebhookSendResult(true, 200, null);
+        };
+
+        var batch = await DispatchAsync(
+            sender, new WebhookDispatchLimits(100, 100, Concurrency: 50, PartnerConcurrency: 4));
+
+        batch.Delivered.ShouldBe(10);
+        sender.MostInFlight.ShouldBe(4);
+
+        await using var context = _fixture.CreateContext(Tenant());
+        (await context.WebhookDeliveries.AsNoTracking()
+            .CountAsync(d => d.Status == WebhookDeliveryStatus.Delivered, Token)).ShouldBe(10);
+    }
+
+    [Fact]
+    public async Task Dispatch_WhenOnePartnerDoesNotAnswer_StillDeliversToTheOthers()
+    {
+        const string DeadUrl = "https://dead.example/hooks";
+
+        using var admin = CreateClient(Roles.OrgAdmin);
+        var deadId = await CreateSubscribedPartnerAsync(admin, DeadUrl);
+        var deadChannelId = await CreateChannelForAsync(deadId);
+
+        // The dead partner's queue is older and longer than a whole batch.
+        await QueueEventsAsync(30, deadChannelId);
+        await FanOutAsync();
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        await QueueEventsAsync(5, _channelId);
+        await FanOutAsync();
+
+        var sender = new RecordingSender
+        {
+            OnSend = (url, _) => Task.FromResult(url == DeadUrl
+                ? new WebhookSendResult(false, null, "timed out")
+                : new WebhookSendResult(true, 200, null)),
+        };
+
+        var batch = await DispatchAsync(
+            sender, new WebhookDispatchLimits(20, 10, Concurrency: 50, PartnerConcurrency: 1));
+
+        batch.Delivered.ShouldBe(5);
+        batch.Failed.ShouldBe(1, "one timeout is enough to leave the partner until next time");
+
+        await using var context = _fixture.CreateContext(Tenant());
+        (await context.WebhookDeliveries.AsNoTracking()
+            .CountAsync(d => d.PartnerId == deadId && d.AttemptCount == 0, Token)).ShouldBe(29);
     }
 
     [Fact]
@@ -377,18 +499,83 @@ public sealed class WebhookDeliveryFlowTests : IAsyncLifetime
 
         return await scope.ServiceProvider
             .GetRequiredService<WebhookDispatchService>()
-            .DispatchAsync(25, Token);
+            .DispatchAsync(new WebhookDispatchLimits(25, 25, 10, 5), Token);
     }
 
-    private async Task QueueEventAsync(string type, string payload)
+    private async Task<WebhookDispatchBatch> DispatchAsync(
+        IWebhookSender sender,
+        WebhookDispatchLimits limits)
+    {
+        await using var scope = _factory.Services.CreateAsyncScope();
+
+        return await ActivatorUtilities
+            .CreateInstance<WebhookDispatchService>(scope.ServiceProvider, sender)
+            .DispatchAsync(limits, Token);
+    }
+
+    private async Task QueueEventsAsync(int count, Guid channelId)
+    {
+        for (var i = 0; i < count; i++)
+        {
+            await QueueEventAsync(
+                WebhookEventTypes.OrderConfirmed,
+                $$"""{"orderId":"{{i}}"}""",
+                EventAudience.Sale(channelId));
+        }
+    }
+
+    /// <summary>Queues an event, by default about a sale through this partner's channel.</summary>
+    private async Task QueueEventAsync(
+        string type,
+        string payload,
+        EventAudience? audience = null)
     {
         await using var context = _fixture.CreateContext(Tenant());
 
         var message = OutboxMessage
-            .Queue(_organizationId, type, payload, _clock.GetUtcNow())
+            .Queue(
+                _organizationId,
+                type,
+                payload,
+                _clock.GetUtcNow(),
+                audience ?? EventAudience.Sale(_channelId))
             .Value;
 
         context.OutboxMessages.Add(message);
+        await context.SaveChangesAsync(Token);
+    }
+
+    private async Task<Guid> CreateChannelForAsync(Guid partnerId)
+    {
+        await using var context = _fixture.CreateContext(Tenant());
+
+        var channel = Channel.Create(
+            _organizationId,
+            "Reseller",
+            $"P{Guid.NewGuid():N}"[..12],
+            ChannelType.Partner,
+            ChannelPaymentMode.Collected,
+            ChannelCatalogMode.AllProducts).Value;
+
+        channel.AssignToPartner(partnerId).IsSuccess.ShouldBeTrue();
+        context.Channels.Add(channel);
+        await context.SaveChangesAsync(Token);
+
+        return channel.Id;
+    }
+
+    private async Task RecordSaleAsync(Guid channelId, Guid slotId)
+    {
+        await using var context = _fixture.CreateContext(Tenant());
+        var now = _clock.GetUtcNow();
+
+        var line = OrderLine.Freeze(
+            slotId, Guid.CreateVersion7(), Guid.CreateVersion7(), 1, 25m, 25m, "USD", "[]").Value;
+        var order = Order.Create(
+            _organizationId, Guid.CreateVersion7(), channelId, null, "USD", [line], now).Value;
+
+        order.Confirm(now).IsSuccess.ShouldBeTrue();
+        context.Orders.Add(order);
         await context.SaveChangesAsync(Token);
     }
 
@@ -402,7 +589,9 @@ public sealed class WebhookDeliveryFlowTests : IAsyncLifetime
             Token);
     }
 
-    private static async Task<Guid> CreateSubscribedPartnerAsync(HttpClient admin)
+    private static async Task<Guid> CreateSubscribedPartnerAsync(
+        HttpClient admin,
+        string url = "https://reseller.example/hooks")
     {
         using var created = await admin.PostAsJsonAsync(
             "/api/v1/partners",
@@ -420,7 +609,7 @@ public sealed class WebhookDeliveryFlowTests : IAsyncLifetime
 
         using var webhook = await admin.PutAsJsonAsync(
             $"/api/v1/partners/{partner!.Id}/webhook",
-            new RegisterWebhookRequest("https://reseller.example/hooks", null),
+            new RegisterWebhookRequest(url, null),
             Token);
 
         webhook.StatusCode.ShouldBe(HttpStatusCode.OK);
@@ -444,6 +633,46 @@ public sealed class WebhookDeliveryFlowTests : IAsyncLifetime
             .ReadTicketingJsonAsync<RegisteredWebhookResponse>(Token);
 
         return registered!.Secret;
+    }
+
+    /// <summary>A subscriber that answers as the test says, and counts what overlaps.</summary>
+    private sealed class RecordingSender : IWebhookSender
+    {
+        private int _inFlight;
+        private int _mostInFlight;
+
+        public int InFlight => Volatile.Read(ref _inFlight);
+
+        public int MostInFlight => Volatile.Read(ref _mostInFlight);
+
+        public Func<string, CancellationToken, Task<WebhookSendResult>> OnSend { get; set; } =
+            (_, _) => Task.FromResult(new WebhookSendResult(true, 200, null));
+
+        public async Task<WebhookSendResult> SendAsync(
+            string url,
+            Guid eventId,
+            string eventType,
+            string payload,
+            string secret,
+            CancellationToken cancellationToken)
+        {
+            var now = Interlocked.Increment(ref _inFlight);
+
+            int seen;
+            while (now > (seen = Volatile.Read(ref _mostInFlight)))
+            {
+                Interlocked.CompareExchange(ref _mostInFlight, now, seen);
+            }
+
+            try
+            {
+                return await OnSend(url, cancellationToken);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _inFlight);
+            }
+        }
     }
 
     private sealed record ProblemDocument(string? Code, int? Status);

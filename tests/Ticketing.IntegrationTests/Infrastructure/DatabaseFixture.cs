@@ -80,9 +80,28 @@ public sealed class DatabaseFixture : IAsyncLifetime
             await create.ExecuteNonQueryAsync();
         }
 
+        // Every commit otherwise waits for the disk, and on a machine short of memory that has taken
+        // longer than the 15 or 30 seconds a command is allowed, failing whichever test was running.
+        // This only changes what survives the server crashing, and this one is thrown away anyway:
+        // locking, isolation and atomicity, which the tests are about, stay the same.
+        await using (var master = new SqlConnection(_container.GetConnectionString()))
+        {
+            await master.OpenAsync();
+
+            await using var relax = master.CreateCommand();
+            relax.CommandText =
+                $"ALTER DATABASE [{DatabaseName}] SET DELAYED_DURABILITY = FORCED;";
+            await relax.ExecuteNonQueryAsync();
+        }
+
         _connectionString = new SqlConnectionStringBuilder(_container.GetConnectionString())
         {
             InitialCatalog = DatabaseName,
+
+            // This also limits how long a caller may queue for a pooled connection. The concurrency
+            // tests queue a thousand callers for a hundred connections, and on a slow machine the
+            // last of them wait longer than the default 15 seconds.
+            ConnectTimeout = 60,
         }.ConnectionString;
 
         // Apply the real migrations rather than EnsureCreated, so the tests exercise the

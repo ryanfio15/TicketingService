@@ -42,6 +42,8 @@ public sealed class RedemptionConcurrencyTests : IAsyncLifetime
 
     public async ValueTask InitializeAsync()
     {
+        _factory.StartHost();
+
         _factory.TenantOverride!.OrganizationId = _organizationId;
         await SeedAsync();
     }

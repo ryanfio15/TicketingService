@@ -53,4 +53,25 @@ public interface IRateLimitStore
         TimeSpan window,
         int permits,
         CancellationToken cancellationToken);
+
+    /// <summary>Takes one of a limited number of places, held until it is released.</summary>
+    /// <param name="key">Identifies the places being shared out.</param>
+    /// <param name="leaseId">Identifies this holder. Must be unique.</param>
+    /// <param name="limit">How many may be held at once.</param>
+    /// <param name="maxHold">
+    /// When an unreleased place frees itself, so an instance that dies does not keep it.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The decision. Allows the request on an infrastructure fault, as above.</returns>
+    Task<RateLimitDecision> TryEnterAsync(
+        string key,
+        Guid leaseId,
+        int limit,
+        TimeSpan maxHold,
+        CancellationToken cancellationToken);
+
+    /// <summary>Gives a place back. Does not wait, and never throws.</summary>
+    /// <param name="key">The key it was taken under.</param>
+    /// <param name="leaseId">The holder.</param>
+    void Leave(string key, Guid leaseId);
 }

@@ -31,7 +31,11 @@ public sealed class HoldExpirySweepTests : IAsyncLifetime
         _factory.ConfigurationOverrides["ConnectionStrings:Ticketing"] = fixture.ConnectionString;
     }
 
-    public ValueTask InitializeAsync() => ValueTask.CompletedTask;
+    public ValueTask InitializeAsync()
+    {
+        _factory.StartHost();
+        return ValueTask.CompletedTask;
+    }
 
     public async ValueTask DisposeAsync() => await _factory.DisposeAsync();
 
@@ -131,6 +135,9 @@ public sealed class HoldExpirySweepTests : IAsyncLifetime
     {
         // The aggregation case. A naive join against the expired rows would update the pool once
         // per statement rather than once per hold, silently stranding all but one hold's units.
+        // The sweep covers every tenant, so holds left by other tests go first or they are counted.
+        await SweepUntilDrainedAsync(batchSize: 500);
+
         var pool = await SeedPoolAsync(capacity: 30);
         await PlaceAsync(pool, quantity: 4, expiresInMinutes: -1);
         await PlaceAsync(pool, quantity: 5, expiresInMinutes: -1);

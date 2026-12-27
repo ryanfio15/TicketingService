@@ -21,29 +21,23 @@ namespace Ticketing.Application.Messaging;
 public interface IOutbox
 {
     /// <summary>Stages an event for the worker to publish.</summary>
+    /// <param name="organizationId">
+    /// The organization the event belongs to. Explicit because the provider webhook and the worker
+    /// have no tenant of their own (ADR 0007); take it from the record that changed.
+    /// </param>
     /// <param name="type">The event type, e.g. <c>order.confirmed</c>.</param>
     /// <param name="payload">The event body, as JSON.</param>
-    void Queue(string type, string payload);
-
-    /// <summary>Stages an event for an explicit organization.</summary>
-    /// <param name="organizationId">The organization the event belongs to.</param>
-    /// <param name="type">The event type.</param>
-    /// <param name="payload">The event body, as JSON.</param>
-    /// <remarks>
-    /// For the webhook path, which has no tenant of its own: a provider authenticates with a
-    /// signature, and the organization is whatever the resolved payment says it is. Everywhere
-    /// else uses the overload that reads the caller's tenant, so this cannot be reached by
-    /// accident from a request.
-    /// </remarks>
-    void Queue(Guid organizationId, string type, string payload);
+    /// <param name="audience">
+    /// Which partners may receive it. Required, so that nobody can add an event without deciding.
+    /// </param>
+    void Queue(Guid organizationId, string type, string payload, EventAudience audience);
 }
-
 /// <summary>Reads and marks outbox messages, for the dispatcher.</summary>
 public interface IOutboxReader
 {
     /// <summary>Loads undispatched messages, oldest first, across all tenants.</summary>
     /// <param name="batchSize">Most messages to return.</param>
-    /// <param name="maxAttempts">Messages that have failed this many times are skipped.</param>
+    /// <param name="maxAttempts">Messages refused this many times are skipped.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>Messages awaiting publication.</returns>
     /// <remarks>
@@ -62,7 +56,7 @@ public interface IOutboxReader
     /// <param name="cancellationToken">Cancels the operation.</param>
     Task MarkDispatchedAsync(OutboxMessage message, CancellationToken cancellationToken);
 
-    /// <summary>Records that publication failed, so it is retried.</summary>
+    /// <summary>Records that the broker refused the message, so it is retried a limited number of times.</summary>
     /// <param name="message">The message.</param>
     /// <param name="error">What went wrong.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
@@ -77,10 +71,12 @@ public interface IOutboxReader
 /// </remarks>
 public interface IEventPublisher
 {
-    /// <summary>Publishes one event.</summary>
-    /// <param name="type">The event type, used as the routing key.</param>
-    /// <param name="payload">The event body.</param>
+    /// <summary>Publishes one event and waits for the broker to confirm it.</summary>
+    /// <param name="message">
+    /// The event. Its type is the routing key and its id is sent with it, so that a consumer can
+    /// recognise a second copy.
+    /// </param>
     /// <param name="cancellationToken">Cancels the operation.</param>
-    /// <returns>True when the broker accepted it.</returns>
-    Task<bool> PublishAsync(string type, string payload, CancellationToken cancellationToken);
+    /// <returns>Whether the broker took it, and if not, whether the event or the broker is at fault.</returns>
+    Task<PublishResult> PublishAsync(OutboxMessage message, CancellationToken cancellationToken);
 }

@@ -1,5 +1,6 @@
 using Ticketing.Application.Common;
 using Ticketing.Domain.Channels;
+using Ticketing.Domain.Orders;
 
 namespace Ticketing.Application.Reporting;
 
@@ -28,12 +29,33 @@ public enum SalesGrouping
 /// <param name="GroupBy">How to group the rows.</param>
 /// <param name="ProductId">Only this product, or null for all.</param>
 /// <param name="ChannelId">Only this channel, or null for all.</param>
+/// <param name="VenueId">Only this venue, or null for all.</param>
 public sealed record SalesReportQuery(
     DateOnly From,
     DateOnly To,
     SalesGrouping GroupBy,
     Guid? ProductId,
-    Guid? ChannelId);
+    Guid? ChannelId,
+    Guid? VenueId = null);
+
+/// <summary>A paid order whose tax needs checking, because the tax service was down (ADR 0005).</summary>
+/// <param name="OrderId">The order.</param>
+/// <param name="ConfirmedAt">When it was paid, in UTC.</param>
+/// <param name="Status">Where it is now.</param>
+/// <param name="Total">What the buyer was charged, tax included.</param>
+/// <param name="TaxCharged">
+/// The tax in that total, at the fallback rate. Excludes any charged on a later exchange.
+/// </param>
+/// <param name="Refunded">Money returned since.</param>
+/// <param name="Currency">The currency of every amount.</param>
+public sealed record TaxReviewRow(
+    Guid OrderId,
+    DateTimeOffset ConfirmedAt,
+    OrderStatus Status,
+    decimal Total,
+    decimal TaxCharged,
+    decimal Refunded,
+    string Currency);
 
 /// <summary>One grouped row of the sales report.</summary>
 /// <param name="Key">What this row is grouped by, as a readable value.</param>

@@ -1,11 +1,13 @@
 using System.Diagnostics.Metrics;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 using Ticketing.Application.Abstractions;
 using Ticketing.Domain.Webhooks;
 using Ticketing.Infrastructure.Persistence;
+using Ticketing.Worker.Messaging;
 
 namespace Ticketing.Worker.Observability;
 
@@ -79,6 +81,7 @@ public static class WorkerTelemetryExtensions
 /// </summary>
 /// <param name="meterFactory">The host's meter factory.</param>
 /// <param name="services">Scope factory, because each read needs its own context.</param>
+/// <param name="outbox">The attempt limit, past which an event counts as abandoned.</param>
 /// <param name="timeProvider">The clock the ages are measured against.</param>
 /// <remarks>
 /// Every gauge answers with zero when it cannot read the database. A metrics callback that threw
@@ -97,10 +100,12 @@ public sealed class WorkerBacklogMetrics : IDisposable
     public WorkerBacklogMetrics(
         IMeterFactory meterFactory,
         IServiceScopeFactory services,
+        IOptions<OutboxDispatchOptions> outbox,
         TimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(meterFactory);
         ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(outbox);
         ArgumentNullException.ThrowIfNull(timeProvider);
 
         _meter = meterFactory.Create(MeterName);
@@ -119,6 +124,16 @@ public sealed class WorkerBacklogMetrics : IDisposable
             unit: "s",
             description: "Age of the oldest undispatched outbox event. The section 13 alert "
                 + "fires above 30 seconds.");
+
+        _meter.CreateObservableGauge(
+            "ticketing.outbox.abandoned",
+            () => Measure(services, context => context.OutboxMessages
+                .IgnoreQueryFilters()
+                .Count(m => m.DispatchedAt == null
+                    && m.AttemptCount >= outbox.Value.MaxAttempts)),
+            unit: "{event}",
+            description: "Events the broker refused too many times. They are not retried, and an "
+                + "outage does not cause them.");
 
         _meter.CreateObservableGauge(
             "ticketing.holds.expiry_lag",

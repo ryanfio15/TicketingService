@@ -76,7 +76,9 @@ internal sealed partial class ReportRollupJob(
                 .RebuildSalesRollupsAsync(
                     organizationId,
                     today.AddDays(-lookback),
-                    today,
+
+                    // It is already tomorrow at a venue far enough east.
+                    today.AddDays(1),
                     now,
                     cancellationToken)
                 .ConfigureAwait(false);

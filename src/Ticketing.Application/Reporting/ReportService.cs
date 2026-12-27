@@ -1,4 +1,5 @@
 using Ticketing.Application.Abstractions;
+using Ticketing.Application.Common;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Reporting;
 
@@ -23,7 +24,8 @@ public sealed class ReportService(
     {
         ArgumentNullException.ThrowIfNull(query);
 
-        var range = ValidateRange(query.From, query.To);
+        var range = await ValidateAsync(query.From, query.To, query.VenueId, cancellationToken)
+            .ConfigureAwait(false);
         if (range.IsFailure)
         {
             return Result<ReportResponse<SalesReportRow>>.Failure(range.Error);
@@ -44,21 +46,24 @@ public sealed class ReportService(
     /// <summary>Refunds and voids, with the reason and the actor on each row.</summary>
     /// <param name="from">First venue-local day, inclusive.</param>
     /// <param name="to">Last venue-local day, inclusive.</param>
+    /// <param name="venueId">Only this venue, or null for all.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>The report, or a range error.</returns>
     public async Task<Result<ReportResponse<RefundReportRow>>> RefundsAsync(
         DateOnly from,
         DateOnly to,
+        Guid? venueId,
         CancellationToken cancellationToken)
     {
-        var range = ValidateRange(from, to);
+        var range = await ValidateAsync(from, to, venueId, cancellationToken)
+            .ConfigureAwait(false);
         if (range.IsFailure)
         {
             return Result<ReportResponse<RefundReportRow>>.Failure(range.Error);
         }
 
         var rows = await reporting
-            .ReadRefundsAsync(tenantContext.OrganizationId, from, to, cancellationToken)
+            .ReadRefundsAsync(tenantContext.OrganizationId, from, to, venueId, cancellationToken)
             .ConfigureAwait(false);
 
         // Read from source, so there is no rollup pass to date it against.
@@ -69,21 +74,24 @@ public sealed class ReportService(
     /// <summary>Scanned versus sold, with no-shows and duplicates.</summary>
     /// <param name="from">First venue-local day, inclusive.</param>
     /// <param name="to">Last venue-local day, inclusive.</param>
+    /// <param name="venueId">Only this venue, or null for all.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>The report, or a range error.</returns>
     public async Task<Result<ReportResponse<RedemptionReportRow>>> RedemptionsAsync(
         DateOnly from,
         DateOnly to,
+        Guid? venueId,
         CancellationToken cancellationToken)
     {
-        var range = ValidateRange(from, to);
+        var range = await ValidateAsync(from, to, venueId, cancellationToken)
+            .ConfigureAwait(false);
         if (range.IsFailure)
         {
             return Result<ReportResponse<RedemptionReportRow>>.Failure(range.Error);
         }
 
         var rows = await reporting
-            .ReadRedemptionsAsync(tenantContext.OrganizationId, from, to, cancellationToken)
+            .ReadRedemptionsAsync(tenantContext.OrganizationId, from, to, venueId, cancellationToken)
             .ConfigureAwait(false);
 
         return Result<ReportResponse<RedemptionReportRow>>.Success(
@@ -93,14 +101,17 @@ public sealed class ReportService(
     /// <summary>Capacity, holds and sales per pool, with the drift check.</summary>
     /// <param name="from">First venue-local day, inclusive.</param>
     /// <param name="to">Last venue-local day, inclusive.</param>
+    /// <param name="venueId">Only this venue, or null for all.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>The report, or a range error.</returns>
     public async Task<Result<ReportResponse<InventoryUtilizationRow>>> InventoryUtilizationAsync(
         DateOnly from,
         DateOnly to,
+        Guid? venueId,
         CancellationToken cancellationToken)
     {
-        var range = ValidateRange(from, to);
+        var range = await ValidateAsync(from, to, venueId, cancellationToken)
+            .ConfigureAwait(false);
         if (range.IsFailure)
         {
             return Result<ReportResponse<InventoryUtilizationRow>>.Failure(range.Error);
@@ -111,6 +122,7 @@ public sealed class ReportService(
                 tenantContext.OrganizationId,
                 from,
                 to,
+                venueId,
                 cancellationToken)
             .ConfigureAwait(false);
 
@@ -147,6 +159,56 @@ public sealed class ReportService(
 
         return Result<ReportResponse<PartnerStatementRow>>.Success(
             new ReportResponse<PartnerStatementRow>(from, to, rows, ComputedAt: null));
+    }
+
+    /// <summary>Paid orders whose tax came from a fallback rate, oldest first (ADR 0005).</summary>
+    /// <param name="cursor">Where to continue from, or null to start.</param>
+    /// <param name="limit">Page size.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>A page of orders, or a cursor error.</returns>
+    public async Task<Result<Page<TaxReviewRow>>> TaxReviewAsync(
+        string? cursor,
+        int? limit,
+        CancellationToken cancellationToken)
+    {
+        var after = Cursor.DecodeTimestamped(cursor);
+        if (after.IsFailure)
+        {
+            return Result<Page<TaxReviewRow>>.Failure(after.Error);
+        }
+
+        var pageSize = PageLimits.Clamp(limit);
+
+        var rows = await reporting
+            .ReadTaxReviewAsync(
+                tenantContext.OrganizationId, after.Value, pageSize + 1, cancellationToken)
+            .ConfigureAwait(false);
+
+        var page = rows.Take(pageSize).ToList();
+
+        return Result<Page<TaxReviewRow>>.Success(new Page<TaxReviewRow>(
+            page,
+            rows.Count > pageSize ? Cursor.Encode(page[^1].ConfirmedAt, page[^1].OrderId) : null));
+    }
+
+    private async Task<Result> ValidateAsync(
+        DateOnly from,
+        DateOnly to,
+        Guid? venueId,
+        CancellationToken cancellationToken)
+    {
+        var range = ValidateRange(from, to);
+
+        if (range.IsFailure || venueId is not { } id)
+        {
+            return range;
+        }
+
+        return await reporting
+            .VenueExistsAsync(tenantContext.OrganizationId, id, cancellationToken)
+            .ConfigureAwait(false)
+                ? Result.Success()
+                : Result.Failure(ReportingErrors.VenueNotFound);
     }
 
     private static Result ValidateRange(DateOnly from, DateOnly to)

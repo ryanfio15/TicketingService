@@ -118,8 +118,8 @@ public sealed class Slot : AggregateRoot
     /// <returns>Success, or a validation or state error.</returns>
     /// <remarks>
     /// A cancelled slot is not rescheduled: its tickets have been voided and its buyers told it
-    /// is not happening. Create a new slot instead. Moving a slot that has sold tickets sends
-    /// <c>slot.changed</c> to every channel that sold it, which arrives with the outbox in M4.
+    /// is not happening. Create a new slot instead. The caller moves the entry window of tickets
+    /// already sold, and tells the channels that sold them.
     /// </remarks>
     public Result Reschedule(
         DateTimeOffset startsAt,

@@ -13,6 +13,28 @@ namespace Ticketing.Application.Reporting;
 /// </remarks>
 public interface IReportingRepository
 {
+    /// <summary>Whether a venue belongs to the organization.</summary>
+    /// <param name="organizationId">The tenant.</param>
+    /// <param name="venueId">The venue.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>True when it does.</returns>
+    Task<bool> VenueExistsAsync(
+        Guid organizationId,
+        Guid venueId,
+        CancellationToken cancellationToken);
+
+    /// <summary>Paid orders whose tax came from a fallback rate, oldest first (ADR 0005).</summary>
+    /// <param name="organizationId">The tenant.</param>
+    /// <param name="after">The last row already read, or null to start.</param>
+    /// <param name="limit">Maximum rows to return.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>One row per order.</returns>
+    Task<IReadOnlyList<TaxReviewRow>> ReadTaxReviewAsync(
+        Guid organizationId,
+        (DateTimeOffset ConfirmedAt, Guid OrderId)? after,
+        int limit,
+        CancellationToken cancellationToken);
+
     /// <summary>Organizations with activity that a rollup pass should look at.</summary>
     /// <param name="since">Only organizations with orders confirmed after this instant.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
@@ -58,6 +80,7 @@ public interface IReportingRepository
     /// <param name="organizationId">The tenant.</param>
     /// <param name="from">First local day, inclusive.</param>
     /// <param name="to">Last local day, inclusive.</param>
+    /// <param name="venueId">One venue, or null for all.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>One row per refund or void.</returns>
     /// <remarks>
@@ -70,30 +93,35 @@ public interface IReportingRepository
         Guid organizationId,
         DateOnly from,
         DateOnly to,
+        Guid? venueId,
         CancellationToken cancellationToken);
 
     /// <summary>Reads redemption activity for a range.</summary>
     /// <param name="organizationId">The tenant.</param>
     /// <param name="from">First local day, inclusive.</param>
     /// <param name="to">Last local day, inclusive.</param>
+    /// <param name="venueId">One venue, or null for all.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>One row per slot.</returns>
     Task<IReadOnlyList<RedemptionReportRow>> ReadRedemptionsAsync(
         Guid organizationId,
         DateOnly from,
         DateOnly to,
+        Guid? venueId,
         CancellationToken cancellationToken);
 
     /// <summary>Reads capacity and allotment use per slot.</summary>
     /// <param name="organizationId">The tenant.</param>
     /// <param name="from">First local day, inclusive.</param>
     /// <param name="to">Last local day, inclusive.</param>
+    /// <param name="venueId">One venue, or null for all.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>One row per pool.</returns>
     Task<IReadOnlyList<InventoryUtilizationRow>> ReadInventoryUtilizationAsync(
         Guid organizationId,
         DateOnly from,
         DateOnly to,
+        Guid? venueId,
         CancellationToken cancellationToken);
 
     /// <summary>Reads what each partner sold, owes, or is owed, for a period.</summary>

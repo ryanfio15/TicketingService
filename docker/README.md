@@ -33,6 +33,7 @@ Support, Finance, GateStaff.
 | `ticketing-api` | bearer-only | The resource server. Tokens are minted with `aud=ticketing-api`. |
 | `ticketing-web` | authorization code + PKCE, and direct access grant | `org_id`, `roles` |
 | `ticketing-partner` | client credentials (`partner-dev-secret`) | `org_id`, `channel_id` |
+| `ticketing-admin` | client credentials (`admin-dev-secret`) | Nothing the API reads. Lets the API create partner clients when `Keycloak:Enabled` is `true`. |
 
 Direct access grants are enabled on `ticketing-web` for local convenience only — it makes
 getting a token a one-liner. Do not enable it outside development.

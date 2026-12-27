@@ -10,14 +10,20 @@ namespace Ticketing.Domain.Messaging;
 /// </summary>
 public sealed class OutboxMessage : Entity
 {
+    /// <summary>Longest <see cref="LastError"/> that can be stored.</summary>
+    public const int MaxErrorLength = 2_000;
+
     private OutboxMessage(
         Guid id,
         Guid organizationId,
         string type,
         string payload,
-        DateTimeOffset occurredAt) : base(id)
+        DateTimeOffset occurredAt,
+        EventAudience audience) : base(id)
     {
         OrganizationId = organizationId;
+        ChannelId = audience.ChannelId;
+        SlotId = audience.SlotId;
         Type = type;
         Payload = payload;
         OccurredAt = occurredAt;
@@ -36,13 +42,25 @@ public sealed class OutboxMessage : Entity
     /// <summary>Serialised event body.</summary>
     public string Payload { get; private set; } = string.Empty;
 
+    /// <summary>The channel whose partner may receive this event, or null.</summary>
+    public Guid? ChannelId { get; private set; }
+
+    /// <summary>The slot whose sellers may all receive this event, or null.</summary>
+    public Guid? SlotId { get; private set; }
+
+    /// <summary>Which partners this event concerns.</summary>
+    public EventAudience Audience => new(ChannelId, SlotId);
+
     /// <summary>When the business change happened, in UTC.</summary>
     public DateTimeOffset OccurredAt { get; private set; }
 
     /// <summary>When the worker successfully published it, or null while pending.</summary>
     public DateTimeOffset? DispatchedAt { get; private set; }
 
-    /// <summary>How many dispatch attempts have been made.</summary>
+    /// <summary>
+    /// How many times the broker has answered for this message. Attempts during an outage are not
+    /// counted, because they say nothing about the message.
+    /// </summary>
     public int AttemptCount { get; private set; }
 
     /// <summary>Why the last attempt failed, if it did.</summary>
@@ -79,12 +97,14 @@ public sealed class OutboxMessage : Entity
     /// <param name="type">Event type.</param>
     /// <param name="payload">Serialised body.</param>
     /// <param name="occurredAt">When the change happened. Supplied by TimeProvider.</param>
+    /// <param name="audience">Which partners it concerns. The default is none.</param>
     /// <returns>The message, or a validation error.</returns>
     public static Result<OutboxMessage> Queue(
         Guid organizationId,
         string? type,
         string? payload,
-        DateTimeOffset occurredAt)
+        DateTimeOffset occurredAt,
+        EventAudience audience = default)
     {
         if (organizationId == Guid.Empty
             || string.IsNullOrWhiteSpace(type)
@@ -98,7 +118,8 @@ public sealed class OutboxMessage : Entity
             organizationId,
             type.Trim(),
             payload,
-            occurredAt.ToUniversalTime()));
+            occurredAt.ToUniversalTime(),
+            audience));
     }
 
     /// <summary>
@@ -120,7 +141,7 @@ public sealed class OutboxMessage : Entity
         return Result.Success();
     }
 
-    /// <summary>Records a failed dispatch attempt so the worker can back off and retry.</summary>
+    /// <summary>Records that the broker refused this message.</summary>
     /// <param name="error">Why it failed.</param>
     /// <returns>Success, or <see cref="OutboxErrors.AlreadyDispatched"/>.</returns>
     public Result MarkFailed(string? error)

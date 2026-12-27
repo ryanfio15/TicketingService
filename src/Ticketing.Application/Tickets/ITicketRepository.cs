@@ -56,6 +56,23 @@ public interface ITicketRepository
         Guid orderId,
         CancellationToken cancellationToken);
 
+    /// <summary>Moves the entry window of a slot's unused tickets to match the slot.</summary>
+    /// <param name="slotId">The slot that moved.</param>
+    /// <param name="validFrom">New start of the entry window.</param>
+    /// <param name="validTo">New end of the entry window.</param>
+    /// <param name="at">When, so the change reaches scanners in their next manifest delta.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>How many tickets moved.</returns>
+    /// <remarks>
+    /// Runs immediately as one statement, so call it inside the transaction that moves the slot.
+    /// </remarks>
+    Task<int> MoveEntryWindowAsync(
+        Guid slotId,
+        DateTimeOffset validFrom,
+        DateTimeOffset validTo,
+        DateTimeOffset at,
+        CancellationToken cancellationToken);
+
     /// <summary>Counts a slot's still-live admissions, for a cancellation's total.</summary>
     /// <param name="slotId">The slot.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>

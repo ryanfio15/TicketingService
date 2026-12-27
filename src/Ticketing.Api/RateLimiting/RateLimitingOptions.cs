@@ -4,10 +4,8 @@ namespace Ticketing.Api.RateLimiting;
 
 /// <summary>One policy's limit (spec section 5).</summary>
 /// <remarks>
-/// A permit count over a window, which is how every row of the section 5 table is expressed once
-/// its units are normalised: 600/min, 20/s and "2 concurrent" all reduce to permits per window
-/// for a fixed-window counter. Concurrency is the one that does not reduce exactly, and the
-/// difference is recorded on <see cref="RateLimitPolicies.Reports"/>.
+/// Normally a permit count over a window. With <see cref="Concurrent"/> set it is instead how many
+/// requests may be running at once.
 /// </remarks>
 public sealed class RateLimitPolicySettings
 {
@@ -15,9 +13,15 @@ public sealed class RateLimitPolicySettings
     [Range(1, 1_000_000)]
     public int PermitLimit { get; set; }
 
-    /// <summary>How long the window lasts, in seconds.</summary>
+    /// <summary>
+    /// How long the window lasts, in seconds. For a concurrent limit, how long a request's place is
+    /// kept if the instance serving it dies; it must be longer than any request takes.
+    /// </summary>
     [Range(1, 3600)]
     public int WindowSeconds { get; set; }
+
+    /// <summary>Whether this limits requests running at once rather than requests per window.</summary>
+    public bool Concurrent { get; set; }
 
     /// <summary>The window as a <see cref="TimeSpan"/>.</summary>
     public TimeSpan Window => TimeSpan.FromSeconds(WindowSeconds);
@@ -62,9 +66,12 @@ public sealed class RateLimitingOptions
             // spec table should not have to infer it.
             [RateLimitPolicies.Redeem] = new() { PermitLimit = 50, WindowSeconds = 1 },
 
-            // Spec section 5 asks for 2 *concurrent* requests, which a fixed window cannot
-            // express. See the note on RateLimitPolicies.Reports.
-            [RateLimitPolicies.Reports] = new() { PermitLimit = 10, WindowSeconds = 60 },
+            [RateLimitPolicies.Reports] = new()
+            {
+                PermitLimit = 2,
+                WindowSeconds = 120,
+                Concurrent = true,
+            },
         };
 
     /// <summary>
@@ -112,20 +119,7 @@ public static class RateLimitPolicies
     /// <summary>Redemption endpoints, partitioned by device.</summary>
     public const string Redeem = "redeem";
 
-    /// <summary>
-    /// Report endpoints.
-    /// </summary>
-    /// <remarks>
-    /// Spec section 5 specifies "2 concurrent requests per client", which is a concurrency limit
-    /// rather than a rate. This policy applies a rate instead, and the distinction matters: a
-    /// client may now start a hundred sequential report requests a minute apart, where a
-    /// concurrency limit would have let it start two at once and no more. The protection being
-    /// bought — that a client cannot have many expensive queries running at once — is only
-    /// partly delivered. A true concurrency limiter needs a lease held for the request's
-    /// lifetime and released on completion, including when the client disconnects; that is a
-    /// different shape from the counter here and is recorded as outstanding in
-    /// docs/progress.md rather than quietly approximated.
-    /// </remarks>
+    /// <summary>Report endpoints. Limits how many run at once, because each one is expensive.</summary>
     public const string Reports = "reports";
 
     /// <summary>Every policy name, for validation.</summary>

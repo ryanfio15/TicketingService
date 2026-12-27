@@ -126,6 +126,18 @@
       ]
     },
     {
+      "clientId": "ticketing-admin",
+      "name": "Lets the API create partner clients (Keycloak:AdminClientId)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "admin-dev-secret",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true
+    },
+    {
       "clientId": "ticketing-partner",
       "name": "Example partner (client credentials)",
       "enabled": true,
@@ -183,6 +195,17 @@
     }
   ],
   "users": [
+    {
+      "username": "service-account-ticketing-admin",
+      "enabled": true,
+      "serviceAccountClientId": "ticketing-admin",
+      "clientRoles": {
+        "realm-management": [
+          "manage-clients",
+          "view-clients"
+        ]
+      }
+    },
     {
       "username": "admin@ticketing.local",
       "email": "admin@ticketing.local",

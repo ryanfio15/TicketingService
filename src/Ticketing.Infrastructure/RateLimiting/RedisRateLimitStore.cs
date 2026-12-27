@@ -49,6 +49,78 @@ internal sealed partial class RedisRateLimitStore(
         return { count, ttl }
         """;
 
+    /// <summary>Takes a place if one is free, first dropping any whose holder never came back.</summary>
+    /// <remarks>Uses the Redis clock, because the instances' own clocks may disagree.</remarks>
+    private const string EnterScript = """
+        local time = redis.call('TIME')
+        local now = time[1] * 1000 + math.floor(time[2] / 1000)
+        redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+        local held = redis.call('ZCARD', KEYS[1])
+        if held >= tonumber(ARGV[1]) then
+          return { 0, held }
+        end
+        redis.call('ZADD', KEYS[1], now + ARGV[2], ARGV[3])
+        redis.call('PEXPIRE', KEYS[1], ARGV[2])
+        return { 1, held + 1 }
+        """;
+
+    /// <inheritdoc />
+    public async Task<RateLimitDecision> TryEnterAsync(
+        string key,
+        Guid leaseId,
+        int limit,
+        TimeSpan maxHold,
+        CancellationToken cancellationToken)
+    {
+        if (redis.Multiplexer is null)
+        {
+            return Allow(limit);
+        }
+
+        try
+        {
+            var result = await redis.Multiplexer.GetDatabase()
+                .ScriptEvaluateAsync(
+                    EnterScript,
+                    [key],
+                    [limit, (long)maxHold.TotalMilliseconds, leaseId.ToString("N")])
+                .WaitAsync(cancellationToken)
+                .ConfigureAwait(false);
+
+            var values = (RedisValue[])result!;
+
+            return new RateLimitDecision(
+                (int)values[0] == 1,
+                limit,
+                Math.Max(0, limit - (int)values[1]),
+                TimeSpan.Zero);
+        }
+#pragma warning disable CA1031 // A limiter fault must not become an outage on every endpoint.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            LimiterUnavailable(logger, ex);
+
+            return Allow(limit);
+        }
+    }
+
+    /// <inheritdoc />
+    public void Leave(string key, Guid leaseId)
+    {
+        try
+        {
+            redis.Multiplexer?.GetDatabase().SortedSetRemove(
+                key, leaseId.ToString("N"), CommandFlags.FireAndForget);
+        }
+#pragma warning disable CA1031 // The request has already been answered, and the place frees itself.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            LimiterUnavailable(logger, ex);
+        }
+    }
+
     /// <inheritdoc />
     public async Task<RateLimitDecision> TryAcquireAsync(
         string key,

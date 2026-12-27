@@ -6,6 +6,7 @@ using Ticketing.Application.Payments;
 using Ticketing.Application.Tickets;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Inventory;
+using Ticketing.Domain.Messaging;
 using Ticketing.Domain.Orders;
 using Ticketing.Domain.Payments;
 
@@ -195,7 +196,11 @@ public sealed class OrderReconciler(
 
             payment.Refund(payment.Amount);
             order.MarkRefundedUnavailable();
-            outbox.Queue(order.OrganizationId, "order.refunded_unavailable", OrderEvent(order));
+            outbox.Queue(
+                order.OrganizationId,
+                "order.refunded_unavailable",
+                OrderEvent(order),
+                EventAudience.Sale(order.ChannelId));
 
             return await CommitAsync(OrderStatus.RefundedUnavailable, cancellationToken)
                 .ConfigureAwait(false);
@@ -208,7 +213,11 @@ public sealed class OrderReconciler(
         // Confirmed with nothing to scan -- the exact failure the reconciler exists to prevent.
         await ticketIssuer.IssueForAsync(order, now, cancellationToken).ConfigureAwait(false);
 
-        outbox.Queue(order.OrganizationId, "order.confirmed", OrderEvent(order));
+        outbox.Queue(
+            order.OrganizationId,
+            "order.confirmed",
+            OrderEvent(order),
+            EventAudience.Sale(order.ChannelId));
 
         return await CommitAsync(OrderStatus.Confirmed, cancellationToken).ConfigureAwait(false);
     }
@@ -250,7 +259,11 @@ public sealed class OrderReconciler(
             return null;
         }
 
-        outbox.Queue(order.OrganizationId, "order.expired", OrderEvent(order));
+        outbox.Queue(
+            order.OrganizationId,
+            "order.expired",
+            OrderEvent(order),
+            EventAudience.Sale(order.ChannelId));
 
         return await CommitAsync(OrderStatus.Expired, cancellationToken).ConfigureAwait(false);
     }

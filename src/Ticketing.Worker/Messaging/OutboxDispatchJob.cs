@@ -32,6 +32,8 @@ internal sealed partial class OutboxDispatchJob(
     IJobLock jobLock,
     ILogger<OutboxDispatchJob> logger) : LockedJobService(jobLock, timeProvider)
 {
+    private readonly BrokerBackoff _backoff = new(timeProvider);
+
     /// <inheritdoc />
     protected override TimeSpan Interval => TimeSpan.FromSeconds(options.Value.IntervalSeconds);
 
@@ -45,40 +47,31 @@ internal sealed partial class OutboxDispatchJob(
     /// <inheritdoc />
     protected override async Task RunPassAsync(CancellationToken cancellationToken)
     {
-        var settings = options.Value;
-        await using var scope = services.CreateAsyncScope();
-        var reader = scope.ServiceProvider.GetRequiredService<IOutboxReader>();
-        var publisher = scope.ServiceProvider.GetRequiredService<IEventPublisher>();
-
-        var pending = await reader
-            .ListPendingAsync(settings.BatchSize, settings.MaxAttempts, cancellationToken)
-            .ConfigureAwait(false);
-
-        var dispatched = 0;
-
-        foreach (var message in pending)
+        if (!_backoff.CanTry)
         {
-            var published = await publisher
-                .PublishAsync(message.Type, message.Payload, cancellationToken)
+            return;
+        }
+
+        var settings = options.Value;
+        var dispatched = 0;
+        OutboxDispatchBatch batch;
+
+        // Keeps going while full batches are waiting, so the backlog from an outage clears as fast
+        // as the broker takes it instead of one batch per tick.
+        do
+        {
+            // A scope each, so the context does not go on tracking every row already sent.
+            await using var scope = services.CreateAsyncScope();
+
+            batch = await scope.ServiceProvider
+                .GetRequiredService<OutboxDispatchService>()
+                .DispatchAsync(settings.BatchSize, settings.MaxAttempts, cancellationToken)
                 .ConfigureAwait(false);
 
-            if (published)
-            {
-                await reader.MarkDispatchedAsync(message, cancellationToken).ConfigureAwait(false);
-                dispatched++;
-            }
-            else
-            {
-                await reader
-                    .MarkFailedAsync(message, "publish failed", cancellationToken)
-                    .ConfigureAwait(false);
-
-                // Stop the pass. If the broker is down, the rest of the batch will fail too, and
-                // burning every message's attempt budget against one outage would push them past
-                // the limit and out of the queue for reasons that had nothing to do with them.
-                break;
-            }
+            dispatched += batch.Dispatched;
+            RecordBroker(batch);
         }
+        while (batch.HasMore);
 
         if (dispatched > 0)
         {
@@ -86,6 +79,18 @@ internal sealed partial class OutboxDispatchJob(
         }
     }
 
+    private void RecordBroker(OutboxDispatchBatch batch)
+    {
+        if (batch.Dispatched + batch.Rejected > 0 && _backoff.RecordAvailable())
+        {
+            BrokerRecovered(logger);
+        }
+
+        if (batch.Unavailable is not null && _backoff.RecordUnavailable())
+        {
+            BrokerUnavailable(logger, batch.Unavailable);
+        }
+    }
     [LoggerMessage(
         EventId = 1400,
         Level = LogLevel.Information,
@@ -103,4 +108,16 @@ internal sealed partial class OutboxDispatchJob(
         Level = LogLevel.Error,
         Message = "Outbox dispatch pass failed. Events stay queued and are retried.")]
     private static partial void DispatchFailed(ILogger logger, Exception exception);
+
+    [LoggerMessage(
+        EventId = 1403,
+        Level = LogLevel.Error,
+        Message = "The broker is unavailable, so events are waiting in the outbox. Retrying. {Reason}")]
+    private static partial void BrokerUnavailable(ILogger logger, string reason);
+
+    [LoggerMessage(
+        EventId = 1404,
+        Level = LogLevel.Information,
+        Message = "The broker is available again. Sending the events that were waiting.")]
+    private static partial void BrokerRecovered(ILogger logger);
 }

@@ -5,9 +5,12 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using Ticketing.Api.Authentication;
+using Ticketing.Application.Common;
 using Ticketing.Application.Orders;
+using Ticketing.Application.Pricing;
 using Ticketing.Application.Reporting;
 using Ticketing.Application.Tickets;
+using Ticketing.Domain.Pricing;
 using Ticketing.Domain.Tickets;
 using Ticketing.Infrastructure.Payments;
 using Ticketing.IntegrationTests.Infrastructure;
@@ -74,6 +77,148 @@ public sealed class ReportingFlowTests : IAsyncLifetime
         // A sales figure is as fresh as the last rollup pass, not the last order, so the response
         // has to say when that was.
         report.ComputedAt.ShouldNotBeNull();
+    }
+
+    [Fact]
+    public async Task Sales_SplitsWhatWasChargedIntoDiscountsFeesAndTax()
+    {
+        _factory.ConfigurationOverrides["Tax:Rates:US-NY"] = "10";
+        await AddPriceRuleAsync("Midweek", PricingStage.Date, -20m);
+        await AddPriceRuleAsync("Booking fee", PricingStage.Fees, 10m);
+
+        // Each: 25.00 - 5.00 + 2.00 = 22.00, and 2.20 tax.
+        await BuyAsync(quantity: 2);
+        await RebuildAsync();
+
+        var row = (await SalesAsync(SalesGrouping.Day)).Rows.ShouldHaveSingleItem();
+
+        row.Gross.ShouldBe(50.00m);
+        row.Discounts.ShouldBe(10.00m);
+        row.Fees.ShouldBe(4.00m);
+        row.Tax.ShouldBe(4.40m);
+        row.Net.ShouldBe(48.40m);
+    }
+
+    [Fact]
+    public async Task Sales_AtVenuesInDifferentZones_UseEachVenuesOwnDay()
+    {
+        var island = await CheckoutHelper.SeedSellableProductAsync(
+            _fixture, Tenant(), _organizationId, Token);
+
+        await BuyAsync(quantity: 1);
+        await BuyAsync(quantity: 2, island.SlotId, island.TicketTypeId);
+
+        // Noon UTC is that morning in New York and already the next day in Kiritimati (UTC+14).
+        var day = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-2);
+        var noon = new DateTimeOffset(day, new TimeOnly(12, 0), TimeSpan.Zero);
+
+        await using (var context = _fixture.CreateContext(Tenant()))
+        {
+            await context.Database.ExecuteSqlAsync(
+                $"UPDATE Venues SET TimeZoneId = 'Pacific/Kiritimati' WHERE Id = {island.VenueId}",
+                Token);
+            await context.Database.ExecuteSqlAsync(
+                $"UPDATE Orders SET ConfirmedAt = {noon} WHERE OrganizationId = {_organizationId}",
+                Token);
+        }
+
+        await RebuildAsync();
+
+        (await SalesAsync(SalesGrouping.Slot, day, day))
+            .Rows.ShouldHaveSingleItem().SlotId.ShouldBe(_slotId);
+        (await SalesAsync(SalesGrouping.Slot, day.AddDays(1), day.AddDays(1)))
+            .Rows.ShouldHaveSingleItem().SlotId.ShouldBe(island.SlotId);
+    }
+
+    [Fact]
+    public async Task Reports_FilteredByVenue_ShowOnlyThatVenue()
+    {
+        var other = await CheckoutHelper.SeedSellableProductAsync(
+            _fixture, Tenant(), _organizationId, Token);
+
+        var here = await BuyAsync(quantity: 1);
+        var there = await BuyAsync(quantity: 2, other.SlotId, other.TicketTypeId);
+
+        using var finance = CreateClient(Roles.Finance);
+        await RefundAsync(finance, here.OrderId, here.TicketIds);
+        await RefundAsync(finance, there.OrderId, there.TicketIds);
+        await RebuildAsync();
+
+        var filter = $"&venueId={other.VenueId}";
+
+        (await finance.GetTicketingJsonAsync<ReportResponse<SalesReportRow>>(
+            SoldRangeUri("sales") + filter, Token))!
+            .Rows.ShouldHaveSingleItem().Units.ShouldBe(2);
+
+        (await finance.GetTicketingJsonAsync<ReportResponse<RefundReportRow>>(
+            SoldRangeUri("refunds") + filter, Token))!
+            .Rows.ShouldHaveSingleItem().OrderId.ShouldBe(there.OrderId);
+
+        (await finance.GetTicketingJsonAsync<ReportResponse<RedemptionReportRow>>(
+            SlotRangeUri("redemptions") + filter, Token))!
+            .Rows.ShouldHaveSingleItem().SlotId.ShouldBe(other.SlotId);
+
+        (await finance.GetTicketingJsonAsync<ReportResponse<InventoryUtilizationRow>>(
+            SlotRangeUri("inventory-utilization") + filter, Token))!
+            .Rows.ShouldHaveSingleItem().SlotId.ShouldBe(other.SlotId);
+
+        // Without the filter, both.
+        (await finance.GetTicketingJsonAsync<ReportResponse<RefundReportRow>>(
+            SoldRangeUri("refunds"), Token))!.Rows.Count.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task Reports_ForAVenueOfAnotherOrganization_Are404()
+    {
+        var stranger = Guid.CreateVersion7();
+        var theirs = await CheckoutHelper.SeedSellableProductAsync(
+            _fixture, new TestTenantContext { OrganizationId = stranger }, stranger, Token);
+
+        using var finance = CreateClient(Roles.Finance);
+        using var response = await finance.GetAsync(
+            new Uri(SoldRangeUri("refunds") + $"&venueId={theirs.VenueId}", UriKind.Relative), Token);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    public async Task TaxReview_ListsPaidFlaggedOrdersAcrossPages()
+    {
+        _factory.ConfigurationOverrides["Tax:Rates:US-NY"] = "10";
+
+        var first = await BuyAsync(quantity: 1);
+        var second = await BuyAsync(quantity: 2);
+        await BuyAsync(quantity: 1);
+
+        // No tax service is wired up yet, so nothing sets the flag on its own.
+        await using (var context = _fixture.CreateContext(Tenant()))
+        {
+            var ids = new[] { first.OrderId, second.OrderId };
+
+            foreach (var order in await context.Orders.Where(o => ids.Contains(o.Id)).ToListAsync(Token))
+            {
+                order.FlagForTaxReview().IsSuccess.ShouldBeTrue();
+            }
+
+            await context.SaveChangesAsync(Token);
+        }
+
+        using var finance = CreateClient(Roles.Finance);
+
+        var page = await finance.GetTicketingJsonAsync<Page<TaxReviewRow>>(
+            "/api/v1/reports/tax-review?limit=1", Token);
+
+        page!.Items.ShouldHaveSingleItem().OrderId.ShouldBe(first.OrderId, "oldest first");
+        page.NextCursor.ShouldNotBeNull();
+
+        var last = await finance.GetTicketingJsonAsync<Page<TaxReviewRow>>(
+            $"/api/v1/reports/tax-review?limit=1&cursor={page.NextCursor}", Token);
+
+        var row = last!.Items.ShouldHaveSingleItem();
+        row.OrderId.ShouldBe(second.OrderId);
+        row.TaxCharged.ShouldBe(5.00m);
+        row.Total.ShouldBe(55.00m);
+        last.NextCursor.ShouldBeNull();
     }
 
     [Fact]
@@ -408,12 +553,27 @@ public sealed class ReportingFlowTests : IAsyncLifetime
             "invariant 2: the second scan of one ticket is refused");
     }
 
-    private async Task<Purchase> BuyAsync(int quantity)
+    private async Task AddPriceRuleAsync(string label, PricingStage stage, decimal percent)
+    {
+        using var manager = CreateClient(Roles.ProductManager);
+        using var response = await manager.PostAsJsonAsync(
+            $"/api/v1/products/{_productId}/price-rules",
+            new CreatePriceRuleRequest(label, stage, PriceRuleKind.Percentage, percent),
+            Token);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Created);
+    }
+
+    private async Task<Purchase> BuyAsync(
+        int quantity,
+        Guid? slotId = null,
+        Guid? ticketTypeId = null)
     {
         using var buyer = CreateClient(Roles.BoxOffice);
 
         var cart = await CheckoutHelper.CreateCartAsync(buyer, Token);
-        await CheckoutHelper.AddItemAsync(buyer, cart, _slotId, _ticketTypeId, quantity, Token);
+        await CheckoutHelper.AddItemAsync(
+            buyer, cart, slotId ?? _slotId, ticketTypeId ?? _ticketTypeId, quantity, Token);
         var orderId = await CheckoutHelper.CheckoutAsync(buyer, cart, Token);
 
         string providerRef;

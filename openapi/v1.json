@@ -3773,6 +3773,15 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "venueId",
+            "in": "query",
+            "description": "Only this venue, or omit for all.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         ],
         "responses": {
@@ -3798,6 +3807,16 @@
           },
           "403": {
             "description": "The caller lacks the Finance or OrgAdmin role.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such venue in the caller's organization.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3844,6 +3863,15 @@
               "type": "string",
               "format": "date"
             }
+          },
+          {
+            "name": "venueId",
+            "in": "query",
+            "description": "Only this venue, or omit for all.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         ],
         "responses": {
@@ -3869,6 +3897,16 @@
           },
           "403": {
             "description": "The caller lacks the Finance or OrgAdmin role.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such venue in the caller's organization.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3915,6 +3953,15 @@
               "type": "string",
               "format": "date"
             }
+          },
+          {
+            "name": "venueId",
+            "in": "query",
+            "description": "Only this venue, or omit for all.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         ],
         "responses": {
@@ -3940,6 +3987,16 @@
           },
           "403": {
             "description": "The caller lacks the Finance or OrgAdmin role.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such venue in the caller's organization.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3986,6 +4043,15 @@
               "type": "string",
               "format": "date"
             }
+          },
+          {
+            "name": "venueId",
+            "in": "query",
+            "description": "Only this venue, or omit for all.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         ],
         "responses": {
@@ -4011,6 +4077,16 @@
           },
           "403": {
             "description": "The caller lacks the Finance or OrgAdmin role.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such venue in the caller's organization.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4101,6 +4177,80 @@
           },
           "422": {
             "description": "The range was backwards or longer than a year.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/reports/tax-review": {
+      "get": {
+        "tags": [
+          "Reports"
+        ],
+        "summary": "Paid orders whose tax needs checking, oldest first.",
+        "description": "When the tax service is unreachable, checkout charges the configured fallback rate and flags\nthe order. Its tickets are issued as normal. `taxCharged` is what was charged at that\nrate, to compare with what was really due.",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Opaque cursor from a previous page's `nextCursor`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size, 1 to 200. Defaults to 50.",
+            "schema": {
+              "pattern": "^-?(?:0|[1-9]\\d*)$",
+              "type": [
+                "integer",
+                "string"
+              ],
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of orders.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageOfTaxReviewRow"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token was supplied, or it failed validation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller lacks the Finance or OrgAdmin role.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The cursor was invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8112,6 +8262,27 @@
           }
         }
       },
+      "PageOfTaxReviewRow": {
+        "required": [
+          "items",
+          "nextCursor"
+        ],
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaxReviewRow"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
       "PageOfTicketTypeResponse": {
         "required": [
           "items",
@@ -9754,6 +9925,58 @@
       },
       "SlotStatus": {
         "type": "integer"
+      },
+      "TaxReviewRow": {
+        "required": [
+          "orderId",
+          "confirmedAt",
+          "status",
+          "total",
+          "taxCharged",
+          "refunded",
+          "currency"
+        ],
+        "type": "object",
+        "properties": {
+          "orderId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "confirmedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus"
+          },
+          "total": {
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
+            "type": [
+              "number",
+              "string"
+            ],
+            "format": "double"
+          },
+          "taxCharged": {
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
+            "type": [
+              "number",
+              "string"
+            ],
+            "format": "double"
+          },
+          "refunded": {
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
+            "type": [
+              "number",
+              "string"
+            ],
+            "format": "double"
+          },
+          "currency": {
+            "type": "string"
+          }
+        }
       },
       "TaxSource": {
         "type": "integer"

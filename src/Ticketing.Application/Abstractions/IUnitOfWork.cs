@@ -15,6 +15,19 @@ public interface IUnitOfWork
     /// <returns>The number of state entries written.</returns>
     Task<int> SaveChangesAsync(CancellationToken cancellationToken);
 
+    /// <summary>Commits the staged changes together with a set-based statement.</summary>
+    /// <param name="alsoInTransaction">
+    /// Work to run after the staged changes are written and before they commit. It may run more
+    /// than once if the database connection fails, so it must have no effect outside the database.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <remarks>
+    /// For a change that touches too many rows to load, such as every ticket for a slot.
+    /// </remarks>
+    Task SaveChangesAsync(
+        Func<CancellationToken, Task> alsoInTransaction,
+        CancellationToken cancellationToken);
+
     /// <summary>Commits the staged changes, reporting a lost concurrency race as a value.</summary>
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>

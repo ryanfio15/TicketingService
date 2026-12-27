@@ -19,18 +19,28 @@ public sealed class WebhookDeliveryOptions
     [Range(1, 300)]
     public int IntervalSeconds { get; set; } = 2;
 
-    /// <summary>Most outbox events fanned out per pass.</summary>
+    /// <summary>Most outbox events fanned out at a time. Repeated while batches are full.</summary>
     [Range(1, 1_000)]
-    public int FanOutBatchSize { get; set; } = 100;
+    public int FanOutBatchSize { get; set; } = 500;
+
+    /// <summary>Most deliveries attempted at a time. Repeated while batches are full.</summary>
+    [Range(1, 5_000)]
+    public int DispatchBatchSize { get; set; } = 1_000;
 
     /// <summary>
-    /// Most deliveries attempted per pass.
+    /// Most of a batch that may go to one partner, so a long queue for one leaves room for others.
     /// </summary>
-    /// <remarks>
-    /// Smaller than the fan-out batch on purpose. Each attempt is a request to somebody else's
-    /// server, and a pass that tries to make several hundred of them holds its scope open for
-    /// as long as the slowest subscriber takes.
-    /// </remarks>
-    [Range(1, 500)]
-    public int DispatchBatchSize { get; set; } = 25;
+    [Range(1, 5_000)]
+    public int PartnerBatchSize { get; set; } = 200;
+
+    /// <summary>Most requests in flight at once, across all partners.</summary>
+    [Range(1, 1_000)]
+    public int Concurrency { get; set; } = 100;
+
+    /// <summary>
+    /// Most requests in flight at once to one partner. This sets how fast one partner can be sent
+    /// events: at 20, a partner that answers in 100 ms receives up to 200 a second.
+    /// </summary>
+    [Range(1, 1_000)]
+    public int PartnerConcurrency { get; set; } = 20;
 }
