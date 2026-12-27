@@ -238,35 +238,26 @@ Everything M6 leaves open, in one place, so none of it has to be rediscovered:
    a load balancer and a sized database. The scripts are written and their thresholds encode the
    §1 targets.
 2. **A full test day has not been reconciled.** Spec §14's fourth criterion, same dependency.
-3. **`reports` rate limiting is a rate, not a concurrency limit.** Spec §5 asks for 2 concurrent
-   requests per client. A concurrency limiter needs a lease held for the request's lifetime and
-   released on disconnect, which is a different shape from the counter. See
-   [ADR 0010](design/adr/0010-rate-limit-counters-in-redis.md).
-4. **`X-Forwarded-For` is not trusted, so the anonymous policy partitions on the connection
-   address.** Behind a reverse proxy every anonymous caller shares one window. The fix is
-   `ForwardedHeaders` configured with the known proxy, which depends on the Azure topology.
-5. **Discounts, fees and tax are reported as zero.** They live in each order line's frozen
-   `Breakdown` JSON (invariant 4) and the rollup recompute does not shred it. Gross and net are
-   correct. See [ADR 0009](design/adr/0009-sales-rollups-are-recomputed-not-incremented.md).
-6. **Reports use one time zone per organization** — the first venue's. Wrong for a multi-region
-   operator; the honest fix is a venue filter on every report, which changes the API contract.
-7. **`RequiresTaxReview` still has no report.** Carried from M3 (ADR 0005) through M4 and M5 as
-   "the reconciliation report that selects on it is M6", and M6 did not build it. The flag is set
-   and indexed and the reconciliation machinery now exists, so this is a small addition rather
-   than a design question — but it has now been deferred three times, which is worth saying
-   plainly rather than carrying a fourth.
+3. ~~`reports` rate limiting is a rate, not a concurrency limit.~~ **Fixed 2026-12-27.** Two at once per
+   caller (ADR 0010, amended).
+4. ~~`X-Forwarded-For` is not trusted.~~ **Fixed 2026-12-27**, once the ingress is listed under
+   `TrustedProxies`. None is by default. The Azure ingress range still has to be filled in.
+5. ~~Discounts, fees and tax are reported as zero.~~ **Fixed 2026-12-27** (ADR 0009, amended).
+6. ~~Reports use one time zone per organization.~~ **Fixed 2026-12-27.** Each venue uses its own days, and
+   the reports take an optional `venueId`.
+7. ~~`RequiresTaxReview` still has no report.~~ **Fixed 2026-12-27:** `GET /reports/tax-review`. Nothing
+   sets the flag automatically yet, because no tax service is connected.
 8. **Queue depth and SQL pool use are not instrumented.** The first needs RabbitMQ's management
    metrics, the second needs `OpenTelemetry.Instrumentation.Runtime`, which is not pinned.
 9. **`Azure.Monitor.OpenTelemetry.AspNetCore` is not referenced.** Telemetry reaches Azure over
    OTLP via a collector. A package decision to put to the maintainer before deploying.
-10. **The Keycloak admin adapter has never run against Keycloak.** Partner credentials are proven
-    against the in-memory fake only. That is the same gap the M4 Stripe run closed by hand, and it
-    deserves the same treatment: the realm, the admin client and its `manage-clients` role all
-    have to exist, and nothing has verified they do.
+10. ~~The Keycloak admin adapter has never run against Keycloak.~~ **Fixed 2026-12-27.** Tests now create,
+    use, rotate and revoke credentials on a real Keycloak 26.4. The realm was missing the admin client,
+    and a new secret kept the old channel claim. Both are fixed.
 11. **Channel resolution adds a query to the hold path** (see above), uncached pending the k6 run.
 
 Found 2026-12-26 by reading the code while writing `README.md`. Items 12 to 16 were fixed the same
-day on `fix/worker-safety-and-idempotency`, and 17, 18 and 22 on `fix/rabbitmq-outage`. The rest are open:
+day on `fix/worker-safety-and-idempotency`, and 17, 18 and 22 on `fix/rabbitmq-outage`:
 
 12. ~~Worker jobs take no lease.~~ **Fixed.** Every job derives from `LockedJobService`, which takes
     a `sp_getapplock` lock per pass (ADR 0012). Checked with two worker containers on one database and
@@ -289,20 +280,44 @@ day on `fix/worker-safety-and-idempotency`, and 17, 18 and 22 on `fix/rabbitmq-o
 18. ~~A broker outage abandons events.~~ **Fixed.** Only a refusal of the event itself uses an attempt
     (ADR 0013). Checked by running the old and new worker images through one outage: of 30 events, the
     old one lost 11 and the new one delivered all 30. Events abandoned earlier are left as they are.
-19. **`ticket.exchanged` and `slot.changed` are never delivered.** `ExchangeService` queues
-    `order.exchanged`, which is not in `WebhookEventTypes`; nothing queues `slot.changed`.
-20. **Webhook throughput defaults are below the spec §1 target:** 50 events/s fanned out and 12.5
-    deliveries/s, against 200 orders/s at two events per paid order. RabbitMQ no longer waits for the
-    timer between full batches, but its rate has not been measured.
-21. **The inventory and promo-code load tests are intermittent on a small machine.** On an 8 GB laptop
-    (4 GB for Docker) some runs fail with SQL connection timeouts in the pre-login handshake, with and
-    without the changes above. `HoldConcurrencyTests` alone passed 12 of 12. A 60-second connect
-    timeout did not help and extra pool threads made no difference; the cause is not established.
-    Separately, `TicketingApiFactory` built hundreds of API hosts when a test's parallel tasks touched
-    it first. It now builds one.
+19. ~~`ticket.exchanged` and `slot.changed` are never delivered.~~ **Fixed 2026-12-27.** Moving a slot also
+    moves the entry window of tickets already sold; the original QR codes used to be refused.
+20. ~~Webhook throughput defaults are below the spec §1 target.~~ **Fixed 2026-12-27.** 237 deliveries a
+    second end to end on an 8 GB laptop, with four partners answering in 50 ms. Not measured in Azure.
+21. **The inventory and promo-code load tests are intermittent on a small machine.** Three causes, found
+    2026-12-27:
+    - ~~The tests stalled themselves.~~ **Fixed.** The first of a thousand parallel tasks started the API
+      host while the rest blocked every thread-pool thread, which starting the host needs. The host now
+      starts first. Without that, thread stacks showed stalls of over 30 seconds; with it, none.
+    - ~~A thousand callers queued for a hundred connections, for at most 15 seconds.~~ **Fixed.** The tests
+      now allow 60. The test normally takes 2 to 3 seconds; why it sometimes pauses for over 10 is not known.
+    - **Docker Desktop's port forwarding, still open.** It sometimes accepts a connection and never
+      answers. The same code passed 3 of 8 runs through it and 9 of 9 when SQL Server was reached
+      directly. Redis is affected too: a plain `PING` through it once got no answer in 5 seconds, and
+      rate-limit tests fail when that happens. GitHub's Linux runners do not use it. If a test fails
+      locally on "pre-login handshake" or an uncounted rate limit, run it again.
+
+    A test also timed out saving to SQL while the disk was saturated. The test database no longer waits
+    for the disk on each commit.
 22. ~~The worker's backlog gauges never reported.~~ **Fixed.** `WorkerBacklogMetrics` was registered but
     nothing constructed it, so `ticketing.outbox.lag` and the others did not exist and their alerts
     could not fire. The worker now constructs it at startup. `ticketing.outbox.abandoned` was added.
+
+Found 2026-12-27 while closing the items above:
+
+23. ~~Webhooks went to every partner in the organization.~~ **Fixed.** They saw each other's sales and the
+    organization's own. Events now go only to the partner concerned (ADR 0014).
+24. ~~One unresponsive partner could stop everyone's webhooks.~~ **Fixed.** A timeout ended the whole pass,
+    and all partners shared one circuit breaker. Each now has its own.
+25. ~~Everybody signed in through the same app shared one rate limit.~~ **Fixed** (ADR 0010, amended).
+26. **No API links a channel to a partner.** Only tests call `Channel.AssignToPartner`, so a partner set up
+    through the API receives no webhooks and its token has no channel. Needs a new API field, which is the
+    maintainer's decision.
+27. **Exchanged orders count twice in sales reports.** The original line and its replacement are both
+    added up: exchanging one 25.00 ticket reports 2 units and 50.00. Partner statements read the same
+    figures. How finance wants an exchange shown is the maintainer's decision.
+28. **An order paid at the same moment its slot is moved** could keep the old entry window. Not seen; found
+    by reading the code.
 
 ### M5 progress
 

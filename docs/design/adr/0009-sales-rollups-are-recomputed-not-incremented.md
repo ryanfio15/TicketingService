@@ -89,11 +89,9 @@ unchanged and still met, because reports read the rollup table either way.
   voids need the reason and the actor on each row, which a daily total cannot carry, and the
   volume is a rounding error next to sales. If redemption reporting ever becomes a hot path it
   gets the same treatment as sales.
-- **A single time zone per organization.** Day boundaries come from the first venue's IANA
-  identifier, which is correct for the common case and wrong for a multi-region operator. The
-  honest fix is a venue filter on every report, which changes the API contract.
-- **Discounts, fees and tax are stored as zero.** The rollup has columns for them and the sales
-  report returns them, but the recompute writes zeros: the figures live inside each order line's
-  frozen `Breakdown` JSON (invariant 4), and shredding that JSON in the aggregation is a larger
-  piece of work than this slice. Gross and net are real. Recorded as outstanding rather than
-  dropped from the response, because a partner statement will eventually need the split.
+- ~~A single time zone per organization.~~ **Fixed 2026-12-27.** Each venue's sales fall on that
+  venue's own days, and reports accept a `venueId`.
+- ~~Discounts, fees and tax are stored as zero.~~ **Fixed 2026-12-27.** They are read from each line's
+  frozen breakdown, and gross is worked back from net, so gross - discounts + fees + tax is always
+  exactly net. Gross used to include discounts, fees and tax, so it reads differently now. A line added
+  by an exchange has no breakdown and counts entirely as gross.
