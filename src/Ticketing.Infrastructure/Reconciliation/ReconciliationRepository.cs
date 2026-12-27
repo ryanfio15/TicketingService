@@ -98,12 +98,13 @@ internal sealed class ReconciliationRepository(
                     pool.SlotId,
                     pool.ChannelId,
                     pool.Sold,
+
+                    // Not Exchanged: an exchange puts the units it takes back on sale.
                     LiveTickets = context.Tickets
                         .IgnoreQueryFilters()
                         .Count(t => t.SlotId == pool.SlotId
                             && (t.Status == TicketStatus.Issued
-                                || t.Status == TicketStatus.Redeemed
-                                || t.Status == TicketStatus.Exchanged)),
+                                || t.Status == TicketStatus.Redeemed)),
                 })
             .Where(row => row.Sold != row.LiveTickets)
             .ToListAsync(cancellationToken)

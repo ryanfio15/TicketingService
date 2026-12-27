@@ -66,6 +66,10 @@ public sealed record SetChannelCatalogRequest(
     ChannelCatalogMode CatalogMode,
     IReadOnlyList<Guid>? ProductIds);
 
+/// <summary>Request to link a channel to the partner that sells through it.</summary>
+/// <param name="PartnerId">The partner. Must belong to the caller's organization.</param>
+public sealed record SetChannelPartnerRequest(Guid PartnerId);
+
 /// <summary>A channel as returned by the API.</summary>
 /// <param name="Id">Identity. This is the value a token's <c>channel_id</c> claim carries.</param>
 /// <param name="Name">Display name.</param>

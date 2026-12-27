@@ -188,6 +188,15 @@ internal sealed class ReportingRepository(ISqlConnectionFactory connections) : I
                 WHERE t.OrganizationId = @OrganizationId AND t.Status = 'Voided'
                 GROUP BY t.OrderLineId
             ),
+            -- An exchange adds its replacement as a new line on the same order. What was given up
+            -- comes off the line it was sold on, at the price the exchange credited, so the lines
+            -- add up to what the buyer paid.
+            SurrenderedByLine AS (
+                SELECT t.OrderLineId, COUNT(*) AS Units
+                FROM Tickets t
+                WHERE t.OrganizationId = @OrganizationId AND t.Status = 'Exchanged'
+                GROUP BY t.OrderLineId
+            ),
             VenueZones AS ({VenueZones}),
             Buckets AS (
                 SELECT
@@ -196,13 +205,13 @@ internal sealed class ReportingRepository(ISqlConnectionFactory connections) : I
                     l.SlotId,
                     o.ChannelId,
                     l.TicketTypeId,
-                    l.Quantity AS Units,
+                    k.Units,
                     -- Net taken apart, so gross - discounts + fees + tax always comes back to it.
-                    l.LineTotal + (b.Discount - b.Fee - b.Tax) * l.Quantity AS Gross,
-                    b.Discount * l.Quantity AS Discounts,
-                    b.Fee * l.Quantity AS Fees,
-                    b.Tax * l.Quantity AS Tax,
-                    l.LineTotal AS Net,
+                    k.Price + (b.Discount - b.Fee - b.Tax) * k.Units AS Gross,
+                    b.Discount * k.Units AS Discounts,
+                    b.Fee * k.Units + k.ExchangeFee AS Fees,
+                    b.Tax * k.Units AS Tax,
+                    k.Price + k.ExchangeFee AS Net,
                     ISNULL(r.Refunded, 0) AS Refunded,
                     ISNULL(v.VoidedUnits, 0) AS VoidedUnits,
                     l.Currency
@@ -217,6 +226,20 @@ internal sealed class ReportingRepository(ISqlConnectionFactory connections) : I
                 CROSS APPLY ({Breakdown}) b
                 LEFT JOIN RefundsByLine r ON r.OrderLineId = l.Id
                 LEFT JOIN VoidsByLine v ON v.OrderLineId = l.Id
+                LEFT JOIN SurrenderedByLine x ON x.OrderLineId = l.Id
+
+                -- The exchange that added this line, if one did: they share the hold.
+                LEFT JOIN Exchanges e
+                    ON  e.OrganizationId = o.OrganizationId
+                    AND e.OrderId = o.Id
+                    AND e.HoldId = l.HoldId
+                    AND e.Status = 'Applied'
+                CROSS APPLY (
+                    SELECT
+                        l.Quantity - ISNULL(x.Units, 0) AS Units,
+                        l.LineTotal - l.UnitPrice * ISNULL(x.Units, 0) AS Price,
+                        ISNULL(e.Fee, 0) AS ExchangeFee
+                ) k
                 WHERE o.OrganizationId = @OrganizationId
                   AND o.ConfirmedAt IS NOT NULL
                   AND d.Day BETWEEN @FromDay AND @ToDay
@@ -238,7 +261,10 @@ internal sealed class ReportingRepository(ISqlConnectionFactory connections) : I
                 MIN(Currency) AS Currency
             INTO #Rollups
             FROM Buckets
-            GROUP BY Day, ProductId, SlotId, ChannelId, TicketTypeId;
+            GROUP BY Day, ProductId, SlotId, ChannelId, TicketTypeId
+
+            -- A sale exchanged away entirely leaves nothing to report here.
+            HAVING SUM(Units) <> 0 OR SUM(Net) <> 0 OR SUM(Refunded) <> 0 OR SUM(VoidedUnits) <> 0;
 
             BEGIN TRANSACTION;
 
@@ -527,7 +553,7 @@ internal sealed class ReportingRepository(ISqlConnectionFactory connections) : I
             OUTER APPLY (
                 SELECT COUNT(*) AS LiveTickets
                 FROM Tickets t
-                WHERE t.SlotId = p.SlotId AND t.Status IN ('Issued', 'Redeemed', 'Exchanged')
+                WHERE t.SlotId = p.SlotId AND t.Status IN ('Issued', 'Redeemed')
             ) t
             WHERE p.OrganizationId = @OrganizationId
               AND CAST(s.StartsAt AT TIME ZONE 'UTC' AT TIME ZONE z.Zone AS date)

@@ -310,14 +310,18 @@ Found 2026-12-27 while closing the items above:
 24. ~~One unresponsive partner could stop everyone's webhooks.~~ **Fixed.** A timeout ended the whole pass,
     and all partners shared one circuit breaker. Each now has its own.
 25. ~~Everybody signed in through the same app shared one rate limit.~~ **Fixed** (ADR 0010, amended).
-26. **No API links a channel to a partner.** Only tests call `Channel.AssignToPartner`, so a partner set up
-    through the API receives no webhooks and its token has no channel. Needs a new API field, which is the
-    maintainer's decision.
-27. **Exchanged orders count twice in sales reports.** The original line and its replacement are both
-    added up: exchanging one 25.00 ticket reports 2 units and 50.00. Partner statements read the same
-    figures. How finance wants an exchange shown is the maintainer's decision.
+26. ~~No API links a channel to a partner.~~ **Fixed:** `PUT /channels/{id}/partner`. A partner has one
+    channel, because its token can only carry one. The link can be corrected until the channel has
+    orders or the partner has credentials. Link first, then issue credentials.
+27. ~~Exchanged orders count twice in sales reports.~~ **Fixed** (ADR 0009, amended). The daily
+    reconciliation and the utilization report had the same fault: they counted surrendered tickets as
+    live, so every exchange would have raised a false finding once its slot had started.
 28. **An order paid at the same moment its slot is moved** could keep the old entry window. Not seen; found
     by reading the code.
+29. **An exchange into a cheaper ticket does not refund the difference.** Spec section 11 says it is
+    returned. `ExchangeService` lowers the order total and moves no money. Found by reading the code.
+30. **Slots with a channel allotment will raise false reconciliation findings.** Each pool's sold count is
+    compared with every ticket of the slot, not with its own. Found by reading the code.
 
 ### M5 progress
 

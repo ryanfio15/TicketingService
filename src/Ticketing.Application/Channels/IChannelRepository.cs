@@ -56,6 +56,22 @@ public interface IChannelRepository
         IReadOnlyCollection<Guid> productIds,
         CancellationToken cancellationToken);
 
+    /// <summary>Whether a partner is linked to any channel other than this one.</summary>
+    /// <param name="partnerId">The partner.</param>
+    /// <param name="channelId">The channel to ignore.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>True when the partner already has another channel.</returns>
+    Task<bool> PartnerHasOtherChannelAsync(
+        Guid partnerId,
+        Guid channelId,
+        CancellationToken cancellationToken);
+
+    /// <summary>Whether any order was ever placed through a channel.</summary>
+    /// <param name="channelId">The channel.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>True when there is at least one order, paid or not.</returns>
+    Task<bool> HasOrdersAsync(Guid channelId, CancellationToken cancellationToken);
+
     /// <summary>
     /// Reads a channel's selling policy for a caller confined to it, bypassing no filter.
     /// </summary>

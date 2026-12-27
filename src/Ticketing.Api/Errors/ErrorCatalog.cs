@@ -323,6 +323,8 @@ public static class ErrorCatalog
         [ChannelErrors.PartnerRequired.Code] = HttpStatusCode.UnprocessableEntity,
         [ChannelErrors.PartnerRequiresPartnerType.Code] = HttpStatusCode.UnprocessableEntity,
         [ChannelErrors.CodeTaken.Code] = HttpStatusCode.Conflict,
+        [ChannelErrors.PartnerHasChannel.Code] = HttpStatusCode.Conflict,
+        [ChannelErrors.PartnerFixed.Code] = HttpStatusCode.Conflict,
 
         // Absent, or named by a token belonging to another tenant. 404 either way: saying
         // "forbidden" would confirm that a channel with that id exists somewhere.
