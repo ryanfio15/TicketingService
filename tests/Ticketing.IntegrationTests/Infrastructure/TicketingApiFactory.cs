@@ -127,6 +127,14 @@ public sealed class TicketingApiFactory : WebApplicationFactory<Program>
         }
     }
 
+    /// <summary>Starts the API host now, rather than when a test first needs it.</summary>
+    /// <remarks>
+    /// Call it before running tasks in parallel. Otherwise the first task starts the host while the
+    /// rest block on <see cref="Services"/>, holding every thread-pool thread. Starting the host and
+    /// opening SQL connections both need one, so everything stalls until connections time out.
+    /// </remarks>
+    public void StartHost() => _ = Services;
+
     /// <summary>Mints a signed token for the given claims.</summary>
     /// <param name="organizationId">Value of the org_id claim, if any.</param>
     /// <param name="roles">Realm roles to include.</param>

@@ -34,7 +34,11 @@ public sealed class PromoCodeLimitTests : IAsyncLifetime
         _factory.ConfigurationOverrides["ConnectionStrings:Ticketing"] = fixture.ConnectionString;
     }
 
-    public async ValueTask InitializeAsync() => await SeedAsync();
+    public async ValueTask InitializeAsync()
+    {
+        _factory.StartHost();
+        await SeedAsync();
+    }
 
     public async ValueTask DisposeAsync() => await _factory.DisposeAsync();
 

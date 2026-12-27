@@ -34,7 +34,11 @@ public sealed class AllotmentTests : IAsyncLifetime
         _factory.ConfigurationOverrides["ConnectionStrings:Ticketing"] = fixture.ConnectionString;
     }
 
-    public ValueTask InitializeAsync() => ValueTask.CompletedTask;
+    public ValueTask InitializeAsync()
+    {
+        _factory.StartHost();
+        return ValueTask.CompletedTask;
+    }
 
     public async ValueTask DisposeAsync() => await _factory.DisposeAsync();
 
