@@ -17,8 +17,7 @@ namespace Ticketing.Worker.Webhooks;
 /// Both halves run in one job but as two passes. Fan-out writes the rows that record what is
 /// owed; dispatch attempts them. Keeping them in one job keeps the ordering obvious — an event
 /// fanned out this pass is attempted in the same pass — while keeping them as separate passes
-/// means a subscriber that times out delays only the attempts after it, not the recording of what
-/// everybody else is owed.
+/// means a subscriber that times out never delays the recording of what everybody is owed.
 ///
 /// The job declares no tenant. Both passes run for every organization at once and carry the
 /// organization on each row, so the EF query filters are bypassed explicitly in the repository
@@ -45,23 +44,43 @@ internal sealed partial class WebhookDeliveryJob(
     protected override async Task RunPassAsync(CancellationToken cancellationToken)
     {
         var settings = options.Value;
-        await using var scope = services.CreateAsyncScope();
+        var limits = new WebhookDispatchLimits(
+            settings.DispatchBatchSize,
+            settings.PartnerBatchSize,
+            settings.Concurrency,
+            settings.PartnerConcurrency);
 
-        var fanOut = scope.ServiceProvider.GetRequiredService<WebhookFanOutService>();
-        var dispatch = scope.ServiceProvider.GetRequiredService<WebhookDispatchService>();
+        bool hasMore;
 
-        var fannedOut = await fanOut
-            .FanOutAsync(settings.FanOutBatchSize, cancellationToken)
-            .ConfigureAwait(false);
+        // Keeps going while full batches are waiting, so a burst clears as fast as partners take it
+        // instead of one batch per tick.
+        do
+        {
+            // A scope each, so the context does not go on tracking every row already handled.
+            await using var scope = services.CreateAsyncScope();
 
+            var fannedOut = await scope.ServiceProvider
+                .GetRequiredService<WebhookFanOutService>()
+                .FanOutAsync(settings.FanOutBatchSize, cancellationToken)
+                .ConfigureAwait(false);
+
+            var attempted = await scope.ServiceProvider
+                .GetRequiredService<WebhookDispatchService>()
+                .DispatchAsync(limits, cancellationToken)
+                .ConfigureAwait(false);
+
+            Report(fannedOut, attempted);
+            hasMore = fannedOut.HasMore || attempted.HasMore;
+        }
+        while (hasMore);
+    }
+
+    private void Report(WebhookFanOutBatch fannedOut, WebhookDispatchBatch attempted)
+    {
         if (fannedOut.DeliveriesCreated > 0)
         {
             DeliveriesCreated(logger, fannedOut.DeliveriesCreated, fannedOut.EventsConsidered);
         }
-
-        var attempted = await dispatch
-            .DispatchAsync(settings.DispatchBatchSize, cancellationToken)
-            .ConfigureAwait(false);
 
         if (attempted.Attempted > 0)
         {
@@ -79,7 +98,6 @@ internal sealed partial class WebhookDeliveryJob(
             DeadLettered(logger, attempted.DeadLettered);
         }
     }
-
     [LoggerMessage(
         EventId = 1500,
         Level = LogLevel.Information,

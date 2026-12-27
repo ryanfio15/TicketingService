@@ -32,5 +32,10 @@ internal sealed class OutboxMessageConfiguration : IEntityTypeConfiguration<Outb
         builder.HasIndex(nameof(OutboxMessage.DispatchedAt), TableShapes.SequenceColumn)
             .HasDatabaseName("IX_OutboxMessages_Pending")
             .HasFilter("[DispatchedAt] IS NULL");
+
+        // The same for webhook fan-out, which looks for waiting events every couple of seconds.
+        builder.HasIndex(m => new { m.Type, m.OccurredAt })
+            .HasDatabaseName("IX_OutboxMessages_AwaitingFanOut")
+            .HasFilter("[WebhooksFannedOutAt] IS NULL");
     }
 }

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
+using Polly;
 using Ticketing.Application.Webhooks;
 
 namespace Ticketing.Infrastructure.Webhooks;
@@ -74,6 +75,12 @@ internal sealed class HttpWebhookSender(HttpClient httpClient, TimeProvider time
             // Unreachable, DNS failure, TLS refusal. An expected outcome that schedules a retry
             // rather than an exception the job must catch to stay alive.
             return new WebhookSendResult(false, null, ex.Message);
+        }
+        catch (ExecutionRejectedException ex)
+        {
+            // The resilience handler's own exceptions, which do not derive from the ones above: the
+            // attempt timed out, or this subscriber's circuit breaker is open.
+            return new WebhookSendResult(false, null, $"The subscriber is not answering: {ex.Message}");
         }
         catch (TaskCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {

@@ -4,6 +4,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Http;
+using Microsoft.Extensions.Http.Resilience;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using StackExchange.Redis;
@@ -232,7 +233,9 @@ public static class DependencyInjection
         services
             .AddHttpClient(
                 HttpWebhookSender.HttpClientName,
-                client => client.Timeout = TimeSpan.FromSeconds(10))
+                // Longer than an attempt, so the handler's timeout is the one that fires and its
+                // circuit breaker counts it.
+                client => client.Timeout = TimeSpan.FromSeconds(30))
             .AddStandardResilienceHandler(resilience =>
             {
                 // The handler does not retry. Retrying here would burn attempts inside one
@@ -244,7 +247,14 @@ public static class DependencyInjection
                 resilience.AttemptTimeout.Timeout = TimeSpan.FromSeconds(10);
                 resilience.TotalRequestTimeout.Timeout = TimeSpan.FromSeconds(30);
                 resilience.CircuitBreaker.SamplingDuration = TimeSpan.FromSeconds(30);
-            });
+                resilience.CircuitBreaker.MinimumThroughput = 10;
+                resilience.CircuitBreaker.FailureRatio = 0.5;
+                resilience.CircuitBreaker.BreakDuration = TimeSpan.FromSeconds(30);
+            })
+
+            // A circuit breaker for each partner's server. A shared one would let a single broken
+            // endpoint stop deliveries to everybody.
+            .SelectPipelineByAuthority();
 
         // Selected by configuration, as the payment gateway is, and for the same reason: the
         // retry, backoff and dead-letter rules cannot be exercised against a real endpoint

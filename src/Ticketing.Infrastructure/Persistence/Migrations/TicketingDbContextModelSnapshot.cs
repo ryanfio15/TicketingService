@@ -728,6 +728,10 @@ namespace Ticketing.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("IX_OutboxMessages_Pending")
                         .HasFilter("[DispatchedAt] IS NULL");
 
+                    b.HasIndex("Type", "OccurredAt")
+                        .HasDatabaseName("IX_OutboxMessages_AwaitingFanOut")
+                        .HasFilter("[WebhooksFannedOutAt] IS NULL");
+
                     b.ToTable("OutboxMessages", (string)null);
                 });
 

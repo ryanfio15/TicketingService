@@ -1,5 +1,4 @@
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
 using Ticketing.Application.Webhooks;
 using Ticketing.Domain.Messaging;
 using Ticketing.Domain.Partners;
@@ -17,10 +16,8 @@ namespace Ticketing.Infrastructure.Webhooks;
 /// aggregate, so nothing downstream has to guess (ADR 0007).
 /// </remarks>
 /// <param name="context">The write-side context.</param>
-/// <param name="logger">Diagnostics.</param>
-internal sealed partial class WebhookDeliveryRepository(
-    TicketingDbContext context,
-    ILogger<WebhookDeliveryRepository> logger) : IWebhookDeliveryRepository
+internal sealed class WebhookDeliveryRepository(TicketingDbContext context)
+    : IWebhookDeliveryRepository
 {
     /// <inheritdoc />
     public async Task<IReadOnlyList<OutboxMessage>> ListAwaitingFanOutAsync(
@@ -86,57 +83,61 @@ internal sealed partial class WebhookDeliveryRepository(
     }
 
     /// <inheritdoc />
-    public async Task<int> AddFanOutAsync(
-        OutboxMessage message,
-        IReadOnlyCollection<WebhookDelivery> deliveries,
-        DateTimeOffset now,
+    public async Task<IReadOnlySet<(Guid PartnerId, Guid OutboxMessageId)>> ListExistingAsync(
+        IReadOnlyCollection<Guid> partnerIds,
+        IReadOnlyCollection<Guid> outboxMessageIds,
         CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(message);
-        ArgumentNullException.ThrowIfNull(deliveries);
+        if (partnerIds.Count == 0)
+        {
+            return new HashSet<(Guid, Guid)>();
+        }
 
+        var rows = await context.WebhookDeliveries
+            .AsNoTracking()
+            .IgnoreQueryFilters()
+            .Where(d => partnerIds.Contains(d.PartnerId)
+                && outboxMessageIds.Contains(d.OutboxMessageId))
+            .Select(d => new { d.PartnerId, d.OutboxMessageId })
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        return rows.Select(row => (row.PartnerId, row.OutboxMessageId)).ToHashSet();
+    }
+
+    /// <inheritdoc />
+    public Task SaveFanOutAsync(
+        IReadOnlyCollection<WebhookDelivery> deliveries,
+        CancellationToken cancellationToken)
+    {
         context.WebhookDeliveries.AddRange(deliveries);
-        message.MarkWebhooksFannedOut(now);
 
-        try
-        {
-            await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-
-            return deliveries.Count;
-        }
-        catch (DbUpdateException ex) when (IsDuplicate(ex))
-        {
-            // The unique index on (PartnerId, OutboxMessageId) rejected a second copy, which is
-            // the fan-out being idempotent rather than a fault. Expected after a crash between
-            // the inserts and the watermark update.
-            FanOutAlreadyDone(logger, message.Id);
-
-            foreach (var entry in context.ChangeTracker.Entries<WebhookDelivery>().ToList())
-            {
-                entry.State = EntityState.Detached;
-            }
-
-            return 0;
-        }
+        return context.SaveChangesAsync(cancellationToken);
     }
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<WebhookDelivery>> ListDueAsync(
         DateTimeOffset now,
         int limit,
+        int partnerLimit,
         CancellationToken cancellationToken) =>
-        await context.WebhookDeliveries
+        await context.Partners
             .IgnoreQueryFilters()
-            .Where(d => d.Status == WebhookDeliveryStatus.Pending && d.NextAttemptAt <= now)
+            .SelectMany(p => context.WebhookDeliveries
+                .Where(d => d.OrganizationId == p.OrganizationId
+                    && d.PartnerId == p.Id
+                    && d.Status == WebhookDeliveryStatus.Pending
+                    && d.NextAttemptAt <= now)
+                .OrderBy(d => d.CreatedAt)
+                .Take(partnerLimit))
             .OrderBy(d => d.NextAttemptAt)
             .Take(limit)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
 
     /// <inheritdoc />
-    public Task SaveAttemptAsync(WebhookDelivery delivery, CancellationToken cancellationToken) =>
+    public Task SaveAttemptsAsync(CancellationToken cancellationToken) =>
         context.SaveChangesAsync(cancellationToken);
-
     /// <inheritdoc />
     public Task<WebhookDelivery?> GetAsync(
         Guid organizationId,
@@ -171,16 +172,4 @@ internal sealed partial class WebhookDeliveryRepository(
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
     }
-
-    private static bool IsDuplicate(DbUpdateException exception) =>
-        exception.InnerException is Microsoft.Data.SqlClient.SqlException
-        {
-            Number: 2601 or 2627,
-        };
-
-    [LoggerMessage(
-        EventId = 6300,
-        Level = LogLevel.Debug,
-        Message = "Event {OutboxMessageId} was already fanned out; the duplicate was rejected.")]
-    private static partial void FanOutAlreadyDone(ILogger logger, Guid outboxMessageId);
 }
