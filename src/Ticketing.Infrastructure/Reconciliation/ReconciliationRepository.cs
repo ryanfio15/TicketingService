@@ -34,7 +34,11 @@ internal sealed class ReconciliationRepository(
             // Windowed on when the money settled, not when the intent was created: the provider's
             // ledger is a record of movement, and an intent created yesterday that settled today
             // belongs in today's comparison on both sides.
-            .Where(p => p.Status == PaymentStatus.Succeeded
+            //
+            // A refunded payment was still taken, and the provider still lists it.
+            .Where(p => (p.Status == PaymentStatus.Succeeded
+                    || p.Status == PaymentStatus.PartiallyRefunded
+                    || p.Status == PaymentStatus.Refunded)
                 && p.SettledAt >= from
                 && p.SettledAt < to)
             .Select(p => new RecordedSettlement(

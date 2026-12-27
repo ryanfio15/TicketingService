@@ -10,9 +10,11 @@ using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Inventory;
 using Ticketing.Domain.Orders;
+using Ticketing.Domain.Payments;
 using Ticketing.Domain.Tickets;
 using Ticketing.Domain.Webhooks;
 using Ticketing.Infrastructure.Payments;
+using Ticketing.Infrastructure.Persistence;
 using Ticketing.IntegrationTests.Infrastructure;
 
 namespace Ticketing.IntegrationTests.Orders;
@@ -163,6 +165,128 @@ public sealed class ExchangeFlowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Exchange_IntoACheaperTicket_RefundsTheDifferenceOnce()
+    {
+        using var client = CreateClient(Roles.Support);
+        var (orderId, ticketIds) = await BuyAsync(client, quantity: 1);
+        var childId = await AddTicketTypeAsync(10.00m);
+
+        using var response = await PostExchangeAsync(
+            client, orderId, ticketIds, _targetSlotId, childId);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        var exchange = (await response.Content.ReadTicketingJsonAsync<ExchangeResponse>(Token))!;
+        exchange.Difference.Amount.ShouldBe("-15.00");
+
+        await using (var context = _fixture.CreateContext(Tenant()))
+        {
+            var refund = await context.Refunds.AsNoTracking()
+                .SingleAsync(r => r.OrderId == orderId, Token);
+            refund.Amount.ShouldBe(15.00m);
+            refund.Status.ShouldBe(RefundStatus.Succeeded);
+
+            (await PaymentAsync(context, orderId)).RefundedAmount.ShouldBe(15.00m);
+
+            var order = await context.Orders.AsNoTracking().SingleAsync(o => o.Id == orderId, Token);
+            order.Total.ShouldBe(10.00m);
+            order.RefundedAmount.ShouldBe(0m, "the total already came down by the difference");
+
+            (await context.OutboxMessages.AsNoTracking()
+                .CountAsync(m => m.Type == WebhookEventTypes.OrderRefunded, Token)).ShouldBe(1);
+        }
+
+        // What is left is the replacement's own price, and it can still be refunded in full.
+        using var rest = await PostRefundAsync(client, orderId, exchange.IssuedTicketIds);
+        rest.StatusCode.ShouldBe(HttpStatusCode.Created);
+
+        await using var after = _fixture.CreateContext(Tenant());
+        (await PaymentAsync(after, orderId)).RefundedAmount.ShouldBe(25.00m);
+        (await after.Orders.AsNoTracking().SingleAsync(o => o.Id == orderId, Token))
+            .Status.ShouldBe(OrderStatus.Refunded);
+    }
+
+    [Fact]
+    public async Task Exchange_WhenTheProviderRefusesTheRefund_StillAppliesAndQueuesItForFinance()
+    {
+        using var client = CreateClient(Roles.Support);
+        var (orderId, ticketIds) = await BuyAsync(client, quantity: 1);
+        var childId = await AddTicketTypeAsync(10.00m);
+
+        FakePaymentGateway.RefuseRefunds = true;
+
+        try
+        {
+            using var response = await PostExchangeAsync(
+                client, orderId, ticketIds, _targetSlotId, childId);
+            response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        }
+        finally
+        {
+            FakePaymentGateway.RefuseRefunds = false;
+        }
+
+        await using var context = _fixture.CreateContext(Tenant());
+        (await context.Refunds.AsNoTracking().SingleAsync(r => r.OrderId == orderId, Token))
+            .Status.ShouldBe(RefundStatus.Failed);
+    }
+
+    [Fact]
+    public async Task Exchange_OwingMoreThanTheCallerMayRefund_ChangesNothing()
+    {
+        // Support may give back up to 500. An exchange must not be the way around that.
+        using var client = CreateClient(Roles.Support);
+        var premiumId = await AddTicketTypeAsync(600.00m);
+        var childId = await AddTicketTypeAsync(10.00m);
+        var (orderId, ticketIds) = await BuyAsync(client, quantity: 1, premiumId);
+
+        using (var response = await PostExchangeAsync(
+            client, orderId, ticketIds, _targetSlotId, childId))
+        {
+            response.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+            (await response.Content.ReadTicketingJsonAsync<ProblemDocument>(Token))!
+                .Code.ShouldBe(RefundErrors.ExceedsAuthority.Code);
+        }
+
+        await using (var context = _fixture.CreateContext(Tenant()))
+        {
+            (await context.Tickets.AsNoTracking().SingleAsync(t => t.Id == ticketIds[0], Token))
+                .Status.ShouldBe(TicketStatus.Issued);
+            (await context.InventoryPools.AsNoTracking()
+                .SingleAsync(p => p.SlotId == _targetSlotId, Token)).Held.ShouldBe(0);
+        }
+
+        using var finance = CreateClient(Roles.Finance);
+        using var allowed = await PostExchangeAsync(
+            finance, orderId, ticketIds, _targetSlotId, childId);
+        allowed.StatusCode.ShouldBe(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task Refund_AfterAToppedUpExchange_GoesAgainstTheOriginalPayment()
+    {
+        using var client = CreateClient(Roles.Support);
+        var (orderId, ticketIds) = await BuyAsync(client, quantity: 1);
+        await SetExchangeFeeAsync(7.50m);
+
+        using var response = await PostExchangeAsync(client, orderId, ticketIds, _targetSlotId);
+        var exchange = (await response.Content.ReadTicketingJsonAsync<ExchangeResponse>(Token))!;
+        await SettleTopUpAsync(exchange.Id);
+
+        Guid replacementId;
+        await using (var context = _fixture.CreateContext(Tenant()))
+        {
+            replacementId = (await context.Tickets.AsNoTracking()
+                .SingleAsync(t => t.ExchangedFromTicketId == ticketIds[0], Token)).Id;
+        }
+
+        using var refunded = await PostRefundAsync(client, orderId, [replacementId]);
+        refunded.StatusCode.ShouldBe(HttpStatusCode.Created);
+
+        await using var after = _fixture.CreateContext(Tenant());
+        (await PaymentAsync(after, orderId)).RefundedAmount.ShouldBe(25.00m);
+    }
+
+    [Fact]
     public async Task Exchange_IntoAFullSlot_IsRefusedAndChangesNothing()
     {
         // Spec section 11 step 1: no inventory answers 409 with the originals untouched.
@@ -234,6 +358,45 @@ public sealed class ExchangeFlowTests : IAsyncLifetime
         return slot.Id;
     }
 
+    private async Task<Guid> AddTicketTypeAsync(decimal price)
+    {
+        await using var context = _fixture.CreateContext(Tenant());
+
+        var type = TicketType.Create(
+            _organizationId,
+            _productId,
+            $"T{price:0}",
+            $"Priced {price:0}",
+            Money.Of(price, Currency.Usd),
+            1,
+            50).Value;
+
+        context.TicketTypes.Add(type);
+        await context.SaveChangesAsync(Token);
+
+        return type.Id;
+    }
+
+    private static Task<Payment> PaymentAsync(TicketingDbContext context, Guid orderId) =>
+        context.Payments.AsNoTracking().SingleAsync(
+            p => p.OrderId == orderId && p.Purpose == PaymentPurpose.OrderCheckout, Token);
+
+    private static async Task<HttpResponseMessage> PostRefundAsync(
+        HttpClient client,
+        Guid orderId,
+        IReadOnlyList<Guid> ticketIds)
+    {
+        using var request = new HttpRequestMessage(
+            HttpMethod.Post, $"/api/v1/orders/{orderId}/refunds")
+        {
+            Content = JsonContent.Create(new RefundRequest(ticketIds, "buyer cancelled")),
+        };
+
+        request.Headers.Add("Idempotency-Key", Guid.CreateVersion7().ToString());
+
+        return await client.SendAsync(request, Token);
+    }
+
     private async Task SetExchangeFeeAsync(decimal fee)
     {
         await using var context = _fixture.CreateContext(Tenant());
@@ -293,10 +456,12 @@ public sealed class ExchangeFlowTests : IAsyncLifetime
 
     private async Task<(Guid OrderId, IReadOnlyList<Guid> TicketIds)> BuyAsync(
         HttpClient client,
-        int quantity)
+        int quantity,
+        Guid? ticketTypeId = null)
     {
         var cart = await CheckoutHelper.CreateCartAsync(client, Token);
-        await CheckoutHelper.AddItemAsync(client, cart, _slotId, _adultId, quantity, Token);
+        await CheckoutHelper.AddItemAsync(
+            client, cart, _slotId, ticketTypeId ?? _adultId, quantity, Token);
         var orderId = await CheckoutHelper.CheckoutAsync(client, cart, Token);
 
         string providerRef;
@@ -335,14 +500,16 @@ public sealed class ExchangeFlowTests : IAsyncLifetime
         HttpClient client,
         Guid orderId,
         IReadOnlyList<Guid> ticketIds,
-        Guid targetSlotId)
+        Guid targetSlotId,
+        Guid? ticketTypeId = null)
     {
         var request = new HttpRequestMessage(
             HttpMethod.Post,
             $"/api/v1/orders/{orderId}/exchanges")
         {
             Content = JsonContent.Create(
-                new ExchangeRequest(ticketIds, targetSlotId, _adultId, "buyer asked to move")),
+                new ExchangeRequest(
+                    ticketIds, targetSlotId, ticketTypeId ?? _adultId, "buyer asked to move")),
         };
 
         request.Headers.Add("Idempotency-Key", Guid.CreateVersion7().ToString());

@@ -105,7 +105,7 @@ public interface IPaymentRepository
     /// <param name="payment">The payment to add.</param>
     void Add(Payment payment);
 
-    /// <summary>Loads an order's payment, for modification.</summary>
+    /// <summary>Loads the payment an order was bought with, not an exchange top-up, for modification.</summary>
     /// <param name="orderId">The order.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>The tracked payment, or null.</returns>

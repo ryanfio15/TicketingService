@@ -590,8 +590,9 @@ Found by reading the code, and not yet reproduced by a test.
    The k6 scripts exist but have never been run.
 3. **`/openapi/v1.json` is public in every environment.** `/docs` is available only in Development
    and Testing.
-4. **An exchange into a cheaper ticket does not refund the difference.** The order total goes down, but
-   no money is returned. Refund it by hand in the payment provider until this is fixed.
+4. **A refund cannot exceed the original payment.** After an exchange with a top-up, the ticket can be
+   worth more than that payment. Refunding it then fails and waits for finance, who must refund the
+   original payment and the top-up separately in the payment provider.
 
 Functional gaps are tracked in [docs/progress.md](docs/progress.md).
 

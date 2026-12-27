@@ -366,6 +366,7 @@ public static class DependencyInjection
         services.AddScoped<PaymentWebhookService>();
         services.AddScoped<OrderReconciler>();
         services.AddScoped<IRefundRepository, RefundRepository>();
+        services.AddScoped<RefundSettlement>();
         services.AddScoped<RefundService>();
         services.AddScoped<IExchangeRepository, ExchangeRepository>();
         services.AddScoped<ExchangeService>();

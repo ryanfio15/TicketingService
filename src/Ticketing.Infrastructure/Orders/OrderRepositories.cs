@@ -119,7 +119,9 @@ internal sealed class PaymentRepository(TicketingDbContext context) : IPaymentRe
             // paid order: money kept, seats released, no refund. The order id comes from the
             // worker's own stale-order scan, never from a client.
             .IgnoreQueryFilters()
-            .FirstOrDefaultAsync(p => p.OrderId == orderId, cancellationToken);
+            .FirstOrDefaultAsync(
+                p => p.OrderId == orderId && p.Purpose == PaymentPurpose.OrderCheckout,
+                cancellationToken);
 
     /// <inheritdoc />
     public Task<Payment?> GetByProviderRefAsync(

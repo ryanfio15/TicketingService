@@ -32,6 +32,9 @@ namespace Ticketing.Application.Orders;
 /// <param name="tickets">Ticket persistence.</param>
 /// <param name="exchanges">Exchange persistence.</param>
 /// <param name="payments">Payment persistence, for a top-up.</param>
+/// <param name="refunds">Refund persistence, for a cheaper replacement.</param>
+/// <param name="settlement">Sends a recorded refund to the provider.</param>
+/// <param name="authority">How much the caller's role may give back.</param>
 /// <param name="slots">Slot lookup.</param>
 /// <param name="products">Product lookup, for the exchange fee.</param>
 /// <param name="inventory">Holds and counter movements.</param>
@@ -47,6 +50,9 @@ public sealed class ExchangeService(
     ITicketRepository tickets,
     IExchangeRepository exchanges,
     IPaymentRepository payments,
+    IRefundRepository refunds,
+    RefundSettlement settlement,
+    IRefundAuthority authority,
     ISlotRepository slots,
     IProductRepository products,
     IInventoryRepository inventory,
@@ -194,6 +200,16 @@ public sealed class ExchangeService(
             return Result<ExchangeResponse>.Failure(exchange.Error);
         }
 
+        if (exchange.Value.Difference < 0m && !authority.MayApprove(-exchange.Value.Difference))
+        {
+            // The same limit as a refund, or an exchange would be the way around it.
+            await inventory
+                .ReleaseHoldAsync(placed.HoldId, order.OrganizationId, cancellationToken)
+                .ConfigureAwait(false);
+
+            return Result<ExchangeResponse>.Failure(RefundErrors.ExceedsAuthority);
+        }
+
         foreach (var ticket in surrendered)
         {
             exchange.Value.Surrender(ticket.Id);
@@ -202,8 +218,8 @@ public sealed class ExchangeService(
         exchanges.Add(exchange.Value);
         await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
-        // Step 3. Owing nothing is the common case and finishes here; owing money hands the
-        // buyer back to the payment saga and finishes on the webhook.
+        // Step 3. Owing nothing is the common case and finishes here, as does being owed money;
+        // owing it hands the buyer back to the payment saga and finishes on the webhook.
         if (exchange.Value.Difference <= 0m)
         {
             var applied = await ApplyAsync(exchange.Value, cancellationToken).ConfigureAwait(false);
@@ -349,6 +365,12 @@ public sealed class ExchangeService(
 
         exchange.Apply(now);
 
+        var refund = RecordRefund(exchange, order, now);
+        if (refund.IsFailure)
+        {
+            return Result<ExchangeResponse>.Failure(refund.Error);
+        }
+
         outbox.Queue(
             exchange.OrganizationId,
             WebhookEventTypes.TicketExchanged,
@@ -368,8 +390,62 @@ public sealed class ExchangeService(
 
         await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
+        // After the commit, like any refund: a crash here leaves it Pending, and the
+        // reconciliation pass sends it.
+        if (refund.Value is { } owed)
+        {
+            await settlement.SettleAsync(owed, cancellationToken).ConfigureAwait(false);
+        }
+
         return Result<ExchangeResponse>.Success(
             ToResponse(exchange, replacements, clientSecret: null));
+    }
+
+    /// <summary>Records what a cheaper replacement owes the buyer, if anything.</summary>
+    /// <remarks>
+    /// Names no tickets and leaves <c>Order.RefundedAmount</c> alone. The order's total has already
+    /// come down by the same amount, so counting it as a refund too would take it off twice, in
+    /// reports and in what may still be refunded.
+    /// </remarks>
+    private Result<Refund?> RecordRefund(Exchange exchange, Order order, DateTimeOffset now)
+    {
+        if (exchange.Difference >= 0m)
+        {
+            return Result<Refund?>.Success(null);
+        }
+
+        var refund = Refund.Record(
+            exchange.OrganizationId,
+            order.Id,
+            $"Exchange {exchange.Id}",
+            -exchange.Difference,
+            fee: 0m,
+            exchange.Currency,
+            exchange.RequestedBy,
+            now);
+
+        if (refund.IsFailure)
+        {
+            return Result<Refund?>.Failure(refund.Error);
+        }
+
+        refunds.Add(refund.Value);
+
+        outbox.Queue(
+            exchange.OrganizationId,
+            WebhookEventTypes.OrderRefunded,
+            RefundService.RefundEvent(refund.Value, order),
+            EventAudience.Sale(order.ChannelId));
+
+        auditLog.RecordFor(
+            exchange.OrganizationId,
+            exchange.RequestedBy,
+            nameof(Refund),
+            refund.Value.Id.ToString(),
+            "Refunded",
+            after: RefundService.RefundEvent(refund.Value, order));
+
+        return Result<Refund?>.Success(refund.Value);
     }
 
     private async Task<Result<ExchangeResponse>> RequestTopUpAsync(

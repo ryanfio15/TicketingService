@@ -79,6 +79,25 @@ public sealed class ReconciliationFlowTests : IAsyncLifetime
         (await OpenFindingsAsync()).ShouldBeEmpty();
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task Payments_AfterARefund_StillAgree(int refundedTickets)
+    {
+        var purchase = await BuyAsync(quantity: 2);
+        using var support = CreateClient(Roles.Support);
+
+        using var refunded = await PostAsync(
+            support,
+            $"/api/v1/orders/{purchase.OrderId}/refunds",
+            new RefundRequest([.. purchase.TicketIds.Take(refundedTickets)], "buyer asked"));
+        refunded.StatusCode.ShouldBe(HttpStatusCode.Created);
+
+        await ReconcilePaymentsAsync();
+
+        (await OpenFindingsAsync()).ShouldBeEmpty();
+    }
+
     [Fact]
     public async Task Payments_WhenTheProviderHasNoRecord_RaisesMissingAtProvider()
     {
