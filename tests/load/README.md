@@ -47,13 +47,30 @@ $env:TOKEN = '<a staff access token>'
 k6 run tests/load/availability-read.js
 ```
 
-## What these scripts deliberately do not do
+Raise the rate limits for the run, or one test user is refused after 600 reads a minute. Set
+`RateLimiting__Policies__read__PermitLimit` and the same for `cart`, `checkout` and `redeem`.
 
-**They do not pass yet, and have not been run.** Spec §14's criterion is that they *meet* the
-targets with two instances; writing them is the part that can be done without a deployment, and
-the run itself needs a host, a load balancer and a database sized for it. Recorded as outstanding
-in `docs/progress.md` rather than implied as done — the M4 Stripe run is the precedent here, where
-walking the thing by hand found three defects a green suite had declared correct.
+`SLOT_ID` in `order-commit.js` can be several ids separated by commas, to spread orders over events.
+
+## Results
+
+FABRIC testbed, 2026-12-27: two API servers (8 cores each) behind nginx with TLS, and SQL Server on 16
+cores with 8 GB of RAM and network storage.
+
+| Measure | Target | Result |
+| --- | --- | --- |
+| Availability reads, 2,000/s for 5 min | p95 < 50 ms | **Pass:** 2.8 ms, no failures |
+| Orders, 200/s for 5 min | p95 < 300 ms | **Pass:** 69 ms, after the index fix the first run led to |
+| Orders, 500/s for 1 min | p95 < 300 ms | **Fail:** 310 to 330/s, p95 6 to 7 s, no errors |
+| Ticket scans, 200/s for 3 min (refused scans) | p95 < 100 ms | **Pass:** 4 ms |
+| Oversell, 5,000 tries for 1,000 units | 0 oversold | **Pass:** exactly 1,000 held |
+
+In the burst, requests waited inside SQL Server while its processors were about half idle. Most waited
+to write to `IdempotencyRecords`, which every cart, hold and checkout writes to twice. Synced writes to
+the disk took about 4 ms. Spreading orders over 20 events did not help. Neither did three other
+layouts of that table, and repeat runs of one layout varied from 255 to 352 orders/s. Try it with more memory
+and a faster disk before changing the design.
+## What these scripts deliberately do not do
 
 **They do not run in CI.** A load test on a shared runner measures the runner, and a threshold
 tuned until it passes there is worse than no threshold because it reads as a guarantee.

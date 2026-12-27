@@ -41,7 +41,10 @@ export const options = {
     },
   },
   thresholds: {
-    order_commit_duration: ['p(95)<300'],
+    // One per phase, so a slow burst does not hide whether the sustained rate was met.
+    'order_commit_duration{scenario:sustained}': ['p(95)<300'],
+    'order_commit_duration{scenario:burst}': ['p(95)<300'],
+    dropped_iterations: ['count<100'],
 
     // Sold-out responses are not failures: the slot has finite inventory and a load test that ran
     // long enough will exhaust it. They are counted so a run can be discarded if the fixture was
@@ -57,8 +60,12 @@ export function setup() {
   ]);
 }
 
+// One slot, or several separated by commas. Every hold on a slot updates the same inventory row, so
+// one slot measures the hottest possible event and several measure the system as a whole.
+const SLOT_IDS = SLOT_ID.split(',');
+
 export default function () {
-  const started = Date.now();
+  const slotId = SLOT_IDS[Math.floor(Math.random() * SLOT_IDS.length)];  const started = Date.now();
 
   const cart = http.post(
     `${BASE_URL}/api/v1/carts`,
@@ -74,7 +81,7 @@ export default function () {
 
   const item = http.post(
     `${BASE_URL}/api/v1/carts/${cartId}/items`,
-    JSON.stringify({ slotId: SLOT_ID, ticketTypeId: TICKET_TYPE_ID, quantity: 1 }),
+    JSON.stringify({ slotId, ticketTypeId: TICKET_TYPE_ID, quantity: 1 }),
     { headers: authHeaders({ 'Idempotency-Key': idempotencyKey() }), tags: { name: 'hold' } },
   );
 

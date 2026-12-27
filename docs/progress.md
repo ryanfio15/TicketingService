@@ -234,9 +234,8 @@ Getting that second one to pass took fixing three critical defects the suite had
 
 Everything M6 leaves open, in one place, so none of it has to be rediscovered:
 
-1. **The k6 load tests have not been run.** Spec §14's second criterion. Needs two API instances,
-   a load balancer and a sized database. The scripts are written and their thresholds encode the
-   §1 targets.
+1. **The k6 load tests have run, and one target is missed.** On FABRIC, 2026-12-27: reads, sustained
+   orders, scans and oversell pass. The 500 orders/s burst reached about 330 (`tests/load/README.md`).
 2. **A full test day has not been reconciled.** Spec §14's fourth criterion, same dependency.
 3. ~~`reports` rate limiting is a rate, not a concurrency limit.~~ **Fixed 2026-12-27.** Two at once per
    caller (ADR 0010, amended).
@@ -342,6 +341,9 @@ Found 2026-12-27 while closing the items above:
     A generated SQL script fails at `OutboxAudience`, because SQL Server checks a whole batch before
     running it and the column does not exist yet. In new migrations, wrap an `UPDATE` of a column added
     in the same migration in `EXEC(N'...')`.
+
+37. ~~Every checkout scanned the `Payments` table.~~ **Fixed.** The index was led by `OrganizationId`, and
+    the lookup does not filter on it. `Tickets` had the same index. Found by the load tests.
 
 Decided 2026-12-27: the deployment for the load tests and the reconciliation day will run on the fabric
 testbed, not Azure.
