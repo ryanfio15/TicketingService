@@ -52,7 +52,7 @@ public sealed class PartnerOnboardingTests : IAsyncLifetime
         partner.ClientId.ShouldBeNull();
 
         // 2. Its channel, assigned to the partner.
-        var channelId = await CreatePartnerChannelAsync(partner.Id);
+        var channelId = await CreatePartnerChannelAsync(admin, partner.Id);
 
         // 3. Credentials. The secret appears here and nowhere else.
         var credentials = await IssueCredentialsAsync(admin, partner.Id);
@@ -312,26 +312,33 @@ public sealed class PartnerOnboardingTests : IAsyncLifetime
     }
 
     /// <summary>Creates the partner's channel, which the credential claim is taken from.</summary>
-    private async Task<Guid> CreatePartnerChannelAsync(Guid partnerId)
+    private static async Task<Guid> CreatePartnerChannelAsync(HttpClient admin, Guid partnerId)
     {
-        await using var context = _fixture.CreateContext(Tenant());
+        using var created = await admin.PostAsJsonAsync(
+            "/api/v1/channels",
+            new CreateChannelRequest(
+                "Reseller channel",
+                "RESELLER",
+                ChannelType.Partner,
+                ChannelPaymentMode.OnAccount),
+            Token);
 
-        var channel = Channel.Create(
-            _organizationId,
-            "Reseller channel",
-            $"R{Guid.NewGuid():N}"[..16],
-            ChannelType.Partner,
-            ChannelPaymentMode.OnAccount,
-            ChannelCatalogMode.ListedOnly).Value;
+        created.StatusCode.ShouldBe(HttpStatusCode.Created);
+        var channel = (await created.Content.ReadTicketingJsonAsync<ChannelResponse>(Token))!;
 
-        channel.AssignToPartner(partnerId).IsSuccess.ShouldBeTrue();
+        using var request = new HttpRequestMessage(
+            HttpMethod.Put, $"/api/v1/channels/{channel.Id}/partner")
+        {
+            Content = JsonContent.Create(new SetChannelPartnerRequest(partnerId)),
+        };
 
-        context.Channels.Add(channel);
-        await context.SaveChangesAsync(Token);
+        request.Headers.TryAddWithoutValidation("If-Match", channel.ETag);
+
+        using var linked = await admin.SendAsync(request, Token);
+        linked.StatusCode.ShouldBe(HttpStatusCode.OK);
 
         return channel.Id;
     }
-
     private static async Task<IssuedCredentialsResponse> IssueCredentialsAsync(
         HttpClient admin,
         Guid partnerId)

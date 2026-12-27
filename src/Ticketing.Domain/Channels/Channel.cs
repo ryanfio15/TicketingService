@@ -555,6 +555,16 @@ public static class ChannelErrors
         "CHANNEL_PARTNER_REQUIRES_PARTNER_TYPE",
         "Only a Partner channel can be assigned to a partner.");
 
+    /// <summary>The partner already sells through a different channel.</summary>
+    public static readonly Error PartnerHasChannel = new(
+        "CHANNEL_PARTNER_HAS_CHANNEL",
+        "That partner already sells through another channel.");
+
+    /// <summary>The channel's partner can no longer be changed.</summary>
+    public static readonly Error PartnerFixed = new(
+        "CHANNEL_PARTNER_FIXED",
+        "This channel's partner cannot change once the channel has orders or the partner has credentials.");
+
     /// <summary>No channel with that id exists in the caller's organization.</summary>
     public static readonly Error NotFound = new(
         "CHANNEL_NOT_FOUND",

@@ -210,6 +210,61 @@ public sealed class ChannelsController(ChannelService channels) : TicketingContr
         return Ok(result.Value);
     }
 
+    /// <summary>Links a channel to the partner that sells through it.</summary>
+    /// <param name="id">The channel id.</param>
+    /// <param name="request">The partner to link.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The updated channel.</returns>
+    /// <remarks>
+    /// The partner then receives webhooks for the channel's sales, and they appear on its statement.
+    /// Link the channel before issuing the partner's credentials: the credentials name the channel, so
+    /// ones issued earlier must be issued again. Requires <c>If-Match</c>.
+    /// </remarks>
+    /// <response code="200">The channel is linked. The ETag header carries the new token.</response>
+    /// <response code="401">No token was supplied, or it failed validation.</response>
+    /// <response code="403">The caller lacks the OrgAdmin role.</response>
+    /// <response code="404">No such channel or partner in the caller's organization.</response>
+    /// <response code="409">
+    /// The partner already has another channel, or this channel has orders or a partner with
+    /// credentials and can no longer move.
+    /// </response>
+    /// <response code="412">The supplied ETag is stale. Re-read the channel and retry.</response>
+    /// <response code="422">The channel is not a Partner channel, or no partner was named.</response>
+    /// <response code="428">The If-Match header is required and was not supplied.</response>
+    [HttpPut("{id:guid}/partner")]
+    [ProducesResponseType(typeof(ChannelResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status412PreconditionFailed)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status428PreconditionRequired)]
+    public async Task<ActionResult<ChannelResponse>> SetPartner(
+        Guid id,
+        [FromBody] SetChannelPartnerRequest request,
+        CancellationToken cancellationToken)
+    {
+        var ifMatch = ReadIfMatch();
+        if (ifMatch.IsFailure)
+        {
+            return Problem(ifMatch.Error);
+        }
+
+        var result = await channels
+            .SetPartnerAsync(id, request, ifMatch.Value, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (result.IsFailure)
+        {
+            return Problem(result.Error);
+        }
+
+        SetETag(result.Value.ETag);
+
+        return Ok(result.Value);
+    }
+
     /// <summary>Lets the channel open new carts (spec section 12.6, step 6).</summary>
     /// <param name="id">The channel id.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>

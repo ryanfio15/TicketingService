@@ -6,9 +6,11 @@ using Ticketing.Api.Authentication;
 
 using Ticketing.Application.Channels;
 using Ticketing.Application.Orders;
+using Ticketing.Application.Partners;
 using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Channels;
 using Ticketing.Domain.Inventory;
+using Ticketing.Domain.Partners;
 using Ticketing.IntegrationTests.Infrastructure;
 
 namespace Ticketing.IntegrationTests.Channels;
@@ -405,6 +407,119 @@ public sealed class ChannelFlowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SetPartner_CanBeCorrectedUntilThePartnerHasCredentials()
+    {
+        using var admin = CreateClient(Roles.OrgAdmin);
+        var channel = await CreateChannelAsync(admin, "RESELL", ChannelType.Partner);
+        var wrong = await CreatePartnerAsync(admin);
+        var right = await CreatePartnerAsync(admin);
+
+        channel = await SetPartnerAsync(admin, channel, wrong);
+        channel = await SetPartnerAsync(admin, channel, right);
+        channel.PartnerId.ShouldBe(right);
+
+        using (var issued = await admin.PostAsync(
+            new Uri($"/api/v1/partners/{right}/credentials", UriKind.Relative), null, Token))
+        {
+            issued.StatusCode.ShouldBe(HttpStatusCode.OK);
+        }
+
+        // Those credentials name this channel, so the partner would go on selling through it.
+        using var response = await PutPartnerAsync(admin, channel.Id, channel.ETag, wrong);
+        await ShouldBeProblemAsync(response, HttpStatusCode.Conflict, ChannelErrors.PartnerFixed.Code);
+    }
+
+    [Fact]
+    public async Task SetPartner_AfterTheChannelHasSold_CannotMoveItsOrders()
+    {
+        using var admin = CreateClient(Roles.OrgAdmin);
+        var channel = await CreateChannelAsync(admin, "RESELL", ChannelType.Partner);
+        await SetPartnerAsync(admin, channel, await CreatePartnerAsync(admin));
+        await SetCatalogAsync(admin, channel.Id, ChannelCatalogMode.ListedOnly, [_productId]);
+        await ActivateAsync(admin, channel.Id);
+
+        using var seller = CreateSellingClient(channel.Id);
+        var cart = await CheckoutHelper.CreateCartAsync(seller, Token);
+        await CheckoutHelper.AddItemAsync(seller, cart, _slotId, _ticketTypeId, 1, Token);
+        await CheckoutHelper.CheckoutAsync(seller, cart, Token);
+
+        var current = await admin.GetTicketingJsonAsync<ChannelResponse>(
+            $"/api/v1/channels/{channel.Id}", Token);
+
+        using var response = await PutPartnerAsync(
+            admin, channel.Id, current!.ETag, await CreatePartnerAsync(admin));
+
+        await ShouldBeProblemAsync(response, HttpStatusCode.Conflict, ChannelErrors.PartnerFixed.Code);
+    }
+
+    [Fact]
+    public async Task SetPartner_WhenThePartnerHasAnotherChannel_IsRefused()
+    {
+        using var admin = CreateClient(Roles.OrgAdmin);
+        var first = await CreateChannelAsync(admin, "ONE", ChannelType.Partner);
+        var second = await CreateChannelAsync(admin, "TWO", ChannelType.Partner);
+        var partner = await CreatePartnerAsync(admin);
+        await SetPartnerAsync(admin, first, partner);
+
+        using var response = await PutPartnerAsync(admin, second.Id, second.ETag, partner);
+
+        await ShouldBeProblemAsync(
+            response, HttpStatusCode.Conflict, ChannelErrors.PartnerHasChannel.Code);
+    }
+
+    [Fact]
+    public async Task SetPartner_ToAnotherOrganizationsPartner_IsNotFound()
+    {
+        using var stranger = _factory.CreateClient();
+        stranger.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+            "Bearer",
+            TicketingApiFactory.CreateToken(
+                organizationId: Guid.CreateVersion7(), roles: [Roles.OrgAdmin]));
+        var theirs = await CreatePartnerAsync(stranger);
+
+        using var admin = CreateClient(Roles.OrgAdmin);
+        var channel = await CreateChannelAsync(admin, "RESELL", ChannelType.Partner);
+
+        using var response = await PutPartnerAsync(admin, channel.Id, channel.ETag, theirs);
+        await ShouldBeProblemAsync(response, HttpStatusCode.NotFound, PartnerErrors.NotFound.Code);
+
+        var unchanged = await admin.GetTicketingJsonAsync<ChannelResponse>(
+            $"/api/v1/channels/{channel.Id}", Token);
+        unchanged!.PartnerId.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task SetPartner_OnAWebChannel_Is422()
+    {
+        using var admin = CreateClient(Roles.OrgAdmin);
+        var channel = await CreateChannelAsync(admin, "WEB");
+
+        using var response = await PutPartnerAsync(
+            admin, channel.Id, channel.ETag, await CreatePartnerAsync(admin));
+
+        await ShouldBeProblemAsync(
+            response,
+            HttpStatusCode.UnprocessableEntity,
+            ChannelErrors.PartnerRequiresPartnerType.Code);
+    }
+
+    [Fact]
+    public async Task SetPartner_NeedsTheCurrentETag()
+    {
+        using var admin = CreateClient(Roles.OrgAdmin);
+        var channel = await CreateChannelAsync(admin, "RESELL", ChannelType.Partner);
+        var partner = await CreatePartnerAsync(admin);
+
+        using var missing = await PutPartnerAsync(admin, channel.Id, ifMatch: null, partner);
+        missing.StatusCode.ShouldBe(HttpStatusCode.PreconditionRequired);
+
+        await SetPartnerAsync(admin, channel, partner);
+
+        using var stale = await PutPartnerAsync(admin, channel.Id, channel.ETag, partner);
+        stale.StatusCode.ShouldBe(HttpStatusCode.PreconditionFailed);
+    }
+
+    [Fact]
     public async Task Channels_RequireOrgAdmin()
     {
         // A ProductManager edits the catalogue; a channel decides what a reseller may sell and
@@ -546,6 +661,59 @@ public sealed class ChannelFlowTests : IAsyncLifetime
         request.Headers.TryAddWithoutValidation("If-Match", ifMatch);
 
         return client.SendAsync(request, Token);
+    }
+
+    private static async Task<Guid> CreatePartnerAsync(HttpClient admin)
+    {
+        using var response = await admin.PostAsJsonAsync(
+            "/api/v1/partners",
+            new CreatePartnerRequest(
+                "Reseller Ltd", "ops@reseller.example", null, ChannelPaymentMode.Collected, 12m),
+            Token);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Created);
+
+        return (await response.Content.ReadTicketingJsonAsync<PartnerResponse>(Token))!.Id;
+    }
+
+    private static async Task<ChannelResponse> SetPartnerAsync(
+        HttpClient admin,
+        ChannelResponse channel,
+        Guid partnerId)
+    {
+        using var response = await PutPartnerAsync(admin, channel.Id, channel.ETag, partnerId);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        return (await response.Content.ReadTicketingJsonAsync<ChannelResponse>(Token))!;
+    }
+
+    private static Task<HttpResponseMessage> PutPartnerAsync(
+        HttpClient client,
+        Guid id,
+        string? ifMatch,
+        Guid partnerId)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Put, $"/api/v1/channels/{id}/partner")
+        {
+            Content = JsonContent.Create(new SetChannelPartnerRequest(partnerId)),
+        };
+
+        if (ifMatch is not null)
+        {
+            request.Headers.TryAddWithoutValidation("If-Match", ifMatch);
+        }
+
+        return client.SendAsync(request, Token);
+    }
+
+    private static async Task ShouldBeProblemAsync(
+        HttpResponseMessage response,
+        HttpStatusCode status,
+        string code)
+    {
+        response.StatusCode.ShouldBe(status);
+        (await response.Content.ReadTicketingJsonAsync<ProblemDocument>(Token))!.Code.ShouldBe(code);
     }
 
     private static async Task ActivateAsync(HttpClient client, Guid id) =>

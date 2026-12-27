@@ -80,6 +80,21 @@ internal sealed class ChannelRepository(TicketingDbContext context) : IChannelRe
     }
 
     /// <inheritdoc />
+    public Task<bool> PartnerHasOtherChannelAsync(
+        Guid partnerId,
+        Guid channelId,
+        CancellationToken cancellationToken) =>
+        context.Channels
+            .AsNoTracking()
+            .AnyAsync(c => c.PartnerId == partnerId && c.Id != channelId, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<bool> HasOrdersAsync(Guid channelId, CancellationToken cancellationToken) =>
+        context.Orders
+            .AsNoTracking()
+            .AnyAsync(o => o.ChannelId == channelId, cancellationToken);
+
+    /// <inheritdoc />
     public async Task<ChannelPolicy?> FindPolicyAsync(
         Guid organizationId,
         Guid channelId,

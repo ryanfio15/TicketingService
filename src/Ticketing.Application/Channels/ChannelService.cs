@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Common;
+using Ticketing.Application.Partners;
 using Ticketing.Domain.Channels;
 using Ticketing.Domain.Common;
 
@@ -10,11 +11,13 @@ namespace Ticketing.Application.Channels;
 /// Channel administration (spec section 8). Controllers map a request to one call here.
 /// </summary>
 /// <param name="channels">Channel persistence.</param>
+/// <param name="partners">The Partners module, to check a partner before linking it.</param>
 /// <param name="unitOfWork">Commit point.</param>
 /// <param name="auditLog">Audit trail.</param>
 /// <param name="tenantContext">The organization the caller acts for.</param>
 public sealed class ChannelService(
     IChannelRepository channels,
+    PartnerService partners,
     IUnitOfWork unitOfWork,
     IAuditLog auditLog,
     ITenantContext tenantContext)
@@ -231,6 +234,92 @@ public sealed class ChannelService(
             nameof(Channel),
             channel.Id.ToString(),
             "CatalogChanged",
+            before,
+            Snapshot(channel));
+
+        await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+        return Result<ChannelResponse>.Success(ToResponse(channel));
+    }
+
+    /// <summary>Links a channel to the partner that sells through it (spec section 12.6).</summary>
+    /// <param name="id">The channel id.</param>
+    /// <param name="request">The partner to link.</param>
+    /// <param name="expectedRowVersion">Row version from the caller's <c>If-Match</c> header.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The updated channel, or a validation, conflict, concurrency or not-found error.</returns>
+    /// <remarks>
+    /// A wrong link can be corrected until it matters. Once the channel has orders, moving it would
+    /// move them to somebody else's statement; once the partner has credentials, they carry this
+    /// channel and would go on selling through it.
+    /// </remarks>
+    public async Task<Result<ChannelResponse>> SetPartnerAsync(
+        Guid id,
+        SetChannelPartnerRequest request,
+        byte[] expectedRowVersion,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(expectedRowVersion);
+
+        var channel = await channels.GetAsync(id, cancellationToken).ConfigureAwait(false);
+        if (channel is null)
+        {
+            return Result<ChannelResponse>.Failure(ChannelErrors.NotFound);
+        }
+
+        if (!channel.RowVersion.AsSpan().SequenceEqual(expectedRowVersion))
+        {
+            return Result<ChannelResponse>.Failure(ConcurrencyErrors.ETagStale);
+        }
+
+        if (channel.PartnerId == request.PartnerId)
+        {
+            return Result<ChannelResponse>.Success(ToResponse(channel));
+        }
+
+        var before = Snapshot(channel);
+        var previousPartnerId = channel.PartnerId;
+
+        var assigned = channel.AssignToPartner(request.PartnerId);
+        if (assigned.IsFailure)
+        {
+            return Result<ChannelResponse>.Failure(assigned.Error);
+        }
+
+        // Another organization's partner is not found, like any other id outside the tenant.
+        var partner = await partners
+            .GetAsync(request.PartnerId, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (partner.IsFailure)
+        {
+            return Result<ChannelResponse>.Failure(partner.Error);
+        }
+
+        // A partner's token carries one channel, so it can only have one.
+        if (await channels
+            .PartnerHasOtherChannelAsync(request.PartnerId, id, cancellationToken)
+            .ConfigureAwait(false))
+        {
+            return Result<ChannelResponse>.Failure(ChannelErrors.PartnerHasChannel);
+        }
+
+        if (previousPartnerId is { } previousId)
+        {
+            var previous = await partners.GetAsync(previousId, cancellationToken).ConfigureAwait(false);
+
+            if ((previous.IsSuccess && previous.Value.ClientId is not null)
+                || await channels.HasOrdersAsync(id, cancellationToken).ConfigureAwait(false))
+            {
+                return Result<ChannelResponse>.Failure(ChannelErrors.PartnerFixed);
+            }
+        }
+
+        auditLog.Record(
+            nameof(Channel),
+            channel.Id.ToString(),
+            "PartnerLinked",
             before,
             Snapshot(channel));
 
