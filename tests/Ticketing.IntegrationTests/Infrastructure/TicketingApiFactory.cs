@@ -174,13 +174,15 @@ public sealed class TicketingApiFactory : WebApplicationFactory<Program>
             new("preferred_username", clientId ?? "test-user"),
         };
 
-        if (clientId is null)
+        // The shapes Keycloak 26 really issues. Every token has a subject and an azp; only a
+        // service account's has client_id. A person's azp is the app they signed in with, so it
+        // is the same for everybody.
+        claims.Add(new Claim("sub", subject ?? Guid.CreateVersion7().ToString()));
+        claims.Add(new Claim("azp", clientId ?? "ticketing-web"));
+
+        if (clientId is not null)
         {
-            claims.Add(new Claim("sub", subject ?? Guid.CreateVersion7().ToString()));
-        }
-        else
-        {
-            claims.Add(new Claim("azp", clientId));
+            claims.Add(new Claim("client_id", clientId));
         }
 
         if (organizationId is not null)

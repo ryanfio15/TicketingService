@@ -1,7 +1,11 @@
 using System.Net;
 using System.Net.Http.Headers;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.DependencyInjection;
 using Ticketing.Api.Authentication;
 using Ticketing.Api.RateLimiting;
+using Ticketing.Application.Abstractions;
 using Ticketing.IntegrationTests.Infrastructure;
 
 namespace Ticketing.IntegrationTests.Api;
@@ -133,6 +137,108 @@ public sealed class RateLimitingTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Limits_ForAnApp_AreSharedByAllItsTokens()
+    {
+        // Keycloak gives an app's token a subject as well, so it must still count as one client.
+        using var first = CreateClient(subject: "a", clientId: "partner-1");
+        using var second = CreateClient(subject: "b", clientId: "partner-1");
+
+        for (var i = 0; i < 3; i++)
+        {
+            using var _ = await first.GetAsync(VenuesUri, Token);
+        }
+
+        using var refused = await second.GetAsync(VenuesUri, Token);
+        refused.StatusCode.ShouldBe(HttpStatusCode.TooManyRequests);
+    }
+
+    [Fact]
+    public async Task Reports_WithBothPlacesTaken_AreRefusedUntilOneIsFree()
+    {
+        var subject = Guid.CreateVersion7().ToString();
+        using var client = CreateClient(subject, role: Roles.Finance);
+
+        var store = _factory.Services.GetRequiredService<IRateLimitStore>();
+        var key = $"{RateLimitPolicies.Reports}:{_organizationId}:{subject}";
+        var (first, second) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+
+        foreach (var holder in new[] { first, second })
+        {
+            (await store.TryEnterAsync(key, holder, 2, TimeSpan.FromMinutes(1), Token))
+                .Allowed.ShouldBeTrue();
+        }
+
+        using var refused = await client.GetAsync(ReportUri, Token);
+        refused.StatusCode.ShouldBe(HttpStatusCode.TooManyRequests);
+        refused.Headers.RetryAfter.ShouldNotBeNull();
+
+        store.Leave(key, first);
+
+        // More requests than places, one after another: each has to give its place back.
+        for (var i = 0; i < 4; i++)
+        {
+            using var allowed = await client.GetAsync(ReportUri, Token);
+            allowed.StatusCode.ShouldBe(HttpStatusCode.OK);
+        }
+
+        store.Leave(key, second);
+    }
+
+    [Fact]
+    public async Task Places_NobodyGaveBack_FreeThemselves()
+    {
+        var store = _factory.Services.GetRequiredService<IRateLimitStore>();
+        var key = $"test:{Guid.CreateVersion7()}";
+
+        // As if the instance holding it had died. Redis keeps this time, so it has to be real.
+        (await store.TryEnterAsync(key, Guid.CreateVersion7(), 1, TimeSpan.FromMilliseconds(1), Token))
+            .Allowed.ShouldBeTrue();
+
+        var next = new RateLimitDecision(false, 1, 0, TimeSpan.Zero);
+        for (var attempt = 0; attempt < 100 && !next.Allowed; attempt++)
+        {
+            next = await store.TryEnterAsync(
+                key, Guid.CreateVersion7(), 1, TimeSpan.FromMinutes(1), Token);
+        }
+
+        next.Allowed.ShouldBeTrue();
+    }
+
+    [Theory]
+    [InlineData("10.0.0.4", "10.0.0.0/24", true)]
+    [InlineData("203.0.113.9", "10.0.0.0/24", false)]
+    [InlineData("10.0.0.4", null, false)]
+    public async Task ForwardedFor_IsBelievedOnlyFromATrustedProxy(
+        string connectionAddress,
+        string? trustedNetwork,
+        bool callersAreToldApart)
+    {
+        if (trustedNetwork is not null)
+        {
+            _factory.ConfigurationOverrides["TrustedProxies:Networks:0"] = trustedNetwork;
+        }
+
+        await using var behindProxy = _factory.WithWebHostBuilder(builder =>
+            builder.ConfigureServices(services => services.AddSingleton<IStartupFilter>(
+                new ConnectionAddressFilter(IPAddress.Parse(connectionAddress)))));
+
+        using var client = behindProxy.CreateClient();
+
+        // Unique per case, because the counters outlive each test in the shared Redis.
+        var network = $"2001:db8:{Random.Shared.Next(0x10000):x}:{Random.Shared.Next(0x10000):x}";
+        var (first, second) = ($"{network}::1", $"{network}::2");
+
+        // Unauthenticated, so the address is all there is to tell callers apart by.
+        for (var i = 0; i < 3; i++)
+        {
+            (await GetFromAsync(client, first)).ShouldBe(HttpStatusCode.Unauthorized);
+        }
+
+        (await GetFromAsync(client, second)).ShouldBe(
+            callersAreToldApart ? HttpStatusCode.Unauthorized : HttpStatusCode.TooManyRequests);
+    }
+
+    [Fact]
     public async Task Limits_ArePartitionedByOrganizationToo()
     {
         // The same subject in two organizations is two callers. Sharing a window would let one
@@ -218,15 +324,48 @@ public sealed class RateLimitingTests : IAsyncLifetime
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
-    private HttpClient CreateClient(string? subject = null)
+    private static Uri ReportUri =>
+        new("/api/v1/reports/sales?from=2027-01-01&to=2027-01-02", UriKind.Relative);
+
+    private static async Task<HttpStatusCode> GetFromAsync(HttpClient client, string caller)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, VenuesUri);
+        request.Headers.Add("X-Forwarded-For", caller);
+
+        using var response = await client.SendAsync(request, Token);
+
+        return response.StatusCode;
+    }
+
+    /// <summary>Gives requests a connection address, which the in-memory server does not.</summary>
+    private sealed class ConnectionAddressFilter(IPAddress address) : IStartupFilter
+    {
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+        {
+            app.Use((context, following) =>
+            {
+                context.Connection.RemoteIpAddress = address;
+
+                return following(context);
+            });
+
+            next(app);
+        };
+    }
+
+    private HttpClient CreateClient(
+        string? subject = null,
+        string? clientId = null,
+        string role = Roles.ProductManager)
     {
         var client = _factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
             "Bearer",
             TicketingApiFactory.CreateToken(
                 organizationId: _organizationId,
-                roles: [Roles.ProductManager],
-                subject: subject ?? Guid.CreateVersion7().ToString()));
+                roles: [role],
+                subject: subject ?? Guid.CreateVersion7().ToString(),
+                clientId: clientId));
 
         return client;
     }

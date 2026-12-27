@@ -65,6 +65,7 @@ try
     builder.Services.AddTicketingApiVersioning();
     builder.Services.AddTicketingAuthentication(builder.Configuration, builder.Environment);
     builder.Services.AddTicketingHealthChecks();
+    builder.Services.AddTrustedProxies(builder.Configuration);
     builder.Services.AddTicketingRateLimiting(builder.Configuration);
     builder.Services.AddTicketingTelemetry(builder.Configuration, "ticketing-api");
 
@@ -105,6 +106,9 @@ try
     // Correlation comes first so that everything after it, including the exception handler,
     // logs and returns the same id.
     app.UseMiddleware<CorrelationIdMiddleware>();
+
+    // Before anything reads the caller's address or scheme. Does nothing until a proxy is trusted.
+    app.UseForwardedHeaders();
 
     // Before the exception handler, so even a 500 carries them. A response that fails on the way
     // out is exactly the one most likely to echo something back.

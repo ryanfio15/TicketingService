@@ -121,12 +121,11 @@ public static class RateLimitingExtensions
     /// header-derived partition would let one client exhaust another's allowance by claiming to
     /// be them, or dodge its own by claiming to be somebody new.
     ///
-    /// <c>X-Forwarded-For</c> is deliberately not consulted. Behind the reverse proxy spec
-    /// section 5 assumes, that header is trustworthy only once the proxy sets it and the app is
-    /// configured to trust it; reading it unconditionally would let any anonymous caller choose
-    /// their own partition and defeat the anonymous limit outright. Until <c>ForwardedHeaders</c>
-    /// is configured for the chosen host, the connection address is the honest answer — recorded
-    /// as a limitation in docs/progress.md.
+    /// Not by <c>azp</c>. Keycloak puts that on a person's token too, naming the app they signed in
+    /// with, so it would make everybody using one app share a single allowance.
+    ///
+    /// The address is the proxy's unless <c>TrustedProxies</c> names it, in which case
+    /// <c>UseForwardedHeaders</c> has already replaced it with the caller's.
     /// </remarks>
     private static string Partition(
         HttpContext httpContext,
@@ -136,10 +135,10 @@ public static class RateLimitingExtensions
         var user = httpContext.User;
 
         var identity = user.Identity?.IsAuthenticated == true
-            ? user.FindFirstValue("azp")
-                ?? user.FindFirstValue("client_id")
-                ?? user.FindFirstValue(ClaimTypes.NameIdentifier)
+            ? user.FindFirstValue("client_id")
                 ?? user.FindFirstValue("sub")
+                ?? user.FindFirstValue(ClaimTypes.NameIdentifier)
+                ?? user.FindFirstValue("azp")
                 ?? "authenticated-without-identity"
             : $"ip:{httpContext.Connection.RemoteIpAddress}";
 

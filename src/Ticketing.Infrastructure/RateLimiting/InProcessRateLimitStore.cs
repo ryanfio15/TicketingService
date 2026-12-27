@@ -17,6 +17,8 @@ namespace Ticketing.Infrastructure.RateLimiting;
 internal sealed class InProcessRateLimitStore(TimeProvider timeProvider) : IRateLimitStore
 {
     private readonly ConcurrentDictionary<string, Window> _windows = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Dictionary<Guid, DateTimeOffset>> _places = new(StringComparer.Ordinal);
+    private readonly Lock _placesLock = new();
 
     /// <inheritdoc />
     public Task<RateLimitDecision> TryAcquireAsync(
@@ -47,6 +49,51 @@ internal sealed class InProcessRateLimitStore(TimeProvider timeProvider) : IRate
             permitLimit,
             remaining,
             allowed || retryAfter < TimeSpan.Zero ? TimeSpan.Zero : retryAfter));
+    }
+
+    /// <inheritdoc />
+    public Task<RateLimitDecision> TryEnterAsync(
+        string key,
+        Guid leaseId,
+        int limit,
+        TimeSpan maxHold,
+        CancellationToken cancellationToken)
+    {
+        var now = timeProvider.GetUtcNow();
+
+        lock (_placesLock)
+        {
+            if (!_places.TryGetValue(key, out var held))
+            {
+                _places[key] = held = [];
+            }
+
+            foreach (var expired in held.Where(p => p.Value <= now).Select(p => p.Key).ToList())
+            {
+                held.Remove(expired);
+            }
+
+            var allowed = held.Count < limit;
+            if (allowed)
+            {
+                held[leaseId] = now.Add(maxHold);
+            }
+
+            return Task.FromResult(new RateLimitDecision(
+                allowed, limit, limit - held.Count, TimeSpan.Zero));
+        }
+    }
+
+    /// <inheritdoc />
+    public void Leave(string key, Guid leaseId)
+    {
+        lock (_placesLock)
+        {
+            if (_places.TryGetValue(key, out var held) && held.Remove(leaseId) && held.Count == 0)
+            {
+                _places.Remove(key);
+            }
+        }
     }
 
     private sealed record Window(long Count, DateTimeOffset ExpiresAt);
