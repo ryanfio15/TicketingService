@@ -1,4 +1,5 @@
 using Ticketing.Domain.Common;
+using Ticketing.Domain.Webhooks;
 
 namespace Ticketing.Domain.Messaging;
 
@@ -27,6 +28,10 @@ public sealed class OutboxMessage : Entity
         Type = type;
         Payload = payload;
         OccurredAt = occurredAt;
+
+        // Never sent to subscribers, so it must not wait for them: rows that wait forever make every
+        // fan-out pass slower.
+        WebhooksFannedOutAt = WebhookEventTypes.IsDeliverable(type) ? null : occurredAt;
     }
 
     private OutboxMessage()
@@ -67,7 +72,8 @@ public sealed class OutboxMessage : Entity
     public string? LastError { get; private set; }
 
     /// <summary>
-    /// When this event was fanned out to webhook subscribers, or null if it has not been.
+    /// When this event was fanned out to webhook subscribers, or null if it is waiting to be. An event
+    /// type subscribers do not receive never waits, so it is set when the event is queued.
     /// </summary>
     /// <remarks>
     /// A watermark, not the correctness guarantee. It exists only so the fan-out job can scan a

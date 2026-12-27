@@ -724,13 +724,11 @@ namespace Ticketing.Infrastructure.Persistence.Migrations
 
                     SqlServerIndexBuilderExtensions.IsClustered(b.HasIndex("Sequence"));
 
-                    b.HasIndex("DispatchedAt", "Sequence")
-                        .HasDatabaseName("IX_OutboxMessages_Pending")
-                        .HasFilter("[DispatchedAt] IS NULL");
-
-                    b.HasIndex("Type", "OccurredAt")
-                        .HasDatabaseName("IX_OutboxMessages_AwaitingFanOut")
+                    b.HasIndex(new[] { "OccurredAt" }, "IX_OutboxMessages_AwaitingFanOut")
                         .HasFilter("[WebhooksFannedOutAt] IS NULL");
+
+                    b.HasIndex(new[] { "OccurredAt" }, "IX_OutboxMessages_Pending")
+                        .HasFilter("[DispatchedAt] IS NULL");
 
                     b.ToTable("OutboxMessages", (string)null);
                 });

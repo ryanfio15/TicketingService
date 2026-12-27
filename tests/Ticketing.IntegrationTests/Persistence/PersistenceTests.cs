@@ -53,6 +53,24 @@ public sealed class PersistenceTests(DatabaseFixture fixture)
     }
 
     [Fact]
+    public async Task IdempotencyRecords_AreSpreadOverSixteenPartitions()
+    {
+        // ADR 0016. The EF model cannot describe partitions, so nothing else would notice if a
+        // later migration rebuilt this index without them.
+        await using var context = fixture.CreateContext(new TestTenantContext());
+
+        var partitions = await context.Database
+            .SqlQuery<int>($"""
+                SELECT COUNT(*) AS Value
+                FROM sys.partitions
+                WHERE object_id = OBJECT_ID('IdempotencyRecords') AND index_id = 1
+                """)
+            .SingleAsync(TestContext.Current.CancellationToken);
+
+        partitions.ShouldBe(16);
+    }
+
+    [Fact]
     public async Task QueryFilter_ScopesRowsToTheCallersOrganization()
     {
         var orgA = Guid.CreateVersion7();
