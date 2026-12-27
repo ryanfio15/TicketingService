@@ -596,8 +596,8 @@ Found by reading the code, and not yet reproduced by a test.
 
 1. **Proxies must be configured.** Until your ingress is listed under `TrustedProxies`, all callers
    without a token share one rate-limit window.
-2. **Load targets are unproven.** The goals are 2,000 reads/s and 200 orders/s with 2 API instances.
-   The k6 scripts exist but have never been run.
+2. **The 500 orders/s burst is not met.** Measured with 2 API instances: 2,000 reads/s and 200 orders/s
+   pass, and the burst reached about 330. See [the results](tests/load/README.md#results).
 3. **`/openapi/v1.json` is public in every environment.** `/docs` is available only in Development
    and Testing.
 
