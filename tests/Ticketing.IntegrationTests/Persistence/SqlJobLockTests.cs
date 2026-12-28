@@ -5,6 +5,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Ticketing.Application.Abstractions;
 using Ticketing.Infrastructure.Persistence;
+using Ticketing.Infrastructure.Sharding;
 using Ticketing.IntegrationTests.Infrastructure;
 
 namespace Ticketing.IntegrationTests.Persistence;
@@ -136,7 +137,7 @@ public sealed class SqlJobLockTests(DatabaseFixture fixture)
             .Build();
 
         return new SqlJobLock(
-            new SqlConnectionFactory(configuration),
+            new SqlConnectionFactory(new ShardSession(new ShardCatalog(configuration))),
             NullLogger<SqlJobLock>.Instance);
     }
 }

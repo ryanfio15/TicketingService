@@ -67,7 +67,7 @@ waiting for a lock, not for computing power. Shards with more memory and faster 
           v                    v
    control database      shard 1   shard 2   ...   shard N
    - organizations       each: one primary, one standby
-   - catalogue, users          |
+   - venues, users             |
    - shard directory           v
           ^              worker pods (one lease per job per shard)
           |                    |
@@ -87,9 +87,13 @@ waiting for a lock, not for computing power. Shards with more memory and faster 
 | Control database | Shard | Reporting database |
 | --- | --- | --- |
 | Organizations, users, partners, channels | Inventory, holds, carts, orders, payments | Sales rollups |
-| Venues, products, slots, ticket types, prices | Tickets, scans, refunds, exchanges | Order search and lists |
-| Signing keys | Idempotency, outbox, inbox and audit rows | Reconciliation findings |
-| Shard directory | A read-only copy of its events' catalogue | |
+| Venues | Tickets, scans, refunds, exchanges | Order search and lists |
+| Shard directory | Its events' products, slots, ticket types and prices | Reconciliation findings |
+| | Idempotency, outbox, inbox and audit rows; signing keys | |
+| | A read-only copy of venues, partners and channels | |
+
+This changed while step 1 was built: an event's catalogue is on its shard only, not in the control database
+with a copy. [ADR 0017](adr/0017-ids-name-their-slice-and-events-live-on-shards.md) says why.
 
 An order's idempotency record, outbox events and audit rows stay in the same database as the order. That
 keeps invariants 5 and 9 true with ordinary transactions. API pods cache control data, so an outage of
@@ -109,9 +113,9 @@ ID**. The shard number does not: a slice can move, and an ID printed on a ticket
 
 | Request | How it is routed |
 | --- | --- |
-| Create cart | The optional new field `slotId`, otherwise any shard |
+| Create cart | The optional new field `slotId`, otherwise the first shard |
 | Cart, order, refund, exchange | The slice in the ID |
-| Scan | The slice in the ticket code (new codes carry it) |
+| Scan | The ticket ID in the barcode. A code typed by hand is looked up on every shard |
 | Payment webhook | The order ID already sent to the provider as metadata |
 
 IDs can be guessed slightly more easily than today. That is acceptable because every read is already
@@ -310,7 +314,8 @@ Infrastructure, as today, keeps that option open.
 
 - **Routing** behind `ISqlConnectionFactory` and `TicketingDbContext`, which the repositories already use.
   Domain rules stay as they are.
-- **`SliceId`** on every shard table, as part of the primary key. Existing rows become slice 1.
+- **`SliceId`** on every shard table, as part of the primary key, added in step 5 when slices can move. Until
+  then the ID alone says it. Existing rows are slice 1.
 - **New:** shard controller, slice mover, waiting room, reporting database.
 - **API additions**, all optional for callers: `slotId` on cart creation, waiting room endpoints and token. A
   queued payment would add a "waiting for payment" state, which needs its own decision.
@@ -322,7 +327,7 @@ Each step ends with a test, and the next one starts only if it passes.
 
 | Step | Build | Where | Done when |
 | --- | --- | --- | --- |
-| 1. Routing | Slices, directory, routing. Events placed by hand on several databases in one SQL Server | Laptop | All existing tests pass with 1 and with 3 shards |
+| 1. Routing (**built**) | Slices, directory, routing. New events go to the emptiest of several databases in one SQL Server | Laptop | All existing tests pass with 1 and with 3 shards |
 | 2. Kubernetes | API, worker and one shard, with API pods scaling | FABRIC | Phase 1 load tests give the same results |
 | 3. Measure | 1, 2 and 4 shards, **each on its own server** | FABRIC | Each added shard gives at least 80% of the first one's rate, or we know what stops it |
 | 4. Orders across shards | Section 7 and the reporting database | Laptop | A process killed at any point of a two-shard order still ends correct |

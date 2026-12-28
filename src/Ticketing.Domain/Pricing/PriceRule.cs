@@ -211,7 +211,7 @@ public sealed class PriceRule : AggregateRoot
         }
 
         return Result<PriceRule>.Success(new PriceRule(
-            NewId(),
+            RoutedId.CreateBeside(productId),
             organizationId,
             productId,
             trimmedLabel,

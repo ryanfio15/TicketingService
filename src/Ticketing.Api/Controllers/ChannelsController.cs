@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Ticketing.Api.Authentication;
 using Ticketing.Api.RateLimiting;
+using Ticketing.Api.Sharding;
 using Ticketing.Application.Channels;
 using Ticketing.Application.Common;
 
@@ -20,6 +21,7 @@ namespace Ticketing.Api.Controllers;
 /// <param name="channels">Channel use cases.</param>
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/channels")]
+[DataOn(DataSource.Control)]
 [Authorize(Policy = Policies.OrgAdmin)]
 [EnableRateLimiting(RateLimitPolicies.Read)]
 public sealed class ChannelsController(ChannelService channels) : TicketingControllerBase

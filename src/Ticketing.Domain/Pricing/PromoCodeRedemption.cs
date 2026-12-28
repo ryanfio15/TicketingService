@@ -104,7 +104,7 @@ public sealed class PromoCodeRedemption : Entity
         var trimmedCustomer = customerReference?.Trim();
 
         return Result<PromoCodeRedemption>.Success(new PromoCodeRedemption(
-            NewId(),
+            RoutedId.CreateBeside(priceRuleId),
             organizationId,
             priceRuleId,
             orderId,

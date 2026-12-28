@@ -1,8 +1,11 @@
 using Ticketing.Application.Abstractions;
+using Ticketing.Application.Catalog.Slots;
 using Ticketing.Application.Channels;
 using Ticketing.Application.Common;
 using Ticketing.Application.Inventory;
 using Ticketing.Application.Pricing;
+using Ticketing.Application.Sharding;
+using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Orders;
 
@@ -16,6 +19,8 @@ namespace Ticketing.Application.Orders;
 /// <param name="channelGuard">The Channels module's answer to whether this channel may sell.</param>
 /// <param name="inventory">Hold placement and release.</param>
 /// <param name="quotes">Pricing, so a line can show a price when it is added.</param>
+/// <param name="slots">Checks the slot a cart is opened for.</param>
+/// <param name="router">Finds the database holding what is asked for.</param>
 /// <param name="unitOfWork">Commit point.</param>
 /// <param name="tenantContext">The organization and channel the caller acts for.</param>
 /// <param name="timeProvider">The clock.</param>
@@ -24,6 +29,8 @@ public sealed class CartService(
     IChannelGuard channelGuard,
     InventoryService inventory,
     QuoteService quotes,
+    ISlotRepository slots,
+    IShardRouter router,
     IUnitOfWork unitOfWork,
     ITenantContext tenantContext,
     TimeProvider timeProvider)
@@ -53,13 +60,22 @@ public sealed class CartService(
             return Result<CartResponse>.Failure(policy.Error);
         }
 
+        // The cart's id is made from the slot's, so a made-up slot would put the cart in a slice that
+        // does not exist.
+        if (request.SlotId is { } slotId
+            && await slots.GetAsync(slotId, cancellationToken).ConfigureAwait(false) is null)
+        {
+            return Result<CartResponse>.Failure(SlotErrors.NotFound);
+        }
+
         var cart = Cart.Open(
             tenantContext.OrganizationId,
             // From the token. A cart that could choose its channel could be priced at a partner's
             // net rate and then checked out as a direct sale.
             tenantContext.ChannelId,
             request.CustomerReference,
-            timeProvider.GetUtcNow());
+            timeProvider.GetUtcNow(),
+            request.SlotId);
 
         if (cart.IsFailure)
         {
@@ -119,6 +135,12 @@ public sealed class CartService(
         if (cart.Status != CartStatus.Open)
         {
             return Result<CartResponse>.Failure(CartErrors.NotOpen);
+        }
+
+        // The hold and the cart line are one sale, and a sale stays inside one database.
+        if (!await router.IsHereAsync(request.SlotId, cancellationToken).ConfigureAwait(false))
+        {
+            return Result<CartResponse>.Failure(CartErrors.SlotElsewhere);
         }
 
         // The channel's per-order cap, checked against the basket this line would make rather

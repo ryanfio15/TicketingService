@@ -177,7 +177,7 @@ public sealed class Order : AggregateRoot
         }
 
         var order = new Order(
-            NewId(),
+            RoutedId.CreateBeside(cartId),
             organizationId,
             cartId,
             channelId,

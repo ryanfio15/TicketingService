@@ -1,5 +1,6 @@
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Common;
+using Ticketing.Application.Sharding;
 using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Common;
 
@@ -10,6 +11,7 @@ namespace Ticketing.Application.Catalog.Products;
 /// </summary>
 /// <param name="products">Product persistence.</param>
 /// <param name="readiness">Cross-aggregate publish facts.</param>
+/// <param name="router">Finds the database holding what is asked for.</param>
 /// <param name="unitOfWork">Commit point.</param>
 /// <param name="auditLog">Audit trail.</param>
 /// <param name="tenantContext">The organization the caller acts for.</param>
@@ -17,6 +19,7 @@ namespace Ticketing.Application.Catalog.Products;
 public sealed class ProductService(
     IProductRepository products,
     IProductReadinessReader readiness,
+    IShardRouter router,
     IUnitOfWork unitOfWork,
     IAuditLog auditLog,
     ITenantContext tenantContext,
@@ -40,6 +43,10 @@ public sealed class ProductService(
             return Result<ProductResponse>.Failure(ProductErrors.VenueNotFound);
         }
 
+        // Venues are read from the control database; from here on the work is on the shard chosen for
+        // the new product, which its slots, stock, orders and tickets will share.
+        var slice = await router.PlaceNewSliceAsync(cancellationToken).ConfigureAwait(false);
+
         var product = Product.Create(
             tenantContext.OrganizationId,
             request.VenueId,
@@ -47,7 +54,8 @@ public sealed class ProductService(
             request.Kind,
             request.Description,
             request.DefaultSlotCapacity,
-            request.HoldMinutes ?? Product.DefaultHoldMinutes);
+            request.HoldMinutes ?? Product.DefaultHoldMinutes,
+            slice);
 
         if (product.IsFailure)
         {

@@ -1,4 +1,5 @@
 using Ticketing.Application.Abstractions;
+using Ticketing.Application.Sharding;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Tickets;
 
@@ -11,12 +12,14 @@ namespace Ticketing.Application.Tickets;
 /// <param name="scans">Scan audit rows.</param>
 /// <param name="signer">Barcode verification.</param>
 /// <param name="tenantContext">The device's venue, from its token.</param>
+/// <param name="router">Finds the database holding what is asked for.</param>
 /// <param name="unitOfWork">Commits the audit rows.</param>
 public sealed class BatchRedemptionService(
     ITicketRedemptionRepository redemptions,
     IRedemptionLog scans,
     ITicketSigner signer,
     ITenantContext tenantContext,
+    IShardRouter router,
     IUnitOfWork unitOfWork)
 {
     /// <summary>Applies a batch of offline scans.</summary>
@@ -67,6 +70,8 @@ public sealed class BatchRedemptionService(
 
         foreach (var (scan, index) in ordered)
         {
+            await RouteAsync(scan, cancellationToken).ConfigureAwait(false);
+
             outcomes[index] = await ApplyAsync(scan, request.DeviceId, venueId, cancellationToken)
                 .ConfigureAwait(false);
         }
@@ -80,6 +85,29 @@ public sealed class BatchRedemptionService(
             answers.Count(o => o.Duplicate),
             answers.Count(o => o.Result != RedemptionResult.Accepted && !o.Duplicate),
             answers));
+    }
+
+    /// <summary>
+    /// Moves to the database holding the scanned ticket. Scan records are saved before leaving the
+    /// one they belong to.
+    /// </summary>
+    private async Task RouteAsync(OfflineScan scan, CancellationToken cancellationToken)
+    {
+        if (signer.ReadTicketId(scan.Token) is { } ticketId)
+        {
+            if (!await router.IsHereAsync(ticketId, cancellationToken).ConfigureAwait(false))
+            {
+                await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                await router.RouteToAsync(ticketId, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        else if (TicketCode.From(scan.Code) is { IsSuccess: true } typed)
+        {
+            await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            await router
+                .RouteToHolderAsync(ShardRecord.TicketCode, typed.Value.Value, cancellationToken)
+                .ConfigureAwait(false);
+        }
     }
 
     private async Task<BatchScanOutcome> ApplyAsync(

@@ -10,6 +10,7 @@ using Ticketing.Api.Middleware;
 using Ticketing.Api.Observability;
 using Ticketing.Api.RateLimiting;
 using Ticketing.Api.Serialization;
+using Ticketing.Api.Sharding;
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Orders;
 using Ticketing.Infrastructure;
@@ -40,8 +41,13 @@ try
     // [Idempotent], so a new money-taking endpoint opts in with an attribute rather than by
     // remembering to register a filter.
     builder.Services.AddScoped<IdempotencyFilter>();
+    builder.Services.AddScoped<ShardRoutingFilter>();
     builder.Services
-        .AddControllers(options => options.Filters.AddService<IdempotencyFilter>())
+        .AddControllers(options =>
+        {
+            options.Filters.AddService<ShardRoutingFilter>(ShardRoutingFilter.Order);
+            options.Filters.AddService<IdempotencyFilter>();
+        })
         .AddJsonOptions(options =>
         {
             // Enums as names rather than numbers (ADR 0006). Kept in TicketingJson so tests and

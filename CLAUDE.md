@@ -19,6 +19,7 @@ modular monolith in ASP.NET Core (.NET 10) designed to scale out horizontally.
 docker compose up -d                       # SQL Server, Redis, RabbitMQ, Keycloak
 dotnet build -warnaserror                  # must be clean
 dotnet test                                # unit + integration (Docker must be running)
+$env:TICKETING_TEST_SHARDED = 1; dotnet test  # the same tests on three databases
 dotnet test tests/Ticketing.UnitTests      # fast loop (every test there is Category=Unit)
 dotnet format --verify-no-changes          # CI enforces this
 dotnet run --project src/Ticketing.Api     # API at http://localhost:5070, docs at /docs
@@ -114,7 +115,8 @@ services directly; map with hand-written extension methods.
 - Expected business failures return `Result<T>` with an error code (e.g. `InventoryErrors.Insufficient`).
   Exceptions are only for bugs and infrastructure failures.
 - Never call `DateTime.Now/UtcNow` or `DateTimeOffset.UtcNow`. Inject `TimeProvider`.
-- IDs: `Guid.CreateVersion7()`. Times: `DateTimeOffset` in UTC. Venue time zone = IANA string,
+- IDs: `RoutedId.CreateBeside(parentId)` for anything belonging to an event, so it lands on the event's
+  shard; `Entity.NewId()` (UUID v7) otherwise (ADR 0017). Times: `DateTimeOffset` in UTC. Venue time zone = IANA string,
   converted only for display, sales windows and report ranges.
 - Money: the `Money` value object (`decimal` + ISO 4217 currency). Never `double`/`float` for money.
 - Options pattern with `ValidateDataAnnotations().ValidateOnStart()` for all config.
@@ -134,6 +136,7 @@ services directly; map with hand-written extension methods.
 - `Idempotency-Key` required on POST for carts, checkout, refunds, voids, exchanges.
 - `ETag`/`If-Match` (from `RowVersion`) on all admin updates.
 - Cursor pagination (`limit`, `cursor`, `nextCursor`); max limit 200; no offset paging.
+- Every endpoint declares which database it works on with `[DataOn]` (ADR 0017).
 - Every endpoint has XML doc comments, response types (`[ProducesResponseType]`) and examples
   so the OpenAPI doc is complete.
 - Additive changes only within a version. Breaking changes need a new version and an ADR.
@@ -221,6 +224,6 @@ Breaking any of these is a critical bug. Each must have a test that proves it.
 - [x] **M5 Tickets and after-sale:** issuance, signed barcodes, online/offline redemption,
   refunds, voids, exchanges, slot cancellation. *Exit:* buy → scan once → reject second
   scan → refund/exchange before use, all tested.
-- [ ] **M6 Channels and readiness:** channels, partner onboarding, rate limiting, outbound
+- [x] **M6 Channels and readiness:** channels, partner onboarding, rate limiting, outbound
   webhooks, reports, reconciliation, observability, k6 load tests. *Exit:* spec §14
   "Phase 1 done criteria" met.

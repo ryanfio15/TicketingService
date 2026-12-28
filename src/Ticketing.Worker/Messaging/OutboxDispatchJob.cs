@@ -1,16 +1,16 @@
+using System.Collections.Concurrent;
 using Microsoft.Extensions.Options;
-using Ticketing.Application.Abstractions;
 using Ticketing.Application.Messaging;
+using Ticketing.Infrastructure.Sharding;
 
 namespace Ticketing.Worker.Messaging;
 
 /// <summary>
 /// Publishes queued outbox events to the broker (CLAUDE.md invariant 5).
 /// </summary>
-/// <param name="services">Scope factory, so each pass gets its own context.</param>
+/// <param name="shards">The databases to work on.</param>
 /// <param name="options">Interval, batch size and attempt limit.</param>
 /// <param name="timeProvider">The clock the timer runs on.</param>
-/// <param name="jobLock">Keeps the job to one worker instance at a time.</param>
 /// <param name="logger">Diagnostics.</param>
 /// <remarks>
 /// <para>
@@ -26,13 +26,12 @@ namespace Ticketing.Worker.Messaging;
 /// </para>
 /// </remarks>
 internal sealed partial class OutboxDispatchJob(
-    IServiceScopeFactory services,
+    ShardScopes shards,
     IOptions<OutboxDispatchOptions> options,
     TimeProvider timeProvider,
-    IJobLock jobLock,
-    ILogger<OutboxDispatchJob> logger) : LockedJobService(jobLock, timeProvider)
+    ILogger<OutboxDispatchJob> logger) : LockedJobService(shards, timeProvider)
 {
-    private readonly BrokerBackoff _backoff = new(timeProvider);
+    private readonly ConcurrentDictionary<string, BrokerBackoff> _backoffs = new();
 
     /// <inheritdoc />
     protected override TimeSpan Interval => TimeSpan.FromSeconds(options.Value.IntervalSeconds);
@@ -42,12 +41,17 @@ internal sealed partial class OutboxDispatchJob(
         JobStarted(logger, options.Value.IntervalSeconds, options.Value.BatchSize);
 
     /// <inheritdoc />
-    protected override void OnPassFailed(Exception exception) => DispatchFailed(logger, exception);
+    protected override void OnPassFailed(ShardScope shard, Exception exception) =>
+        DispatchFailed(logger, shard.Name, exception);
 
     /// <inheritdoc />
-    protected override async Task RunPassAsync(CancellationToken cancellationToken)
+    protected override async Task RunPassAsync(
+        ShardScope shard,
+        CancellationToken cancellationToken)
     {
-        if (!_backoff.CanTry)
+        var backoff = _backoffs.GetOrAdd(shard.Name, _ => new BrokerBackoff(Clock));
+
+        if (!backoff.CanTry)
         {
             return;
         }
@@ -61,7 +65,7 @@ internal sealed partial class OutboxDispatchJob(
         do
         {
             // A scope each, so the context does not go on tracking every row already sent.
-            await using var scope = services.CreateAsyncScope();
+            await using var scope = shard.CreateAsyncScope();
 
             batch = await scope.ServiceProvider
                 .GetRequiredService<OutboxDispatchService>()
@@ -69,7 +73,7 @@ internal sealed partial class OutboxDispatchJob(
                 .ConfigureAwait(false);
 
             dispatched += batch.Dispatched;
-            RecordBroker(batch);
+            RecordBroker(backoff, batch);
         }
         while (batch.HasMore);
 
@@ -79,14 +83,14 @@ internal sealed partial class OutboxDispatchJob(
         }
     }
 
-    private void RecordBroker(OutboxDispatchBatch batch)
+    private void RecordBroker(BrokerBackoff backoff, OutboxDispatchBatch batch)
     {
-        if (batch.Dispatched + batch.Rejected > 0 && _backoff.RecordAvailable())
+        if (batch.Dispatched + batch.Rejected > 0 && backoff.RecordAvailable())
         {
             BrokerRecovered(logger);
         }
 
-        if (batch.Unavailable is not null && _backoff.RecordUnavailable())
+        if (batch.Unavailable is not null && backoff.RecordUnavailable())
         {
             BrokerUnavailable(logger, batch.Unavailable);
         }
@@ -106,8 +110,11 @@ internal sealed partial class OutboxDispatchJob(
     [LoggerMessage(
         EventId = 1402,
         Level = LogLevel.Error,
-        Message = "Outbox dispatch pass failed. Events stay queued and are retried.")]
-    private static partial void DispatchFailed(ILogger logger, Exception exception);
+        Message = "Shard {Shard}: Outbox dispatch pass failed. Events stay queued and are retried.")]
+    private static partial void DispatchFailed(
+        ILogger logger,
+        string shard,
+        Exception exception);
 
     [LoggerMessage(
         EventId = 1403,

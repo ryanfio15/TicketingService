@@ -185,6 +185,9 @@ public sealed class Product : AggregateRoot
     /// How long a hold lasts, from 1 to <see cref="MaxHoldMinutes"/>. Defaults to
     /// <see cref="DefaultHoldMinutes"/>.
     /// </param>
+    /// <param name="slice">
+    /// The slice of the data the product and everything sold for it live in (<see cref="RoutedId"/>).
+    /// </param>
     /// <returns>The product, or a validation error.</returns>
     public static Result<Product> Create(
         Guid organizationId,
@@ -193,7 +196,8 @@ public sealed class Product : AggregateRoot
         ProductKind kind,
         string? description,
         int defaultSlotCapacity,
-        int holdMinutes = DefaultHoldMinutes)
+        int holdMinutes = DefaultHoldMinutes,
+        int slice = RoutedId.First)
     {
         if (organizationId == Guid.Empty)
         {
@@ -233,7 +237,7 @@ public sealed class Product : AggregateRoot
         }
 
         return Result<Product>.Success(new Product(
-            NewId(),
+            RoutedId.Create(slice),
             organizationId,
             venueId,
             trimmedName,

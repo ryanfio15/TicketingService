@@ -10,6 +10,7 @@ using Ticketing.Worker.Observability;
 using Ticketing.Worker.Orders;
 using Ticketing.Worker.Reconciliation;
 using Ticketing.Worker.Reporting;
+using Ticketing.Worker.Sharding;
 using Ticketing.Worker.Webhooks;
 
 // Background jobs. The hold expiry sweep lands in M3; outbox dispatch, webhook delivery and the
@@ -103,6 +104,13 @@ builder.Services
     .ValidateDataAnnotations()
     .ValidateOnStart();
 
+builder.Services
+    .AddOptions<SharedDataOptions>()
+    .Bind(builder.Configuration.GetSection(SharedDataOptions.SectionName))
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+
+builder.Services.AddHostedService<SharedDataJob>();
 builder.Services.AddHostedService<IdempotencyPurgeJob>();
 builder.Services.AddHostedService<SlotCancellationJob>();
 builder.Services.AddHostedService<OutboxDispatchJob>();

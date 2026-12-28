@@ -1,5 +1,5 @@
 using Microsoft.Data.SqlClient;
-using Microsoft.Extensions.Configuration;
+using Ticketing.Infrastructure.Sharding;
 
 namespace Ticketing.Infrastructure.Persistence;
 
@@ -20,19 +20,13 @@ internal interface ISqlConnectionFactory
 }
 
 /// <inheritdoc />
-/// <param name="configuration">Application configuration.</param>
-internal sealed class SqlConnectionFactory(IConfiguration configuration) : ISqlConnectionFactory
+/// <param name="session">Which shard the current scope works on.</param>
+internal sealed class SqlConnectionFactory(ShardSession session) : ISqlConnectionFactory
 {
     /// <inheritdoc />
     public async Task<SqlConnection> OpenAsync(CancellationToken cancellationToken)
     {
-        // Resolved per call, for the same reason AddInfrastructure resolves it lazily: reading
-        // configuration at registration time ignores sources added later, which is how the
-        // integration tests once ended up writing to the developer's own database.
-        var connectionString = configuration.GetConnectionString("Ticketing")
-            ?? throw new InvalidOperationException("Connection string 'Ticketing' is not configured.");
-
-        var connection = new SqlConnection(connectionString);
+        var connection = new SqlConnection(session.Current.ConnectionString);
 
         try
         {

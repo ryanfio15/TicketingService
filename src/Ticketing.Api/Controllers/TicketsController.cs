@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.RateLimiting;
 using Ticketing.Api.Authentication;
 using Ticketing.Api.Idempotency;
 using Ticketing.Api.RateLimiting;
+using Ticketing.Api.Sharding;
 using Ticketing.Api.Tickets;
 using Ticketing.Application.Tickets;
 
@@ -22,6 +23,7 @@ namespace Ticketing.Api.Controllers;
 /// </remarks>
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/tickets")]
+[DataOn(DataSource.RouteId, "id")]
 [Authorize]
 [EnableRateLimiting(RateLimitPolicies.Read)]
 public sealed class TicketsController(

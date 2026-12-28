@@ -519,6 +519,26 @@ One limit: if a worker loses its database connection in the middle of a pass, an
 the same job before the first notices. Sales data stays protected by the same SQL rules the API relies
 on, but an event or webhook could go out twice. See
 [ADR 0012](docs/design/adr/0012-worker-job-locks-in-sql-server.md).
+
+### More than one database
+
+By default everything is in the one database named by `ConnectionStrings:Ticketing`. To spread events over
+several, add one setting per extra database, the same in the API and the worker:
+
+```powershell
+$env:Shards__two   = "<connection string>"
+$env:Shards__three = "<connection string>"
+```
+
+- Migrate every database before starting the API, by running the migration bundle once for each with
+  `ConnectionStrings__Ticketing` pointing at it. Seed only the first.
+- New events go to the database with the fewest. Existing events stay in the first one.
+- **Never rename or remove a shard that has events.** Its name is stored with them, and requests for those
+  events fail until it is back.
+- Open carts with the `slotId` they are for. A cart cannot mix events from different databases yet.
+
+See [ADR 0017](docs/design/adr/0017-ids-name-their-slice-and-events-live-on-shards.md).
+
 ### Deployment order
 
 1. **Migrate** the database, as a single job. The runtime images contain no migration tooling, so

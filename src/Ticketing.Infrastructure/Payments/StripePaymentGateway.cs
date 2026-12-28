@@ -348,7 +348,11 @@ internal sealed class StripePaymentGateway : IPaymentGateway
                 stripeEvent.Type,
                 intent.Id,
                 ToDomainStatus(intent.Status),
-                intent.LastPaymentError?.Code ?? intent.CancellationReason));
+                intent.LastPaymentError?.Code ?? intent.CancellationReason,
+                intent.Metadata?.GetValueOrDefault("order_id") is { } orderId
+                    && Guid.TryParse(orderId, out var id)
+                        ? id
+                        : null));
         }
         catch (StripeException)
         {

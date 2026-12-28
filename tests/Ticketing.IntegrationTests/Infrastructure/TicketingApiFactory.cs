@@ -65,6 +65,13 @@ public sealed class TicketingApiFactory : WebApplicationFactory<Program>
     /// </remarks>
     public static string? RedisConnectionString { get; set; }
 
+    /// <summary>
+    /// Shards every host runs with besides its own database. Empty unless the run asked for them:
+    /// see <see cref="DatabaseFixture.ShardedRunVariable"/>.
+    /// </summary>
+    public static IReadOnlyDictionary<string, string> ExtraShards { get; set; } =
+        new Dictionary<string, string>(StringComparer.Ordinal);
+
     /// <summary>Signing key used only by this factory. Must be at least 256 bits for HS256.</summary>
     public const string SigningKey = "integration-test-signing-key-which-is-long-enough-for-hs256";
 
@@ -255,6 +262,11 @@ public sealed class TicketingApiFactory : WebApplicationFactory<Program>
             if (RedisConnectionString is not null)
             {
                 settings["ConnectionStrings:Redis"] = RedisConnectionString;
+            }
+
+            foreach (var (name, connectionString) in ExtraShards)
+            {
+                settings[$"Shards:{name}"] = connectionString;
             }
 
             foreach (var (key, value) in ConfigurationOverrides)

@@ -2,6 +2,7 @@ using Asp.Versioning;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
+using Ticketing.Api.Sharding;
 using Ticketing.Application.Payments;
 using Ticketing.Domain.Payments;
 
@@ -26,6 +27,7 @@ namespace Ticketing.Api.Controllers;
 /// </remarks>
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/webhooks/payments/{provider}")]
+[DataOn(DataSource.Service)]
 [AllowAnonymous]
 // Deliberately exempt from the anonymous per-IP limit. A provider delivers from a small pool of
 // addresses and can burst well past 60/min after an outage, so that limit would start refusing

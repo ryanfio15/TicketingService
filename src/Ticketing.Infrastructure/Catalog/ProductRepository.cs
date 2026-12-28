@@ -2,12 +2,16 @@ using Microsoft.EntityFrameworkCore;
 using Ticketing.Application.Catalog.Products;
 using Ticketing.Domain.Catalog;
 using Ticketing.Infrastructure.Persistence;
+using Ticketing.Infrastructure.Sharding;
 
 namespace Ticketing.Infrastructure.Catalog;
 
 /// <summary>EF Core implementation of <see cref="IProductRepository"/>.</summary>
 /// <param name="context">The write-side context.</param>
-internal sealed class ProductRepository(TicketingDbContext context) : IProductRepository
+/// <param name="shards">Asks every shard, for lists that span events.</param>
+internal sealed class ProductRepository(
+    TicketingDbContext context,
+    ShardFanOut shards) : IProductRepository
 {
     /// <inheritdoc />
     public void Add(Product product) => context.Products.Add(product);
@@ -24,28 +28,42 @@ internal sealed class ProductRepository(TicketingDbContext context) : IProductRe
         int limit,
         CancellationToken cancellationToken)
     {
-        var query = context.Products.AsNoTracking();
+        var pages = await shards
+            .QueryAsync(
+                async (shard, token) =>
+                {
+                    var query = shard.Products.AsNoTracking();
 
-        if (venueId is not null)
-        {
-            query = query.Where(p => p.VenueId == venueId.Value);
-        }
+                    if (venueId is not null)
+                    {
+                        query = query.Where(p => p.VenueId == venueId.Value);
+                    }
 
-        if (status is not null)
-        {
-            query = query.Where(p => p.Status == status.Value);
-        }
+                    if (status is not null)
+                    {
+                        query = query.Where(p => p.Status == status.Value);
+                    }
 
-        if (afterId is not null)
-        {
-            query = query.Where(p => p.Id > afterId.Value);
-        }
+                    if (afterId is not null)
+                    {
+                        query = query.Where(p => p.Id > afterId.Value);
+                    }
 
-        return await query
-            .OrderBy(p => p.Id)
-            .Take(limit)
-            .ToListAsync(cancellationToken)
+                    return await query
+                        .OrderBy(p => p.Id)
+                        .Take(limit)
+                        .ToListAsync(token)
+                        .ConfigureAwait(false);
+                },
+                cancellationToken)
             .ConfigureAwait(false);
+
+        // Each shard's page is already in this order, so one page of the merged list is certain to be
+        // among them.
+        return [.. pages
+            .SelectMany(page => page)
+            .OrderBy(product => product.Id, ShardFanOut.IdOrder)
+            .Take(limit)];
     }
 
     /// <inheritdoc />

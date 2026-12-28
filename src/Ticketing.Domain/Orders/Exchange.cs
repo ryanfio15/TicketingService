@@ -184,7 +184,7 @@ public sealed class Exchange : AggregateRoot
         }
 
         return Result<Exchange>.Success(new Exchange(
-            NewId(),
+            RoutedId.CreateBeside(orderId),
             organizationId,
             orderId,
             targetSlotId,
@@ -286,6 +286,11 @@ public static class ExchangeErrors
     public static readonly Error InvalidState = new(
         "EXCHANGE_INVALID_STATE",
         "This exchange can no longer change that way.");
+
+    /// <summary>The target slot's stock is in a different database from the order.</summary>
+    public static readonly Error TargetElsewhere = new(
+        "EXCHANGE_TARGET_ELSEWHERE",
+        "These tickets cannot be exchanged for that slot. Refund them and buy the new ones instead.");
 
     /// <summary>The target slot has no units left.</summary>
     public static readonly Error TargetUnavailable = new(

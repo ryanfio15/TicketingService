@@ -4,6 +4,7 @@ using Ticketing.Domain.Messaging;
 using Ticketing.Domain.Partners;
 using Ticketing.Domain.Webhooks;
 using Ticketing.Infrastructure.Persistence;
+using Ticketing.Infrastructure.Sharding;
 
 namespace Ticketing.Infrastructure.Webhooks;
 
@@ -16,7 +17,10 @@ namespace Ticketing.Infrastructure.Webhooks;
 /// aggregate, so nothing downstream has to guess (ADR 0007).
 /// </remarks>
 /// <param name="context">The write-side context.</param>
-internal sealed class WebhookDeliveryRepository(TicketingDbContext context)
+/// <param name="shards">Asks every shard, for lists that span events.</param>
+internal sealed class WebhookDeliveryRepository(
+    TicketingDbContext context,
+    ShardFanOut shards)
     : IWebhookDeliveryRepository
 {
     /// <inheritdoc />
@@ -156,20 +160,34 @@ internal sealed class WebhookDeliveryRepository(TicketingDbContext context)
         int limit,
         CancellationToken cancellationToken)
     {
-        var query = context.WebhookDeliveries
-            .AsNoTracking()
-            .IgnoreQueryFilters()
-            .Where(d => d.OrganizationId == organizationId && d.PartnerId == partnerId);
+        var pages = await shards
+            .QueryAsync(
+                async (shard, token) =>
+                {
+                    var query = shard.WebhookDeliveries
+                        .AsNoTracking()
+                        .IgnoreQueryFilters()
+                        .Where(d => d.OrganizationId == organizationId && d.PartnerId == partnerId);
 
-        if (status is { } wanted)
-        {
-            query = query.Where(d => d.Status == wanted);
-        }
+                    if (status is { } wanted)
+                    {
+                        query = query.Where(d => d.Status == wanted);
+                    }
 
-        return await query
-            .OrderByDescending(d => d.CreatedAt)
-            .Take(limit)
-            .ToListAsync(cancellationToken)
+                    return await query
+                        .OrderByDescending(d => d.CreatedAt)
+                        .Take(limit)
+                        .ToListAsync(token)
+                        .ConfigureAwait(false);
+                },
+                cancellationToken)
             .ConfigureAwait(false);
+
+        // Each shard's page is already in this order, so one page of the merged list is certain to be
+        // among them.
+        return [.. pages
+            .SelectMany(page => page)
+            .OrderByDescending(delivery => delivery.CreatedAt)
+            .Take(limit)];
     }
 }

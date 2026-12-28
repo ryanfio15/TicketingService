@@ -1,16 +1,15 @@
 using Microsoft.Extensions.Options;
-using Ticketing.Application.Abstractions;
 using Ticketing.Application.Orders;
+using Ticketing.Infrastructure.Sharding;
 
 namespace Ticketing.Worker.Orders;
 
 /// <summary>
 /// Runs the order and exchange reconcilers on a timer (docs/design/phase1.md section 9).
 /// </summary>
-/// <param name="services">Scope factory, so each pass gets its own context.</param>
+/// <param name="shards">The databases to work on.</param>
 /// <param name="options">Grace period, interval and batch size.</param>
 /// <param name="timeProvider">The clock the timer runs on.</param>
-/// <param name="jobLock">Keeps the job to one worker instance at a time.</param>
 /// <param name="logger">Diagnostics.</param>
 /// <remarks>
 /// The answer to "the webhook never arrived" and "the instance crashed mid-step". Without it an
@@ -18,11 +17,10 @@ namespace Ticketing.Worker.Orders;
 /// that may well have succeeded.
 /// </remarks>
 internal sealed partial class OrderReconcilerJob(
-    IServiceScopeFactory services,
+    ShardScopes shards,
     IOptions<OrderReconcilerOptions> options,
     TimeProvider timeProvider,
-    IJobLock jobLock,
-    ILogger<OrderReconcilerJob> logger) : LockedJobService(jobLock, timeProvider)
+    ILogger<OrderReconcilerJob> logger) : LockedJobService(shards, timeProvider)
 {
     /// <inheritdoc />
     protected override TimeSpan Interval => TimeSpan.FromSeconds(options.Value.IntervalSeconds);
@@ -32,14 +30,17 @@ internal sealed partial class OrderReconcilerJob(
         JobStarted(logger, options.Value.IntervalSeconds, options.Value.PendingGraceMinutes);
 
     /// <inheritdoc />
-    protected override void OnPassFailed(Exception exception) => PassFailed(logger, exception);
+    protected override void OnPassFailed(ShardScope shard, Exception exception) =>
+        PassFailed(logger, shard.Name, exception);
 
     /// <inheritdoc />
-    protected override async Task RunPassAsync(CancellationToken cancellationToken)
+    protected override async Task RunPassAsync(
+        ShardScope shard,
+        CancellationToken cancellationToken)
     {
         var settings = options.Value;
 
-        await using var scope = services.CreateAsyncScope();
+        await using var scope = shard.CreateAsyncScope();
         var reconciler = scope.ServiceProvider.GetRequiredService<OrderReconciler>();
 
         var result = await reconciler
@@ -61,7 +62,7 @@ internal sealed partial class OrderReconcilerJob(
         }
 
         // Its own scope, so nothing left over from the orders is saved with an exchange.
-        await using var exchangeScope = services.CreateAsyncScope();
+        await using var exchangeScope = shard.CreateAsyncScope();
 
         var exchanges = await exchangeScope.ServiceProvider
             .GetRequiredService<ExchangeReconciler>()
@@ -108,6 +109,9 @@ internal sealed partial class OrderReconcilerJob(
     [LoggerMessage(
         EventId = 1502,
         Level = LogLevel.Error,
-        Message = "Order reconciliation pass failed. Stale orders stay pending until the next pass.")]
-    private static partial void PassFailed(ILogger logger, Exception exception);
+        Message = "Shard {Shard}: Order reconciliation pass failed. Stale orders stay pending until the next pass.")]
+    private static partial void PassFailed(
+        ILogger logger,
+        string shard,
+        Exception exception);
 }

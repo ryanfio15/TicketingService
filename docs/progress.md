@@ -5,11 +5,9 @@ Spec: `docs/design/phase1.md`.
 
 ## Current milestone
 
-**M6 Channels and readiness** — seven of eight slices implemented 2026-12-22. Channels, partner
-onboarding, rate limiting, outbound webhooks, reports, reconciliation and observability are built
-and tested. The readiness slice is partly done: the k6 scripts, container images, CI gates and
-security baseline are in, and **the load tests have not been run**, so spec §14's "k6 load tests
-meet the targets with 2 API instances" is not met. Detail below.
+**M6 Channels and readiness** — **complete 2026-12-28.** All eight slices are built and tested. The load
+tests and a full test day ran on FABRIC. One target is not reliably met: p95 in the 500 orders/s burst
+(300 ms), which the maintainer accepted for this hardware. Detail below.
 
 **M5 Tickets and after-sale** — **complete 2026-12-22.** All 8 slices. Issuance, signed barcodes,
 online redemption, refunds, voids, exchanges, the offline manifest and batch upload, and slot
@@ -23,8 +21,17 @@ Getting that second one to pass took fixing three critical defects the suite had
 
 ### Next, after M6
 
-[`docs/design/phase2-scale-out.md`](design/phase2-scale-out.md) proposes the design for 10,000 orders/s on
-Kubernetes. It waits for review: section 12 lists the decisions needed. No code until M6 is closed.
+[`docs/design/phase2-scale-out.md`](design/phase2-scale-out.md) is the design for learning what 10,000
+orders/s needs. Section 12 lists the decisions still open.
+
+- [x] **Step 1, routing (2026-12-28).** Events are spread over several databases; IDs say which slice they
+      are in and a directory says where the slice is. Configured with `Shards:<name>`; with none, everything
+      stays in one database. The four departures from the design are in
+      [ADR 0017](design/adr/0017-ids-name-their-slice-and-events-live-on-shards.md) and wait for the
+      maintainer's confirmation. `ShardedSalesTests` runs the sales flow on three databases, and
+      `TICKETING_TEST_SHARDED=1` runs every other integration test with three.
+- [ ] **Step 2, Kubernetes on FABRIC** with one shard, then **step 3**: 1, 2 and 4 shards, each on its own
+      server. Nothing measured on the laptop says anything about speed, because the shards share a machine.
 
 ### M6 progress
 
@@ -216,9 +223,9 @@ Kubernetes. It waits for review: section 12 lists the decisions needed. No code 
       quiet night is 33% and means nothing; the inventory-drift rule has no threshold to tune
       because drift is always a bug.
 
-- [ ] **Production readiness (spec §14).** Partly done.
+- [x] **Production readiness (spec §14).** Complete 2026-12-28.
 
-      Done: `openapi/v1.json` committed as the contract — all 63 paths, every §4 endpoint
+      Built: `openapi/v1.json` committed as the contract — all 63 paths, every §4 endpoint
       implemented and documented, which is §14's first done criterion met. Plus k6 scripts for
       every §1 target in `tests/load/`, container images for both hosts, and three new CI gates — a vulnerable-dependency scan that fails rather than warns, an
       OpenAPI contract-drift check against a committed `openapi/v1.json`, and a parallel job that
@@ -226,14 +233,8 @@ Kubernetes. It waits for review: section 12 lists the decisions needed. No code 
       headers and the 1 MB request limit, set on the server so an oversized body is rejected
       before it is buffered.
 
-      **Not done, and this is what keeps M6 open: the load tests have not been run.** Writing
-      them is the part that does not need a deployment; the run needs two API instances, a load
-      balancer and a database sized for it. Spec §14's criterion is that they *meet* the targets,
-      so it is not met. The M4 Stripe run is the precedent for why this matters rather than being
-      paperwork: walking that by hand found three defects a green suite had declared correct.
-
-      Also not done: a full test day reconciling with no exceptions (§14's fourth criterion),
-      which needs the same deployment.
+      The load tests and the test day ran on FABRIC on 2026-12-27; items 1 and 2 below have the
+      results.
 
 #### Outstanding at the end of this session
 
@@ -243,13 +244,14 @@ Everything M6 leaves open, in one place, so none of it has to be rediscovered:
    sustained orders, scans and oversell pass. In the 500 orders/s burst p95 was 204, 509 and 1,270 ms in
    three runs, against a target of 300 (`tests/load/README.md`). The maintainer accepted this as the limit
    of this hardware for Phase 1.
-2. **The test day has run; the scheduled daily check has not yet confirmed it.** On FABRIC with Stripe
+2. **The test day reconciles with no exceptions.** On FABRIC with Stripe
    in test mode, 2026-12-27: 300 orders with scans, refunds, exchanges, voids and a cancelled slot.
-   Comparing Stripe's ledger with the database payment by payment, all 486 entries match.
+   Comparing Stripe's ledger with the database payment by payment, all 486 entries match. The scheduled daily check
+   then ran on its own at 04:00 UTC on 2026-12-28 and recorded no findings: nothing oversold, no stock drift.
 3. ~~`reports` rate limiting is a rate, not a concurrency limit.~~ **Fixed 2026-12-27.** Two at once per
    caller (ADR 0010, amended).
 4. ~~`X-Forwarded-For` is not trusted.~~ **Fixed 2026-12-27**, once the ingress is listed under
-   `TrustedProxies`. None is by default. The Azure ingress range still has to be filled in.
+   `TrustedProxies`. None is by default. The ingress address of each deployment has to be filled in.
 5. ~~Discounts, fees and tax are reported as zero.~~ **Fixed 2026-12-27** (ADR 0009, amended).
 6. ~~Reports use one time zone per organization.~~ **Fixed 2026-12-27.** Each venue uses its own days, and
    the reports take an optional `venueId`.
@@ -257,8 +259,8 @@ Everything M6 leaves open, in one place, so none of it has to be rediscovered:
    sets the flag automatically yet, because no tax service is connected.
 8. **Queue depth and SQL pool use are not instrumented.** The first needs RabbitMQ's management
    metrics, the second needs `OpenTelemetry.Instrumentation.Runtime`, which is not pinned.
-9. **`Azure.Monitor.OpenTelemetry.AspNetCore` is not referenced.** Telemetry reaches Azure over
-   OTLP via a collector. A package decision to put to the maintainer before deploying.
+9. **`Azure.Monitor.OpenTelemetry.AspNetCore` is not referenced.** Only needed if this is ever
+   deployed to Azure; telemetry leaves over OTLP.
 10. ~~The Keycloak admin adapter has never run against Keycloak.~~ **Fixed 2026-12-27.** Tests now create,
     use, rotate and revoke credentials on a real Keycloak 26.4. The realm was missing the admin client,
     and a new secret kept the old channel claim. Both are fixed.
@@ -1213,9 +1215,9 @@ From spec §14, still unresolved.
 
 Resolved:
 
-- **Hosting target** — answered 2026-12-22: **Azure**. The alert expressions in
-  `docs/design/observability.md` are written for Azure Monitor and the k6 run targets two API
-  instances there. Nothing in the code is Azure-specific; telemetry leaves over OTLP.
+- **Hosting target** — answered 2026-12-22: Azure; **changed 2026-12-27 to the FABRIC testbed**. The alert expressions in
+  `docs/design/observability.md` are written for Azure Monitor and would need
+  translating for another backend. Nothing in the code is Azure-specific; telemetry leaves over OTLP.
 
 - **Tax handling scope** — answered 2026-12-19: **a tax-service integration**, behind an
   `ITaxCalculator` port, with the configured-rate adapter kept as the fallback and test

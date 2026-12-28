@@ -1,4 +1,5 @@
 using Ticketing.Application.Abstractions;
+using Ticketing.Application.Sharding;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Reconciliation;
 
@@ -8,6 +9,7 @@ namespace Ticketing.Application.Reconciliation;
 /// Reading and closing reconciliation findings (spec section 12.7).
 /// </summary>
 /// <param name="reconciliation">Finding persistence.</param>
+/// <param name="router">Finds the database holding what is asked for.</param>
 /// <param name="unitOfWork">Commit point.</param>
 /// <param name="auditLog">Audit trail.</param>
 /// <param name="currentActor">Who is acting, recorded on a resolution.</param>
@@ -15,6 +17,7 @@ namespace Ticketing.Application.Reconciliation;
 /// <param name="timeProvider">The clock.</param>
 public sealed class ReconciliationReadService(
     IReconciliationRepository reconciliation,
+    IShardRouter router,
     IUnitOfWork unitOfWork,
     IAuditLog auditLog,
     ICurrentActor currentActor,
@@ -59,6 +62,10 @@ public sealed class ReconciliationReadService(
         Guid id,
         CancellationToken cancellationToken)
     {
+        await router
+            .RouteToHolderAsync(ShardRecord.ReconciliationFinding, id.ToString(), cancellationToken)
+            .ConfigureAwait(false);
+
         var finding = await reconciliation
             .GetAsync(tenantContext.OrganizationId, id, cancellationToken)
             .ConfigureAwait(false);

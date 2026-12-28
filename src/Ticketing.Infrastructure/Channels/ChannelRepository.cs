@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Ticketing.Application.Channels;
 using Ticketing.Domain.Channels;
 using Ticketing.Infrastructure.Persistence;
+using Ticketing.Infrastructure.Sharding;
 
 namespace Ticketing.Infrastructure.Channels;
 
@@ -16,7 +17,10 @@ namespace Ticketing.Infrastructure.Channels;
 /// keeps the guard in the <c>WHERE</c> clause rather than dropping it.
 /// </remarks>
 /// <param name="context">The write-side context.</param>
-internal sealed class ChannelRepository(TicketingDbContext context) : IChannelRepository
+/// <param name="shards">Asks every shard, for lists that span events.</param>
+internal sealed class ChannelRepository(
+    TicketingDbContext context,
+    ShardFanOut shards) : IChannelRepository
 {
     /// <inheritdoc />
     public void Add(Channel channel) => context.Channels.Add(channel);
@@ -71,12 +75,18 @@ internal sealed class ChannelRepository(TicketingDbContext context) : IChannelRe
 
         var ids = productIds.Distinct().ToArray();
 
-        return await context.Products
-            .AsNoTracking()
-            .Where(p => ids.Contains(p.Id))
-            .Select(p => p.Id)
-            .ToListAsync(cancellationToken)
+        // Products are on the shards; the channel naming them is in the control database.
+        var found = await shards
+            .QueryAsync(
+                (shard, token) => shard.Products
+                    .AsNoTracking()
+                    .Where(p => ids.Contains(p.Id))
+                    .Select(p => p.Id)
+                    .ToListAsync(token),
+                cancellationToken)
             .ConfigureAwait(false);
+
+        return [.. found.SelectMany(page => page)];
     }
 
     /// <inheritdoc />
@@ -89,10 +99,18 @@ internal sealed class ChannelRepository(TicketingDbContext context) : IChannelRe
             .AnyAsync(c => c.PartnerId == partnerId && c.Id != channelId, cancellationToken);
 
     /// <inheritdoc />
-    public Task<bool> HasOrdersAsync(Guid channelId, CancellationToken cancellationToken) =>
-        context.Orders
-            .AsNoTracking()
-            .AnyAsync(o => o.ChannelId == channelId, cancellationToken);
+    public async Task<bool> HasOrdersAsync(Guid channelId, CancellationToken cancellationToken)
+    {
+        var answers = await shards
+            .QueryAsync(
+                (shard, token) => shard.Orders
+                    .AsNoTracking()
+                    .AnyAsync(o => o.ChannelId == channelId, token),
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        return answers.Contains(true);
+    }
 
     /// <inheritdoc />
     public async Task<ChannelPolicy?> FindPolicyAsync(

@@ -162,7 +162,7 @@ public sealed class Payment : AggregateRoot
         }
 
         return Result<Payment>.Success(new Payment(
-            NewId(),
+            RoutedId.CreateBeside(orderId),
             organizationId,
             orderId,
             provider.Trim(),

@@ -61,7 +61,8 @@ internal sealed class FakePaymentGateway : IPaymentGateway
             amount.Amount,
             amount.Currency.Code,
             PaymentStatus.Pending,
-            0m));
+            0m,
+            orderId));
 
         return Task.FromResult(Result<PaymentIntentResult>.Success(new PaymentIntentResult(
             providerRef,
@@ -85,7 +86,8 @@ internal sealed class FakePaymentGateway : IPaymentGateway
             order.Total,
             order.Currency,
             PaymentStatus.Pending,
-            0m));
+            0m,
+            order.Id));
 
         return Task.FromResult(Result<PaymentIntentResult>.Success(new PaymentIntentResult(
             providerRef,
@@ -184,7 +186,8 @@ internal sealed class FakePaymentGateway : IPaymentGateway
                 payload.EventType,
                 payload.ProviderRef,
                 payload.Status,
-                payload.FailureReason));
+                payload.FailureReason,
+                payload.OrderId));
         }
         catch (JsonException)
         {
@@ -339,7 +342,8 @@ internal sealed class FakePaymentGateway : IPaymentGateway
                 type,
                 providerRef,
                 status,
-                status == PaymentStatus.Failed ? "card_declined" : null),
+                status == PaymentStatus.Failed ? "card_declined" : null,
+                intent?.OrderId),
             JsonOptions);
     }
 
@@ -360,6 +364,7 @@ internal sealed class FakePaymentGateway : IPaymentGateway
         string Currency,
         PaymentStatus Status,
         decimal Refunded,
+        Guid OrderId,
         bool Cancelled = false);
 
     private sealed record FakeWebhookBody(
@@ -367,5 +372,6 @@ internal sealed class FakePaymentGateway : IPaymentGateway
         string EventType,
         string ProviderRef,
         PaymentStatus Status,
-        string? FailureReason);
+        string? FailureReason,
+        Guid? OrderId = null);
 }

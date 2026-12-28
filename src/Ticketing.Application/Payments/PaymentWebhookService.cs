@@ -3,6 +3,7 @@ using Ticketing.Application.Abstractions;
 using Ticketing.Application.Inventory;
 using Ticketing.Application.Messaging;
 using Ticketing.Application.Orders;
+using Ticketing.Application.Sharding;
 using Ticketing.Application.Tickets;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Inventory;
@@ -25,6 +26,7 @@ namespace Ticketing.Application.Payments;
 /// <param name="exchangeService">Applies an exchange once its top-up is paid.</param>
 /// <param name="settlement">Returns a payment that arrived too late.</param>
 /// <param name="ticketIssuer">Issues the admissions a confirmed order bought.</param>
+/// <param name="router">Finds the database holding what is asked for.</param>
 /// <param name="unitOfWork">Commit point.</param>
 /// <param name="timeProvider">The clock.</param>
 /// <remarks>
@@ -50,6 +52,7 @@ public sealed class PaymentWebhookService(
     ExchangeService exchangeService,
     RefundSettlement settlement,
     TicketIssuer ticketIssuer,
+    IShardRouter router,
     IUnitOfWork unitOfWork,
     TimeProvider timeProvider)
 {
@@ -77,6 +80,19 @@ public sealed class PaymentWebhookService(
             // Never process an unverified event. Without this check, anyone who learns the
             // endpoint can confirm their own order without paying.
             return Result.Failure(parsed.Error);
+        }
+
+        // Before the inbox row, which has to commit with the payment it is about.
+        if (parsed.Value.OrderId is { } orderId)
+        {
+            await router.RouteToAsync(orderId, cancellationToken).ConfigureAwait(false);
+        }
+        else if (parsed.Value.ProviderRef.Length > 0)
+        {
+            await router
+                .RouteToHolderAsync(
+                    ShardRecord.PaymentRef, parsed.Value.ProviderRef, cancellationToken)
+                .ConfigureAwait(false);
         }
 
         var received = InboxMessage.Receive(

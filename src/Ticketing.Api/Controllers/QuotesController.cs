@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Ticketing.Api.RateLimiting;
+using Ticketing.Api.Sharding;
 using Ticketing.Application.Pricing;
 
 namespace Ticketing.Api.Controllers;
@@ -13,6 +14,7 @@ namespace Ticketing.Api.Controllers;
 /// <param name="quotes">Quote use cases.</param>
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/quotes")]
+[DataOn(DataSource.BodyId, "lines.slotId")]
 [Authorize]
 [EnableRateLimiting(RateLimitPolicies.Read)]
 public sealed class QuotesController(QuoteService quotes) : TicketingControllerBase

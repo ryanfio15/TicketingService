@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.RateLimiting;
 using Ticketing.Api.Authentication;
 using Ticketing.Api.Idempotency;
 using Ticketing.Api.RateLimiting;
+using Ticketing.Api.Sharding;
 using Ticketing.Application.Orders;
 
 namespace Ticketing.Api.Controllers;
@@ -20,6 +21,7 @@ namespace Ticketing.Api.Controllers;
 /// </remarks>
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/orders")]
+[DataOn(DataSource.RouteId, "id")]
 [Authorize(Policy = Policies.AfterSale)]
 [EnableRateLimiting(RateLimitPolicies.Checkout)]
 public sealed class AfterSaleController(

@@ -7,6 +7,7 @@ using OpenTelemetry.Trace;
 using Ticketing.Application.Abstractions;
 using Ticketing.Domain.Webhooks;
 using Ticketing.Infrastructure.Persistence;
+using Ticketing.Infrastructure.Sharding;
 using Ticketing.Worker.Messaging;
 
 namespace Ticketing.Worker.Observability;
@@ -80,7 +81,7 @@ public static class WorkerTelemetryExtensions
 /// How far behind each queue is (spec section 13's system metrics).
 /// </summary>
 /// <param name="meterFactory">The host's meter factory.</param>
-/// <param name="services">Scope factory, because each read needs its own context.</param>
+/// <param name="shards">The databases to measure. Each reading carries its shard's name.</param>
 /// <param name="outbox">The attempt limit, past which an event counts as abandoned.</param>
 /// <param name="timeProvider">The clock the ages are measured against.</param>
 /// <remarks>
@@ -99,12 +100,12 @@ public sealed class WorkerBacklogMetrics : IDisposable
     /// <summary>Creates the gauges.</summary>
     public WorkerBacklogMetrics(
         IMeterFactory meterFactory,
-        IServiceScopeFactory services,
+        ShardScopes shards,
         IOptions<OutboxDispatchOptions> outbox,
         TimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(meterFactory);
-        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(shards);
         ArgumentNullException.ThrowIfNull(outbox);
         ArgumentNullException.ThrowIfNull(timeProvider);
 
@@ -112,7 +113,7 @@ public sealed class WorkerBacklogMetrics : IDisposable
 
         _meter.CreateObservableGauge(
             "ticketing.outbox.lag",
-            () => Measure(services, context =>
+            () => Measure(shards, context =>
             {
                 var oldest = context.OutboxMessages
                     .IgnoreQueryFilters()
@@ -127,7 +128,7 @@ public sealed class WorkerBacklogMetrics : IDisposable
 
         _meter.CreateObservableGauge(
             "ticketing.outbox.abandoned",
-            () => Measure(services, context => context.OutboxMessages
+            () => Measure(shards, context => context.OutboxMessages
                 .IgnoreQueryFilters()
                 .Count(m => m.DispatchedAt == null
                     && m.AttemptCount >= outbox.Value.MaxAttempts)),
@@ -137,7 +138,7 @@ public sealed class WorkerBacklogMetrics : IDisposable
 
         _meter.CreateObservableGauge(
             "ticketing.holds.expiry_lag",
-            () => Measure(services, context =>
+            () => Measure(shards, context =>
             {
                 var oldest = context.Holds
                     .IgnoreQueryFilters()
@@ -153,7 +154,7 @@ public sealed class WorkerBacklogMetrics : IDisposable
 
         _meter.CreateObservableGauge(
             "ticketing.webhooks.pending",
-            () => Measure(services, context => context.WebhookDeliveries
+            () => Measure(shards, context => context.WebhookDeliveries
                 .IgnoreQueryFilters()
                 .Count(d => d.Status == WebhookDeliveryStatus.Pending)),
             unit: "{delivery}",
@@ -161,7 +162,7 @@ public sealed class WorkerBacklogMetrics : IDisposable
 
         _meter.CreateObservableGauge(
             "ticketing.webhooks.dead_lettered",
-            () => Measure(services, context => context.WebhookDeliveries
+            () => Measure(shards, context => context.WebhookDeliveries
                 .IgnoreQueryFilters()
                 .Count(d => d.Status == WebhookDeliveryStatus.DeadLettered)),
             unit: "{delivery}",
@@ -169,7 +170,7 @@ public sealed class WorkerBacklogMetrics : IDisposable
 
         _meter.CreateObservableGauge(
             "ticketing.reconciliation.open_findings",
-            () => Measure(services, context => context.ReconciliationFindings
+            () => Measure(shards, context => context.ReconciliationFindings
                 .IgnoreQueryFilters()
                 .Count(f => f.ResolvedAt == null)),
             unit: "{finding}",
@@ -180,13 +181,18 @@ public sealed class WorkerBacklogMetrics : IDisposable
     /// <inheritdoc />
     public void Dispose() => _meter.Dispose();
 
-    private static double Measure(
-        IServiceScopeFactory services,
-        Func<TicketingDbContext, double> read)
+    private static List<Measurement<double>> Measure(
+        ShardScopes shards,
+        Func<TicketingDbContext, double> read) =>
+        [.. shards.All.Select(shard => new Measurement<double>(
+            Read(shard, read),
+            new KeyValuePair<string, object?>("shard", shard.Name)))];
+
+    private static double Read(ShardScope shard, Func<TicketingDbContext, double> read)
     {
         try
         {
-            using var scope = services.CreateScope();
+            using var scope = shard.CreateAsyncScope();
 
             return read(scope.ServiceProvider.GetRequiredService<TicketingDbContext>());
         }

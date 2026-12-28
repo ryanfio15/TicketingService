@@ -208,7 +208,7 @@ public sealed class Ticket : AggregateRoot
         }
 
         return Result<Ticket>.Success(new Ticket(
-            NewId(),
+            RoutedId.CreateBeside(slotId),
             organizationId,
             orderId,
             orderLineId,

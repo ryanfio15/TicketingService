@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Ticketing.Api.Authentication;
 using Ticketing.Api.RateLimiting;
+using Ticketing.Api.Sharding;
 using Ticketing.Application.Common;
 using Ticketing.Application.Partners;
 using Ticketing.Application.Webhooks;
@@ -23,6 +24,7 @@ namespace Ticketing.Api.Controllers;
 /// <param name="webhooks">Webhook delivery inspection and replay.</param>
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/partners")]
+[DataOn(DataSource.Control)]
 [Authorize(Policy = Policies.OrgAdmin)]
 [EnableRateLimiting(RateLimitPolicies.Read)]
 public sealed class PartnersController(
@@ -315,6 +317,7 @@ public sealed class PartnersController(
     /// <response code="403">The caller lacks the OrgAdmin role.</response>
     /// <response code="404">No such partner in the caller's organization.</response>
     [HttpGet("{id:guid}/webhook/deliveries")]
+    [DataOn(DataSource.EveryShard)]
     [ProducesResponseType(typeof(IReadOnlyList<WebhookDeliveryResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
@@ -349,6 +352,7 @@ public sealed class PartnersController(
     /// <response code="404">No such partner or delivery in the caller's organization.</response>
     /// <response code="409">The delivery is not dead-lettered, so there is nothing to replay.</response>
     [HttpPost("{id:guid}/webhook/deliveries/{deliveryId:guid}/replay")]
+    [DataOn(DataSource.Service)]
     [ProducesResponseType(typeof(WebhookDeliveryResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]

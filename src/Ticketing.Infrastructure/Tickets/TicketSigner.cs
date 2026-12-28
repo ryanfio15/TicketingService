@@ -44,34 +44,21 @@ internal sealed class TicketSigner(
     }
 
     /// <inheritdoc />
+    public Guid? ReadTicketId(string? token) =>
+        TryParse(token, out _, out var body, out _)
+        && BarcodePayload.FromBytes(body) is { IsSuccess: true } claimed
+            ? claimed.Value.TicketId
+            : null;
+
+    /// <inheritdoc />
     public async Task<Result<BarcodePayload>> VerifyAsync(
         string? token,
         CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(token))
+        if (!TryParse(token, out var keyId, out var body, out var signature))
         {
-            return Result<BarcodePayload>.Failure(TicketErrors.BarcodeInvalid);
-        }
-
-        var parts = token.Split('.');
-
-        if (parts.Length != 4 || !string.Equals(parts[0], Prefix, StringComparison.Ordinal))
-        {
-            return Result<BarcodePayload>.Failure(TicketErrors.BarcodeInvalid);
-        }
-
-        byte[] body;
-        byte[] signature;
-
-        try
-        {
-            body = FromBase64Url(parts[2]);
-            signature = FromBase64Url(parts[3]);
-        }
-        catch (FormatException)
-        {
-            // A gate posts whatever it read off a screen. Something that is not base64 at all is
-            // an ordinary rejection to report, not a fault to raise.
+            // A gate posts whatever it read off a screen. Something that is not one of our barcodes
+            // is an ordinary rejection to report, not a fault to raise.
             return Result<BarcodePayload>.Failure(TicketErrors.BarcodeInvalid);
         }
 
@@ -81,7 +68,7 @@ internal sealed class TicketSigner(
         var key = await context.OrganizationSigningKeys
             .AsNoTracking()
             .IgnoreQueryFilters()
-            .FirstOrDefaultAsync(k => k.KeyId == parts[1], cancellationToken)
+            .FirstOrDefaultAsync(k => k.KeyId == keyId, cancellationToken)
             .ConfigureAwait(false);
 
         if (key is null)
@@ -98,6 +85,33 @@ internal sealed class TicketSigner(
         }
 
         return BarcodePayload.FromBytes(body);
+    }
+
+    private static bool TryParse(
+        string? token,
+        out string keyId,
+        out byte[] body,
+        out byte[] signature)
+    {
+        (keyId, body, signature) = (string.Empty, [], []);
+
+        var parts = token?.Split('.') ?? [];
+
+        if (parts.Length != 4 || !string.Equals(parts[0], Prefix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        try
+        {
+            (keyId, body, signature) = (parts[1], FromBase64Url(parts[2]), FromBase64Url(parts[3]));
+
+            return true;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
     }
 
     private async Task<OrganizationSigningKey> GetOrCreateActiveKeyAsync(

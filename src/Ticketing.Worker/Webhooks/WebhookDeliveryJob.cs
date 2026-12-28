@@ -1,6 +1,6 @@
 using Microsoft.Extensions.Options;
-using Ticketing.Application.Abstractions;
 using Ticketing.Application.Webhooks;
+using Ticketing.Infrastructure.Sharding;
 
 namespace Ticketing.Worker.Webhooks;
 
@@ -8,10 +8,9 @@ namespace Ticketing.Worker.Webhooks;
 /// Fans outbox events out to subscribers and attempts the deliveries that are due
 /// (spec section 8).
 /// </summary>
-/// <param name="services">Scope factory, so each pass gets its own context.</param>
+/// <param name="shards">The databases to work on.</param>
 /// <param name="options">Interval and batch sizes.</param>
 /// <param name="timeProvider">The clock the timer runs on.</param>
-/// <param name="jobLock">Keeps the job to one worker instance at a time.</param>
 /// <param name="logger">Diagnostics.</param>
 /// <remarks>
 /// Both halves run in one job but as two passes. Fan-out writes the rows that record what is
@@ -24,11 +23,10 @@ namespace Ticketing.Worker.Webhooks;
 /// rather than silently binding <c>Guid.Empty</c> (ADR 0007).
 /// </remarks>
 internal sealed partial class WebhookDeliveryJob(
-    IServiceScopeFactory services,
+    ShardScopes shards,
     IOptions<WebhookDeliveryOptions> options,
     TimeProvider timeProvider,
-    IJobLock jobLock,
-    ILogger<WebhookDeliveryJob> logger) : LockedJobService(jobLock, timeProvider)
+    ILogger<WebhookDeliveryJob> logger) : LockedJobService(shards, timeProvider)
 {
     /// <inheritdoc />
     protected override TimeSpan Interval => TimeSpan.FromSeconds(options.Value.IntervalSeconds);
@@ -38,10 +36,13 @@ internal sealed partial class WebhookDeliveryJob(
         JobStarted(logger, options.Value.IntervalSeconds, options.Value.DispatchBatchSize);
 
     /// <inheritdoc />
-    protected override void OnPassFailed(Exception exception) => PassFailed(logger, exception);
+    protected override void OnPassFailed(ShardScope shard, Exception exception) =>
+        PassFailed(logger, shard.Name, exception);
 
     /// <inheritdoc />
-    protected override async Task RunPassAsync(CancellationToken cancellationToken)
+    protected override async Task RunPassAsync(
+        ShardScope shard,
+        CancellationToken cancellationToken)
     {
         var settings = options.Value;
         var limits = new WebhookDispatchLimits(
@@ -57,7 +58,7 @@ internal sealed partial class WebhookDeliveryJob(
         do
         {
             // A scope each, so the context does not go on tracking every row already handled.
-            await using var scope = services.CreateAsyncScope();
+            await using var scope = shard.CreateAsyncScope();
 
             var fannedOut = await scope.ServiceProvider
                 .GetRequiredService<WebhookFanOutService>()
@@ -129,6 +130,9 @@ internal sealed partial class WebhookDeliveryJob(
     [LoggerMessage(
         EventId = 1504,
         Level = LogLevel.Error,
-        Message = "Webhook delivery pass failed. Deliveries stay queued and are retried.")]
-    private static partial void PassFailed(ILogger logger, Exception exception);
+        Message = "Shard {Shard}: Webhook delivery pass failed. Deliveries stay queued and are retried.")]
+    private static partial void PassFailed(
+        ILogger logger,
+        string shard,
+        Exception exception);
 }

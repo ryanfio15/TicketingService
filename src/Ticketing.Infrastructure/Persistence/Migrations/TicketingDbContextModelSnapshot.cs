@@ -1836,6 +1836,29 @@ namespace Ticketing.Infrastructure.Persistence.Migrations
                     b.ToTable("WebhookDeliveries", (string)null);
                 });
 
+            modelBuilder.Entity("Ticketing.Infrastructure.Sharding.SliceAssignment", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"), 2L);
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ShardName")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ShardName");
+
+                    b.ToTable("Slices", (string)null);
+                });
+
             modelBuilder.Entity("Ticketing.Domain.Admin.AppUser", b =>
                 {
                     b.OwnsMany("Ticketing.Domain.Admin.AppUserRole", "Roles", b1 =>

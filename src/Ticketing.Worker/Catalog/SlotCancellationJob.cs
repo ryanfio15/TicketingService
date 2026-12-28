@@ -1,16 +1,15 @@
 using Microsoft.Extensions.Options;
-using Ticketing.Application.Abstractions;
 using Ticketing.Application.Catalog.Slots;
+using Ticketing.Infrastructure.Sharding;
 
 namespace Ticketing.Worker.Catalog;
 
 /// <summary>
 /// Voids tickets and refunds orders for cancelled slots, in batches (spec section 11).
 /// </summary>
-/// <param name="services">Scope factory, so each batch gets its own context and transaction.</param>
+/// <param name="shards">The databases to work on.</param>
 /// <param name="options">Interval and batch size.</param>
 /// <param name="timeProvider">The clock the timer runs on.</param>
-/// <param name="jobLock">Keeps the job to one worker instance at a time.</param>
 /// <param name="logger">Diagnostics.</param>
 /// <remarks>
 /// <para>
@@ -26,11 +25,10 @@ namespace Ticketing.Worker.Catalog;
 /// </para>
 /// </remarks>
 internal sealed partial class SlotCancellationJob(
-    IServiceScopeFactory services,
+    ShardScopes shards,
     IOptions<SlotCancellationOptions> options,
     TimeProvider timeProvider,
-    IJobLock jobLock,
-    ILogger<SlotCancellationJob> logger) : LockedJobService(jobLock, timeProvider)
+    ILogger<SlotCancellationJob> logger) : LockedJobService(shards, timeProvider)
 {
     /// <inheritdoc />
     protected override TimeSpan Interval => TimeSpan.FromSeconds(options.Value.IntervalSeconds);
@@ -40,15 +38,18 @@ internal sealed partial class SlotCancellationJob(
         JobStarted(logger, options.Value.IntervalSeconds, options.Value.BatchSize);
 
     /// <inheritdoc />
-    protected override void OnPassFailed(Exception exception) => JobFailed(logger, exception);
+    protected override void OnPassFailed(ShardScope shard, Exception exception) =>
+        JobFailed(logger, shard.Name, exception);
 
     /// <inheritdoc />
-    protected override async Task RunPassAsync(CancellationToken cancellationToken)
+    protected override async Task RunPassAsync(
+        ShardScope shard,
+        CancellationToken cancellationToken)
     {
         var settings = options.Value;
         for (var pass = 0; pass < settings.MaxBatchesPerTick; pass++)
         {
-            await using var scope = services.CreateAsyncScope();
+            await using var scope = shard.CreateAsyncScope();
             var processor = scope.ServiceProvider
                 .GetRequiredService<SlotCancellationProcessor>();
 
@@ -103,8 +104,11 @@ internal sealed partial class SlotCancellationJob(
     [LoggerMessage(
         EventId = 1602,
         Level = LogLevel.Error,
-        Message = "Slot cancellation batch failed. Unvoided tickets are retried on the next pass.")]
-    private static partial void JobFailed(ILogger logger, Exception exception);
+        Message = "Shard {Shard}: Slot cancellation batch failed. Unvoided tickets are retried on the next pass.")]
+    private static partial void JobFailed(
+        ILogger logger,
+        string shard,
+        Exception exception);
 
     [LoggerMessage(
         EventId = 1603,

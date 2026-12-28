@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Ticketing.Api.Authentication;
 using Ticketing.Api.RateLimiting;
+using Ticketing.Api.Sharding;
 using Ticketing.Application.Pricing;
 
 namespace Ticketing.Api.Controllers;
@@ -19,6 +20,7 @@ namespace Ticketing.Api.Controllers;
 /// </remarks>
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/products/{productId:guid}/price-rules")]
+[DataOn(DataSource.RouteId, "productId")]
 [Authorize(Policy = Policies.ProductManager)]
 [EnableRateLimiting(RateLimitPolicies.Read)]
 public sealed class PriceRulesController(PriceRuleService rules) : TicketingControllerBase

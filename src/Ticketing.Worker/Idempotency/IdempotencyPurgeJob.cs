@@ -1,16 +1,16 @@
 using Microsoft.Extensions.Options;
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Idempotency;
+using Ticketing.Infrastructure.Sharding;
 
 namespace Ticketing.Worker.Idempotency;
 
 /// <summary>
 /// Deletes idempotency records that are no longer useful (docs/design/phase1.md section 13).
 /// </summary>
-/// <param name="services">Scope factory, so each pass gets its own context.</param>
+/// <param name="shards">The databases to work on.</param>
 /// <param name="options">Retention windows and batch size.</param>
 /// <param name="timeProvider">The clock retention is measured against.</param>
-/// <param name="jobLock">Keeps the job to one worker instance at a time.</param>
 /// <param name="logger">Diagnostics.</param>
 /// <remarks>
 /// Two retention windows, and the short one matters more than it looks. A completed record is
@@ -19,11 +19,10 @@ namespace Ticketing.Worker.Idempotency;
 /// never finished. Clearing it is what unsticks them.
 /// </remarks>
 internal sealed partial class IdempotencyPurgeJob(
-    IServiceScopeFactory services,
+    ShardScopes shards,
     IOptions<IdempotencyPurgeOptions> options,
     TimeProvider timeProvider,
-    IJobLock jobLock,
-    ILogger<IdempotencyPurgeJob> logger) : LockedJobService(jobLock, timeProvider)
+    ILogger<IdempotencyPurgeJob> logger) : LockedJobService(shards, timeProvider)
 {
     /// <inheritdoc />
     protected override TimeSpan Interval => TimeSpan.FromSeconds(options.Value.IntervalSeconds);
@@ -33,10 +32,13 @@ internal sealed partial class IdempotencyPurgeJob(
         JobStarted(logger, options.Value.CompletedRetentionHours, options.Value.InProgressRetentionMinutes);
 
     /// <inheritdoc />
-    protected override void OnPassFailed(Exception exception) => PurgeFailed(logger, exception);
+    protected override void OnPassFailed(ShardScope shard, Exception exception) =>
+        PurgeFailed(logger, shard.Name, exception);
 
     /// <inheritdoc />
-    protected override async Task RunPassAsync(CancellationToken cancellationToken)
+    protected override async Task RunPassAsync(
+        ShardScope shard,
+        CancellationToken cancellationToken)
     {
         var settings = options.Value;
         var now = Clock.GetUtcNow();
@@ -44,7 +46,7 @@ internal sealed partial class IdempotencyPurgeJob(
 
         for (var pass = 0; pass < settings.MaxPassesPerTick; pass++)
         {
-            await using var scope = services.CreateAsyncScope();
+            await using var scope = shard.CreateAsyncScope();
             var store = scope.ServiceProvider.GetRequiredService<IIdempotencyStore>();
 
             var deleted = await store
@@ -84,6 +86,9 @@ internal sealed partial class IdempotencyPurgeJob(
     [LoggerMessage(
         EventId = 1302,
         Level = LogLevel.Error,
-        Message = "Idempotency purge failed. Records stay until the next pass succeeds.")]
-    private static partial void PurgeFailed(ILogger logger, Exception exception);
+        Message = "Shard {Shard}: Idempotency purge failed. Records stay until the next pass succeeds.")]
+    private static partial void PurgeFailed(
+        ILogger logger,
+        string shard,
+        Exception exception);
 }
