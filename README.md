@@ -640,6 +640,7 @@ Load tests are run by hand: see [tests/load/README.md](tests/load/README.md).
 | Document | Contents |
 | --- | --- |
 | [docs/design/phase1.md](docs/design/phase1.md) | Full technical design |
+| [docs/design/phase2-scale-out.md](docs/design/phase2-scale-out.md) | Proposed design for 10,000 orders/s: Kubernetes and automatic database shards |
 | [docs/design/adr/](docs/design/adr/) | Architecture decisions and their reasons |
 | [docs/progress.md](docs/progress.md) | Current state and open work |
 | [docker/README.md](docker/README.md) | Local stack, tokens and test users |

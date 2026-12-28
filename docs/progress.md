@@ -21,6 +21,11 @@ failure row has a passing test, and an end-to-end purchase ran against live Stri
 Getting that second one to pass took fixing three critical defects the suite had declared correct
 (see below).
 
+### Next, after M6
+
+[`docs/design/phase2-scale-out.md`](design/phase2-scale-out.md) proposes the design for 10,000 orders/s on
+Kubernetes. It waits for review: section 12 lists the decisions needed. No code until M6 is closed.
+
 ### M6 progress
 
 - [x] **Channels (spec §8).** The route to market a sale arrives through. Until now `channel_id`
