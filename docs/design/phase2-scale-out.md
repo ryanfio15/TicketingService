@@ -328,12 +328,16 @@ Each step ends with a test, and the next one starts only if it passes.
 | Step | Build | Where | Done when |
 | --- | --- | --- | --- |
 | 1. Routing (**built**) | Slices, directory, routing. New events go to the emptiest of several databases in one SQL Server | Laptop | All existing tests pass with 1 and with 3 shards |
-| 2. Kubernetes | API, worker and one shard, with API pods scaling | FABRIC | Phase 1 load tests give the same results |
-| 3. Measure | 1, 2 and 4 shards, **each on its own server** | FABRIC | Each added shard gives at least 80% of the first one's rate, or we know what stops it |
+| 2. Kubernetes (**done**) | API, worker and one shard, with API pods scaling | FABRIC | Phase 1 load tests give the same results |
+| 3. Measure (**done**) | 1, 2 and 4 shards, **each on its own server** | FABRIC | Each added shard gives at least 80% of the first one's rate, or we know what stops it |
 | 4. Orders across shards | Section 7 and the reporting database | Laptop | A process killed at any point of a two-shard order still ends correct |
 | 5. Mover and controller | Section 5 | Laptop, then FABRIC | A slice moves during a load test with 0 lost orders, 0 oversold and under 5 s pause. A shard is added, filled, drained and archived without help |
 | 6. Popular events | Section 6 | Laptop, then FABRIC | A sold-out event under a rush sells exactly its stock |
 | 7. Write-up | What 10,000 orders/s needs at each layer, from the measurements | | Every figure in section 2 is measured or marked as an estimate |
+
+**Step 3 result (2026-12-28).** With databases of 4 cores, 1, 2 and 4 shards sold 200, 400 and 800 orders/s
+within the 300 ms target. At full speed, four did 91% of four times one. The next limit is the control database,
+which every request asks about the user. Details are in [`tests/load/README.md`](../../tests/load/README.md).
 
 **Laptop.** Docker has about 4 GB, enough for one SQL Server holding ten or more small databases. That tests
 the logic. It says nothing about speed, because the shards share one machine.
