@@ -160,7 +160,7 @@ public sealed class Hold : Entity
         }
 
         return Result<Hold>.Success(new Hold(
-            NewId(),
+            RoutedId.CreateBeside(slotId),
             organizationId,
             poolId,
             slotId,

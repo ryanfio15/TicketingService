@@ -1,4 +1,5 @@
 using Ticketing.Application.Abstractions;
+using Ticketing.Application.Sharding;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Tickets;
 
@@ -9,6 +10,7 @@ namespace Ticketing.Application.Tickets;
 /// <param name="scans">Scan audit rows.</param>
 /// <param name="signer">Barcode verification.</param>
 /// <param name="tenantContext">The device's venue, from its token.</param>
+/// <param name="router">Finds the database holding what is asked for.</param>
 /// <param name="unitOfWork">Commits the audit row.</param>
 /// <param name="metrics">Business metrics (spec section 13).</param>
 /// <param name="timeProvider">Clock.</param>
@@ -17,6 +19,7 @@ public sealed class RedemptionService(
     IRedemptionLog scans,
     ITicketSigner signer,
     ITenantContext tenantContext,
+    IShardRouter router,
     IUnitOfWork unitOfWork,
     TicketingMetrics metrics,
     TimeProvider timeProvider)
@@ -41,6 +44,17 @@ public sealed class RedemptionService(
             // have the guard applied to it, and admitting anyway would let any gate in the
             // organization accept any venue's tickets (spec section 10).
             return Result<RedemptionOutcome>.Failure(TicketErrors.GateVenueRequired);
+        }
+
+        if (signer.ReadTicketId(request.Token) is { } ticketId)
+        {
+            await router.RouteToAsync(ticketId, cancellationToken).ConfigureAwait(false);
+        }
+        else if (TicketCode.From(request.Code) is { IsSuccess: true } typed)
+        {
+            await router
+                .RouteToHolderAsync(ShardRecord.TicketCode, typed.Value.Value, cancellationToken)
+                .ConfigureAwait(false);
         }
 
         var now = timeProvider.GetUtcNow();

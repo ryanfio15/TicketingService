@@ -121,7 +121,7 @@ public sealed class SlotCancellation : AggregateRoot
         }
 
         return Result<SlotCancellation>.Success(new SlotCancellation(
-            NewId(),
+            RoutedId.CreateBeside(slotId),
             organizationId,
             slotId,
             reason.Trim(),

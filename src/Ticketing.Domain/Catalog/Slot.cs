@@ -101,7 +101,7 @@ public sealed class Slot : AggregateRoot
         }
 
         return Result<Slot>.Success(new Slot(
-            NewId(),
+            RoutedId.CreateBeside(productId),
             organizationId,
             productId,
             startsAt.ToUniversalTime(),

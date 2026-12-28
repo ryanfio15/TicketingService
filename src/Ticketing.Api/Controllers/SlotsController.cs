@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Ticketing.Api.Authentication;
 using Ticketing.Api.RateLimiting;
+using Ticketing.Api.Sharding;
 using Ticketing.Application.Catalog.Slots;
 using Ticketing.Application.Common;
 
@@ -17,6 +18,7 @@ namespace Ticketing.Api.Controllers;
 /// <param name="cancellations">Slot cancellation use cases.</param>
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}")]
+[DataOn(DataSource.RouteId, "id")]
 [Authorize(Policy = Policies.ProductManager)]
 [EnableRateLimiting(RateLimitPolicies.Read)]
 public sealed class SlotsController(SlotService slots, SlotCancellationService cancellations)
@@ -43,6 +45,7 @@ public sealed class SlotsController(SlotService slots, SlotCancellationService c
     /// <response code="409">The product is archived, or a slot already starts at one of these times.</response>
     /// <response code="422">The rule was well formed but unusable, or would exceed the batch ceiling.</response>
     [HttpPost("products/{productId:guid}/slots")]
+    [DataOn(DataSource.RouteId, "productId")]
     [ProducesResponseType(typeof(CreateSlotsResponse), StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
@@ -84,6 +87,7 @@ public sealed class SlotsController(SlotService slots, SlotCancellationService c
     /// <response code="404">No such product in the caller's organization.</response>
     /// <response code="422">The cursor was not one this API issued.</response>
     [HttpGet("products/{productId:guid}/slots")]
+    [DataOn(DataSource.RouteId, "productId")]
     [ProducesResponseType(typeof(Page<SlotResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]

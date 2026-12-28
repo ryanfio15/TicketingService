@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Ticketing.Api.RateLimiting;
+using Ticketing.Api.Sharding;
 using Ticketing.Application.Common;
 using Ticketing.Application.Orders;
 using Ticketing.Application.Tickets;
@@ -22,6 +23,7 @@ namespace Ticketing.Api.Controllers;
 /// </remarks>
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/orders")]
+[DataOn(DataSource.RouteId, "id")]
 [Authorize]
 [EnableRateLimiting(RateLimitPolicies.Read)]
 public sealed class OrdersController(OrderService orders, TicketService tickets) : TicketingControllerBase
@@ -91,6 +93,7 @@ public sealed class OrdersController(OrderService orders, TicketService tickets)
     /// <response code="401">No token was supplied, or it failed validation.</response>
     /// <response code="422">The cursor was not one this API issued.</response>
     [HttpGet]
+    [DataOn(DataSource.EveryShard)]
     [ProducesResponseType(typeof(Page<OrderResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]

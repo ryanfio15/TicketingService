@@ -1,6 +1,7 @@
 using Dapper;
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Pricing;
+using Ticketing.Domain.Common;
 using Ticketing.Infrastructure.Persistence;
 
 namespace Ticketing.Infrastructure.Pricing;
@@ -194,7 +195,7 @@ internal sealed class PromoCodeStore(
                 ConsumeSql,
                 new
                 {
-                    RedemptionId = Guid.CreateVersion7(),
+                    RedemptionId = RoutedId.CreateBeside(priceRuleId),
                     OrganizationId = tenantContext.OrganizationId,
                     PriceRuleId = priceRuleId,
                     OrderId = orderId,

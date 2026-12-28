@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Common;
 using Ticketing.Domain.Common;
+using Ticketing.Infrastructure.Sharding;
 
 namespace Ticketing.Infrastructure.Persistence;
 
@@ -9,7 +10,10 @@ namespace Ticketing.Infrastructure.Persistence;
 /// Commits the current <see cref="TicketingDbContext"/> as one transaction.
 /// </summary>
 /// <param name="context">The write-side context.</param>
-internal sealed class EfUnitOfWork(TicketingDbContext context) : IUnitOfWork
+/// <param name="sharedData">Copies edited venues, channels and partners to the shards.</param>
+internal sealed class EfUnitOfWork(
+    TicketingDbContext context,
+    SharedDataCopier sharedData) : IUnitOfWork
 {
     /// <inheritdoc />
     /// <exception cref="StaleResourceException">
@@ -21,7 +25,12 @@ internal sealed class EfUnitOfWork(TicketingDbContext context) : IUnitOfWork
     {
         try
         {
-            return await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            var shared = sharedData.FindPending();
+            var written = await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+            await sharedData.CopySavedAsync(shared).ConfigureAwait(false);
+
+            return written;
         }
         catch (DbUpdateConcurrencyException ex)
         {

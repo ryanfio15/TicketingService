@@ -149,7 +149,7 @@ public sealed class InventoryPool : Entity
         }
 
         return Result<InventoryPool>.Success(new InventoryPool(
-            NewId(),
+            RoutedId.CreateBeside(slotId),
             organizationId,
             slotId,
             channelId,

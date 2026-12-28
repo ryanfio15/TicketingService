@@ -84,7 +84,7 @@ public sealed class CartItem
         Guid holdId,
         decimal quotedUnitAmount,
         string quotedCurrency) =>
-        new(Entity.NewId(), slotId, ticketTypeId, quantity, holdId, quotedUnitAmount, quotedCurrency);
+        new(RoutedId.CreateBeside(slotId), slotId, ticketTypeId, quantity, holdId, quotedUnitAmount, quotedCurrency);
 }
 
 /// <summary>
@@ -150,12 +150,17 @@ public sealed class Cart : AggregateRoot
     /// <param name="channelId">The caller's channel, from the token, or null for a direct sale.</param>
     /// <param name="customerReference">Optional opaque buyer reference.</param>
     /// <param name="createdAt">When the cart is opened.</param>
+    /// <param name="openedForSlotId">
+    /// The slot the buyer is about to add, or null when unknown. The cart, and the order it becomes,
+    /// live in the same slice of the data as this slot.
+    /// </param>
     /// <returns>The cart, or a validation error.</returns>
     public static Result<Cart> Open(
         Guid organizationId,
         Guid? channelId,
         string? customerReference,
-        DateTimeOffset createdAt)
+        DateTimeOffset createdAt,
+        Guid? openedForSlotId = null)
     {
         if (organizationId == Guid.Empty)
         {
@@ -169,7 +174,7 @@ public sealed class Cart : AggregateRoot
         }
 
         return Result<Cart>.Success(new Cart(
-            NewId(),
+            openedForSlotId is { } slotId ? RoutedId.CreateBeside(slotId) : NewId(),
             organizationId,
             channelId,
             string.IsNullOrEmpty(trimmed) ? null : trimmed,
@@ -310,6 +315,11 @@ public static class CartErrors
     public static readonly Error ItemNotFound = new(
         "CART_ITEM_NOT_FOUND",
         "No item with that id is in this cart.");
+
+    /// <summary>The slot's stock is in a different database from the cart.</summary>
+    public static readonly Error SlotElsewhere = new(
+        "CART_SLOT_ELSEWHERE",
+        "That slot cannot be added to this cart. Open another cart, giving this slot's id.");
 
     /// <summary>The cart has no items to check out.</summary>
     public static readonly Error Empty = new(

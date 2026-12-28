@@ -1,5 +1,6 @@
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Partners;
+using Ticketing.Application.Sharding;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Partners;
 using Ticketing.Domain.Webhooks;
@@ -16,6 +17,7 @@ namespace Ticketing.Application.Webhooks;
 /// </remarks>
 /// <param name="deliveries">Delivery persistence.</param>
 /// <param name="partners">Partner persistence, for the current endpoint on replay.</param>
+/// <param name="router">Finds the database holding what is asked for.</param>
 /// <param name="unitOfWork">Commit point.</param>
 /// <param name="auditLog">Audit trail.</param>
 /// <param name="tenantContext">The organization the caller acts for.</param>
@@ -23,6 +25,7 @@ namespace Ticketing.Application.Webhooks;
 public sealed class WebhookAdminService(
     IWebhookDeliveryRepository deliveries,
     IPartnerRepository partners,
+    IShardRouter router,
     IUnitOfWork unitOfWork,
     IAuditLog auditLog,
     ITenantContext tenantContext,
@@ -90,6 +93,11 @@ public sealed class WebhookAdminService(
         {
             return Result<WebhookDeliveryResponse>.Failure(PartnerErrors.WebhookNotRegistered);
         }
+
+        // Deliveries are kept beside the event they report, and nothing in the request says where.
+        await router
+            .RouteToHolderAsync(ShardRecord.WebhookDelivery, deliveryId.ToString(), cancellationToken)
+            .ConfigureAwait(false);
 
         var delivery = await deliveries
             .GetAsync(tenantContext.OrganizationId, deliveryId, cancellationToken)

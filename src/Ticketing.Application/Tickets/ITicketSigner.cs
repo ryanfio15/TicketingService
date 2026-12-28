@@ -27,6 +27,15 @@ public interface ITicketSigner
         BarcodePayload payload,
         CancellationToken cancellationToken);
 
+    /// <summary>Reads which ticket a token names, without checking its signature.</summary>
+    /// <param name="token">The scanned token.</param>
+    /// <returns>The claimed ticket id, or null when the token is not one of ours.</returns>
+    /// <remarks>
+    /// Only for finding the database to check the token in. A forged id leads to a database where
+    /// <see cref="VerifyAsync"/> then refuses it.
+    /// </remarks>
+    Guid? ReadTicketId(string? token);
+
     /// <summary>Verifies a scanned token and returns what it claims.</summary>
     /// <param name="token">The scanned token.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>

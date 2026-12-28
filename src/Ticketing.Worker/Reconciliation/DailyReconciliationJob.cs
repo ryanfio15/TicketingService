@@ -1,6 +1,7 @@
+using System.Collections.Concurrent;
 using Microsoft.Extensions.Options;
-using Ticketing.Application.Abstractions;
 using Ticketing.Application.Reconciliation;
+using Ticketing.Infrastructure.Sharding;
 
 namespace Ticketing.Worker.Reconciliation;
 
@@ -8,10 +9,9 @@ namespace Ticketing.Worker.Reconciliation;
 /// The daily reconciliation, and the stuck-refund sweep that runs more often
 /// (spec sections 12.7 and 13).
 /// </summary>
-/// <param name="services">Scope factory, so each pass gets its own context.</param>
+/// <param name="shards">The databases to work on.</param>
 /// <param name="options">Interval and window.</param>
 /// <param name="timeProvider">The clock the timer runs on.</param>
-/// <param name="jobLock">Keeps the job to one worker instance at a time.</param>
 /// <param name="logger">Diagnostics.</param>
 /// <remarks>
 /// Two cadences in one job, because the two things it does have genuinely different urgency. The
@@ -20,13 +20,12 @@ namespace Ticketing.Worker.Reconciliation;
 /// sweep is a buyer waiting for money that did not move, so it runs on the short interval.
 /// </remarks>
 internal sealed partial class DailyReconciliationJob(
-    IServiceScopeFactory services,
+    ShardScopes shards,
     IOptions<ReconciliationOptions> options,
     TimeProvider timeProvider,
-    IJobLock jobLock,
-    ILogger<DailyReconciliationJob> logger) : LockedJobService(jobLock, timeProvider)
+    ILogger<DailyReconciliationJob> logger) : LockedJobService(shards, timeProvider)
 {
-    private DateOnly _lastFullRun = DateOnly.MinValue;
+    private readonly ConcurrentDictionary<string, DateOnly> _lastFullRun = new();
 
     /// <inheritdoc />
     protected override TimeSpan Interval => TimeSpan.FromSeconds(options.Value.IntervalSeconds);
@@ -36,16 +35,19 @@ internal sealed partial class DailyReconciliationJob(
         JobStarted(logger, options.Value.IntervalSeconds, options.Value.DailyRunHourUtc);
 
     /// <inheritdoc />
-    protected override void OnPassFailed(Exception exception) => PassFailed(logger, exception);
+    protected override void OnPassFailed(ShardScope shard, Exception exception) =>
+        PassFailed(logger, shard.Name, exception);
 
     /// <inheritdoc />
-    protected override async Task RunPassAsync(CancellationToken cancellationToken)
+    protected override async Task RunPassAsync(
+        ShardScope shard,
+        CancellationToken cancellationToken)
     {
         var settings = options.Value;
         var now = Clock.GetUtcNow();
         var today = DateOnly.FromDateTime(now.UtcDateTime);
 
-        await using var scope = services.CreateAsyncScope();
+        await using var scope = shard.CreateAsyncScope();
         var reconciliation = scope.ServiceProvider.GetRequiredService<ReconciliationService>();
 
         // Always: a buyer whose refund never reached the provider is waiting on money.
@@ -58,26 +60,46 @@ internal sealed partial class DailyReconciliationJob(
             StuckRefundsSwept(logger, refunds.Found, refunds.Completed, refunds.StillStuck);
         }
 
-        if (now.Hour != settings.DailyRunHourUtc || _lastFullRun == today)
+        if (now.Hour != settings.DailyRunHourUtc || _lastFullRun.GetValueOrDefault(shard.Name) == today)
         {
             return;
         }
 
-        // The window closes an hour before the run rather than at "now", so a payment settling
-        // while the comparison runs is not read as missing. It is picked up by the next day's
-        // window instead, which is the right answer for an audit that has to be trusted.
-        var to = now.AddHours(-1);
-        var from = to.AddDays(-settings.WindowDays);
-
-        var payments = await reconciliation
-            .ReconcilePaymentsAsync(from, to, cancellationToken)
-            .ConfigureAwait(false);
+        // The provider reports one total for the whole system, so it is compared once, against every
+        // shard's records together.
+        if (shard.IsControl)
+        {
+            await CheckPaymentsAsync(reconciliation, now, cancellationToken).ConfigureAwait(false);
+        }
 
         var drifts = await reconciliation
             .ReconcileInventoryAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        _lastFullRun = today;
+        _lastFullRun[shard.Name] = today;
+
+        if (drifts > 0)
+        {
+            // Always a bug: the counter and the tickets are written in one transaction, so a
+            // difference means some path bypassed one of them.
+            InventoryDriftFound(logger, drifts);
+        }
+    }
+
+    private async Task CheckPaymentsAsync(
+        ReconciliationService reconciliation,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        // The window closes an hour before the run rather than at "now", so a payment settling
+        // while the comparison runs is not read as missing. It is picked up by the next day's
+        // window instead, which is the right answer for an audit that has to be trusted.
+        var to = now.AddHours(-1);
+        var from = to.AddDays(-options.Value.WindowDays);
+
+        var payments = await reconciliation
+            .ReconcilePaymentsAsync(from, to, cancellationToken)
+            .ConfigureAwait(false);
 
         if (!payments.Ran)
         {
@@ -92,13 +114,6 @@ internal sealed partial class DailyReconciliationJob(
                 payments.MissingAtProvider,
                 payments.ExtraAtProvider,
                 payments.AmountMismatches);
-        }
-
-        if (drifts > 0)
-        {
-            // Always a bug: the counter and the tickets are written in one transaction, so a
-            // difference means some path bypassed one of them.
-            InventoryDriftFound(logger, drifts);
         }
     }
 
@@ -145,6 +160,9 @@ internal sealed partial class DailyReconciliationJob(
     [LoggerMessage(
         EventId = 1705,
         Level = LogLevel.Error,
-        Message = "Reconciliation pass failed. Nothing was changed and the next pass retries.")]
-    private static partial void PassFailed(ILogger logger, Exception exception);
+        Message = "Shard {Shard}: Reconciliation pass failed. Nothing was changed and the next pass retries.")]
+    private static partial void PassFailed(
+        ILogger logger,
+        string shard,
+        Exception exception);
 }

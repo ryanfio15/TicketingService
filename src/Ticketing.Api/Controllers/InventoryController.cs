@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Ticketing.Api.Authentication;
 using Ticketing.Api.RateLimiting;
+using Ticketing.Api.Sharding;
 using Ticketing.Application.Inventory;
 
 namespace Ticketing.Api.Controllers;
@@ -21,6 +22,7 @@ namespace Ticketing.Api.Controllers;
 /// </remarks>
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}")]
+[DataOn(DataSource.RouteId, "slotId")]
 [Authorize]
 [EnableRateLimiting(RateLimitPolicies.Read)]
 public sealed class InventoryController(InventoryService inventory) : TicketingControllerBase

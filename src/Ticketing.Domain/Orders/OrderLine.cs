@@ -119,7 +119,7 @@ public sealed class OrderLine
         }
 
         return Result<OrderLine>.Success(new OrderLine(
-            Entity.NewId(),
+            RoutedId.CreateBeside(slotId),
             slotId,
             ticketTypeId,
             holdId,

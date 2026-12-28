@@ -457,7 +457,7 @@ public sealed class InventoryService(
 
         var change = await inventory
             .SetAllotmentAsync(
-                Guid.CreateVersion7(),
+                RoutedId.CreateBeside(slotId),
                 slotId,
                 request.ChannelId,
                 request.Units,

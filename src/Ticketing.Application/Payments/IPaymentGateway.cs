@@ -42,12 +42,16 @@ public sealed record ProviderSettlement(
 /// <param name="ProviderRef">The payment the event concerns.</param>
 /// <param name="Status">What the event says the payment's status now is.</param>
 /// <param name="FailureReason">The provider's decline reason, when it failed.</param>
+/// <param name="OrderId">
+/// The order the payment was created for, when the event says. Used to find the right database.
+/// </param>
 public sealed record WebhookEvent(
     string EventId,
     string EventType,
     string ProviderRef,
     PaymentStatus Status,
-    string? FailureReason);
+    string? FailureReason,
+    Guid? OrderId = null);
 
 /// <summary>
 /// The payment provider boundary (docs/design/phase1.md section 9).

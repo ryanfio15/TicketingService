@@ -38,12 +38,26 @@ public sealed class DatabaseFixture : IAsyncLifetime
     /// </remarks>
     public const string DatabaseName = "TicketingTests";
 
+    /// <summary>
+    /// Environment variable that, set to 1, gives every test host two more shards. What passes on one
+    /// database has to pass on three.
+    /// </summary>
+    public const string ShardedRunVariable = "TICKETING_TEST_SHARDED";
+
     private readonly MsSqlContainer _container =
         new MsSqlBuilder("mcr.microsoft.com/mssql/server:2022-latest").Build();
 
     private readonly RedisContainer _redis = new RedisBuilder("redis:7-alpine").Build();
 
     private string? _connectionString;
+
+    private readonly Lazy<Task<string[]>> _shards;
+
+    /// <summary>Prepares the containers without starting them.</summary>
+    public DatabaseFixture() => _shards = new Lazy<Task<string[]>>(() => Task.WhenAll(
+        CreateDatabaseAsync("TicketingShardControl"),
+        CreateDatabaseAsync("TicketingShard2"),
+        CreateDatabaseAsync("TicketingShard3")));
 
     /// <summary>Connection string for the containerised database.</summary>
     public string ConnectionString =>
@@ -68,6 +82,29 @@ public sealed class DatabaseFixture : IAsyncLifetime
         // See TicketingApiFactory.RedisConnectionString for what that cost.
         TicketingApiFactory.RedisConnectionString = RedisConnectionString;
 
+        _connectionString = await CreateDatabaseAsync(DatabaseName);
+
+        if (Environment.GetEnvironmentVariable(ShardedRunVariable) == "1")
+        {
+            var shards = await GetShardsAsync();
+
+            TicketingApiFactory.ExtraShards = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["two"] = shards[1],
+                ["three"] = shards[2],
+            };
+        }
+    }
+
+    /// <summary>
+    /// A control database and two more shards, apart from the database the other tests share.
+    /// </summary>
+    /// <returns>Their connection strings, the control database's first.</returns>
+    /// <remarks>Created the first time a test asks, because most test runs never do.</remarks>
+    public Task<string[]> GetShardsAsync() => _shards.Value;
+
+    private async Task<string> CreateDatabaseAsync(string name)
+    {
         // The container only ever has master to begin with, so the target database is created
         // before anything points at it.
         await using (var master = new SqlConnection(_container.GetConnectionString()))
@@ -75,28 +112,25 @@ public sealed class DatabaseFixture : IAsyncLifetime
             await master.OpenAsync();
 
             await using var create = master.CreateCommand();
-            create.CommandText =
-                $"IF DB_ID('{DatabaseName}') IS NULL CREATE DATABASE [{DatabaseName}];";
+#pragma warning disable CA2100 // The names are constants in this file.
+            create.CommandText = $"IF DB_ID('{name}') IS NULL CREATE DATABASE [{name}];";
+#pragma warning restore CA2100
             await create.ExecuteNonQueryAsync();
-        }
 
-        // Every commit otherwise waits for the disk, and on a machine short of memory that has taken
-        // longer than the 15 or 30 seconds a command is allowed, failing whichever test was running.
-        // This only changes what survives the server crashing, and this one is thrown away anyway:
-        // locking, isolation and atomicity, which the tests are about, stay the same.
-        await using (var master = new SqlConnection(_container.GetConnectionString()))
-        {
-            await master.OpenAsync();
-
+            // Every commit otherwise waits for the disk, and on a machine short of memory that has
+            // taken longer than the 15 or 30 seconds a command is allowed, failing whichever test was
+            // running. This only changes what survives the server crashing, and this one is thrown
+            // away anyway: locking, isolation and atomicity, which the tests are about, stay the same.
             await using var relax = master.CreateCommand();
-            relax.CommandText =
-                $"ALTER DATABASE [{DatabaseName}] SET DELAYED_DURABILITY = FORCED;";
+#pragma warning disable CA2100 // The names are constants in this file.
+            relax.CommandText = $"ALTER DATABASE [{name}] SET DELAYED_DURABILITY = FORCED;";
+#pragma warning restore CA2100
             await relax.ExecuteNonQueryAsync();
         }
 
-        _connectionString = new SqlConnectionStringBuilder(_container.GetConnectionString())
+        var connectionString = new SqlConnectionStringBuilder(_container.GetConnectionString())
         {
-            InitialCatalog = DatabaseName,
+            InitialCatalog = name,
 
             // This also limits how long a caller may queue for a pooled connection. The concurrency
             // tests queue a thousand callers for a hundred connections, and on a slow machine the
@@ -106,8 +140,10 @@ public sealed class DatabaseFixture : IAsyncLifetime
 
         // Apply the real migrations rather than EnsureCreated, so the tests exercise the
         // same DDL that ships. A migration that does not apply is a failing test.
-        await using var context = CreateContext(new TestTenantContext());
+        await using var context = CreateContext(new TestTenantContext(), connectionString);
         await context.Database.MigrateAsync();
+
+        return connectionString;
     }
 
     public async ValueTask DisposeAsync()
@@ -119,10 +155,19 @@ public sealed class DatabaseFixture : IAsyncLifetime
     /// <summary>Builds a context bound to the container and the given tenant.</summary>
     /// <param name="tenantContext">The tenant the context should be scoped to.</param>
     /// <returns>A new context. The caller disposes it.</returns>
-    public TicketingDbContext CreateContext(ITenantContext tenantContext)
+    public TicketingDbContext CreateContext(ITenantContext tenantContext) =>
+        CreateContext(tenantContext, ConnectionString);
+
+    /// <summary>Creates a context on one of the shards.</summary>
+    /// <param name="tenantContext">The tenant the context acts for.</param>
+    /// <param name="connectionString">The database.</param>
+    /// <returns>A context the caller disposes.</returns>
+    public static TicketingDbContext CreateContext(
+        ITenantContext tenantContext,
+        string connectionString)
     {
         var options = new DbContextOptionsBuilder<TicketingDbContext>()
-            .UseSqlServer(ConnectionString)
+            .UseSqlServer(connectionString)
             .Options;
 
         return new TicketingDbContext(options, tenantContext);

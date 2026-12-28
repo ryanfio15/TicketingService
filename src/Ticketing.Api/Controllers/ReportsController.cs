@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Ticketing.Api.Authentication;
 using Ticketing.Api.RateLimiting;
+using Ticketing.Api.Sharding;
 using Ticketing.Application.Common;
 using Ticketing.Application.Reconciliation;
 using Ticketing.Application.Reporting;
@@ -26,6 +27,7 @@ namespace Ticketing.Api.Controllers;
 /// <param name="reconciliation">Reconciliation findings.</param>
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/reports")]
+[DataOn(DataSource.EveryShard)]
 [Authorize(Roles = $"{Roles.OrgAdmin},{Roles.Finance}")]
 [EnableRateLimiting(RateLimitPolicies.Reports)]
 public sealed class ReportsController(
@@ -305,6 +307,7 @@ public sealed class ReportsController(
     /// <response code="403">The caller lacks the Finance or OrgAdmin role.</response>
     /// <response code="404">No such finding in the caller's organization.</response>
     [HttpPost("reconciliation/{id:guid}/resolve")]
+    [DataOn(DataSource.Service)]
     [ProducesResponseType(typeof(ReconciliationFindingResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]

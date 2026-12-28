@@ -25,6 +25,7 @@ using Ticketing.Application.Payments;
 using Ticketing.Application.Pricing;
 using Ticketing.Application.Reconciliation;
 using Ticketing.Application.Reporting;
+using Ticketing.Application.Sharding;
 using Ticketing.Application.Tickets;
 using Ticketing.Application.Webhooks;
 using Ticketing.Domain.Pricing;
@@ -45,6 +46,7 @@ using Ticketing.Infrastructure.RateLimiting;
 using Ticketing.Infrastructure.Reconciliation;
 using Ticketing.Infrastructure.Reporting;
 using Ticketing.Infrastructure.Security;
+using Ticketing.Infrastructure.Sharding;
 using Ticketing.Infrastructure.Tickets;
 using Ticketing.Infrastructure.Webhooks;
 
@@ -72,18 +74,28 @@ public static class DependencyInjection
         // this method has run, so a registration-time read silently ignores a test's override
         // and the tests then write to whatever the committed appsettings points at -- which is
         // the developer's own database. Same reasoning as the JWT and health-check options.
+        services.AddSingleton<ShardCatalog>();
         services.AddDbContext<TicketingDbContext>((serviceProvider, options) =>
-            options.UseSqlServer(ConnectionString(serviceProvider), sql =>
-            {
-                // Transient SQL errors are retried around the whole transaction, so a retry
-                // never repeats half a unit of work (spec section 13).
-                sql.EnableRetryOnFailure(
-                    maxRetryCount: 5,
-                    maxRetryDelay: TimeSpan.FromSeconds(10),
-                    errorNumbersToAdd: null);
+        {
+            var shards = serviceProvider.GetRequiredService<ShardCatalog>();
 
-                sql.MigrationsHistoryTable("__EFMigrationsHistory");
-            }));
+            TicketingDbOptions.Configure(options, shards.Control.ConnectionString);
+
+            if (shards.IsSharded)
+            {
+                options.AddInterceptors(new ShardConnectionInterceptor(
+                    serviceProvider.GetRequiredService<ShardSession>()));
+            }
+        });
+
+        // Sharding (docs/design/phase2-scale-out.md section 4). Each request or job pass works on one
+        // database at a time, chosen by the ids it is given.
+        services.AddSingleton<ShardDirectory>();
+        services.AddSingleton<ShardScopes>();
+        services.AddScoped<ShardSession>();
+        services.AddScoped<IShardRouter, ShardRouter>();
+        services.AddScoped<ShardFanOut>();
+        services.AddScoped<SharedDataCopier>();
 
         // CLAUDE.md forbids DateTime.UtcNow anywhere; everything that needs the clock injects
         // TimeProvider, and tests substitute FakeTimeProvider. Registered here because this is
@@ -119,13 +131,13 @@ public static class DependencyInjection
 
         // Hot paths: hand-written SQL on their own connections, bypassing the DbContext
         // (CLAUDE.md invariant 1, spec section 6).
-        services.AddSingleton<ISqlConnectionFactory, SqlConnectionFactory>();
+        services.AddScoped<ISqlConnectionFactory, SqlConnectionFactory>();
         services.AddScoped<IInventoryRepository, InventoryRepository>();
         services.AddScoped<IInventoryPoolRepository, InventoryPoolRepository>();
 
-        // One worker instance per job at a time (spec section 13). A singleton because the
-        // worker's jobs are, and it holds nothing between calls.
-        services.AddSingleton<IJobLock, SqlJobLock>();
+        // One worker instance per job and shard at a time (spec section 13). Scoped, because the lock
+        // is taken in the database of the shard the pass is for.
+        services.AddScoped<IJobLock, SqlJobLock>();
 
         // Availability cache. Registered whether or not Redis is configured: the adapter treats a
         // null multiplexer as a permanent cache miss, so a deployment without Redis reads SQL
@@ -456,8 +468,4 @@ public static class DependencyInjection
 
         return services;
     }
-
-    private static string ConnectionString(IServiceProvider serviceProvider) =>
-        serviceProvider.GetRequiredService<IConfiguration>().GetConnectionString("Ticketing")
-        ?? throw new InvalidOperationException("Connection string 'Ticketing' is not configured.");
 }

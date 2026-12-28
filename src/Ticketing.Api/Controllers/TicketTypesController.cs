@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Ticketing.Api.Authentication;
 using Ticketing.Api.RateLimiting;
+using Ticketing.Api.Sharding;
 using Ticketing.Application.Catalog.TicketTypes;
 using Ticketing.Application.Common;
 
@@ -16,6 +17,7 @@ namespace Ticketing.Api.Controllers;
 /// <param name="ticketTypes">Ticket type use cases.</param>
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/products/{productId:guid}/ticket-types")]
+[DataOn(DataSource.RouteId, "productId")]
 [Authorize(Policy = Policies.ProductManager)]
 [EnableRateLimiting(RateLimitPolicies.Read)]
 public sealed class TicketTypesController(TicketTypeService ticketTypes) : TicketingControllerBase

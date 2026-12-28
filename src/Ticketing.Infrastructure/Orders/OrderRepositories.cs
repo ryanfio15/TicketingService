@@ -5,6 +5,7 @@ using Ticketing.Domain.Messaging;
 using Ticketing.Domain.Orders;
 using Ticketing.Domain.Payments;
 using Ticketing.Infrastructure.Persistence;
+using Ticketing.Infrastructure.Sharding;
 
 namespace Ticketing.Infrastructure.Orders;
 
@@ -35,7 +36,10 @@ internal sealed class CartRepository(TicketingDbContext context) : ICartReposito
 
 /// <summary>EF Core implementation of <see cref="IOrderRepository"/>.</summary>
 /// <param name="context">The write-side context.</param>
-internal sealed class OrderRepository(TicketingDbContext context) : IOrderRepository
+/// <param name="shards">Asks every shard, for lists that span events.</param>
+internal sealed class OrderRepository(
+    TicketingDbContext context,
+    ShardFanOut shards) : IOrderRepository
 {
     /// <inheritdoc />
     public void Add(Order order) => context.Orders.Add(order);
@@ -56,32 +60,47 @@ internal sealed class OrderRepository(TicketingDbContext context) : IOrderReposi
         int limit,
         CancellationToken cancellationToken)
     {
-        var query = context.Orders.AsNoTracking();
+        var pages = await shards
+            .QueryAsync(
+                async (shard, token) =>
+                {
+                    var query = shard.Orders.AsNoTracking();
 
-        if (status is { } wanted)
-        {
-            query = query.Where(o => o.Status == wanted);
-        }
+                    if (status is { } wanted)
+                    {
+                        query = query.Where(o => o.Status == wanted);
+                    }
 
-        if (from is { } earliest)
-        {
-            query = query.Where(o => o.CreatedAt >= earliest);
-        }
+                    if (from is { } earliest)
+                    {
+                        query = query.Where(o => o.CreatedAt >= earliest);
+                    }
 
-        if (after is { } cursor)
-        {
-            // Newest first, so the page continues at rows strictly older than the cursor. The id
-            // breaks ties, because two orders can share a creation instant.
-            query = query.Where(o => o.CreatedAt < cursor.CreatedAt
-                || (o.CreatedAt == cursor.CreatedAt && o.Id < cursor.Id));
-        }
+                    if (after is { } cursor)
+                    {
+                        // Newest first, so the page continues at rows strictly older than the cursor. The id
+                        // breaks ties, because two orders can share a creation instant.
+                        query = query.Where(o => o.CreatedAt < cursor.CreatedAt
+                            || (o.CreatedAt == cursor.CreatedAt && o.Id < cursor.Id));
+                    }
 
-        return await query
-            .OrderByDescending(o => o.CreatedAt)
-            .ThenByDescending(o => o.Id)
-            .Take(limit)
-            .ToListAsync(cancellationToken)
+                    return await query
+                        .OrderByDescending(o => o.CreatedAt)
+                        .ThenByDescending(o => o.Id)
+                        .Take(limit)
+                        .ToListAsync(token)
+                        .ConfigureAwait(false);
+                },
+                cancellationToken)
             .ConfigureAwait(false);
+
+        // Each shard's page is already in this order, so one page of the merged list is certain to be
+        // among them.
+        return [.. pages
+            .SelectMany(page => page)
+            .OrderByDescending(order => order.CreatedAt)
+            .ThenByDescending(order => order.Id, ShardFanOut.IdOrder)
+            .Take(limit)];
     }
 
     /// <inheritdoc />

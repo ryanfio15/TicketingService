@@ -1,16 +1,15 @@
 using Microsoft.Extensions.Options;
-using Ticketing.Application.Abstractions;
 using Ticketing.Application.Inventory;
+using Ticketing.Infrastructure.Sharding;
 
 namespace Ticketing.Worker.Inventory;
 
 /// <summary>
 /// Returns lapsed holds' units to their pools (docs/design/phase1.md section 6).
 /// </summary>
-/// <param name="services">Scope factory, so each pass gets its own repository and connection.</param>
+/// <param name="shards">The databases to work on.</param>
 /// <param name="options">Sweep interval and batch size.</param>
 /// <param name="timeProvider">The clock the sweep judges expiry against.</param>
-/// <param name="jobLock">Keeps the job to one worker instance at a time.</param>
 /// <param name="logger">Diagnostics.</param>
 /// <remarks>
 /// <para>
@@ -30,11 +29,10 @@ namespace Ticketing.Worker.Inventory;
 /// </para>
 /// </remarks>
 internal sealed partial class HoldExpirySweep(
-    IServiceScopeFactory services,
+    ShardScopes shards,
     IOptions<HoldExpiryOptions> options,
     TimeProvider timeProvider,
-    IJobLock jobLock,
-    ILogger<HoldExpirySweep> logger) : LockedJobService(jobLock, timeProvider)
+    ILogger<HoldExpirySweep> logger) : LockedJobService(shards, timeProvider)
 {
     /// <inheritdoc />
     protected override TimeSpan Interval => TimeSpan.FromSeconds(options.Value.IntervalSeconds);
@@ -44,10 +42,13 @@ internal sealed partial class HoldExpirySweep(
         SweepStarted(logger, options.Value.IntervalSeconds, options.Value.BatchSize);
 
     /// <inheritdoc />
-    protected override void OnPassFailed(Exception exception) => SweepFailed(logger, exception);
+    protected override void OnPassFailed(ShardScope shard, Exception exception) =>
+        SweepFailed(logger, shard.Name, exception);
 
     /// <inheritdoc />
-    protected override async Task RunPassAsync(CancellationToken cancellationToken)
+    protected override async Task RunPassAsync(
+        ShardScope shard,
+        CancellationToken cancellationToken)
     {
         var settings = options.Value;
         var total = 0;
@@ -57,7 +58,7 @@ internal sealed partial class HoldExpirySweep(
         // holds are lapsing as fast as they are swept.
         for (var pass = 0; pass < settings.MaxPassesPerTick; pass++)
         {
-            await using var scope = services.CreateAsyncScope();
+            await using var scope = shard.CreateAsyncScope();
             var inventory = scope.ServiceProvider.GetRequiredService<IInventoryRepository>();
 
             var expired = await inventory
@@ -93,6 +94,9 @@ internal sealed partial class HoldExpirySweep(
     [LoggerMessage(
         EventId = 1102,
         Level = LogLevel.Error,
-        Message = "Hold expiry sweep failed. Units stay held until the next pass succeeds.")]
-    private static partial void SweepFailed(ILogger logger, Exception exception);
+        Message = "Shard {Shard}: Hold expiry sweep failed. Units stay held until the next pass succeeds.")]
+    private static partial void SweepFailed(
+        ILogger logger,
+        string shard,
+        Exception exception);
 }

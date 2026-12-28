@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Ticketing.Api.Authentication;
 using Ticketing.Api.RateLimiting;
+using Ticketing.Api.Sharding;
 using Ticketing.Application.Admin;
 using Ticketing.Application.Common;
 
@@ -26,6 +27,7 @@ namespace Ticketing.Api.Controllers;
 /// </remarks>
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/users")]
+[DataOn(DataSource.Control)]
 [Authorize(Policy = Policies.OrgAdmin)]
 [EnableRateLimiting(RateLimitPolicies.Read)]
 public sealed class UsersController(AppUserService users) : TicketingControllerBase

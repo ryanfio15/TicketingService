@@ -5,6 +5,7 @@ using Ticketing.Domain.Payments;
 using Ticketing.Domain.Reconciliation;
 using Ticketing.Domain.Tickets;
 using Ticketing.Infrastructure.Persistence;
+using Ticketing.Infrastructure.Sharding;
 
 namespace Ticketing.Infrastructure.Reconciliation;
 
@@ -17,9 +18,11 @@ namespace Ticketing.Infrastructure.Reconciliation;
 /// to infer it (ADR 0007).
 /// </remarks>
 /// <param name="context">The write-side context.</param>
+/// <param name="shards">Asks every shard, for what the provider reports as one total.</param>
 /// <param name="timeProvider">The clock, for the drift check's cutoff.</param>
 internal sealed class ReconciliationRepository(
     TicketingDbContext context,
+    ShardFanOut shards,
     TimeProvider timeProvider) : IReconciliationRepository
 {
     /// <inheritdoc />
@@ -28,55 +31,64 @@ internal sealed class ReconciliationRepository(
         DateTimeOffset to,
         CancellationToken cancellationToken)
     {
-        var payments = await context.Payments
-            .AsNoTracking()
-            .IgnoreQueryFilters()
-            // Windowed on when the money settled, not when the intent was created: the provider's
-            // ledger is a record of movement, and an intent created yesterday that settled today
-            // belongs in today's comparison on both sides.
-            //
-            // A refunded payment was still taken, and the provider still lists it.
-            .Where(p => (p.Status == PaymentStatus.Succeeded
-                    || p.Status == PaymentStatus.PartiallyRefunded
-                    || p.Status == PaymentStatus.Refunded)
-                && p.SettledAt >= from
-                && p.SettledAt < to)
-            .Select(p => new RecordedSettlement(
-                p.OrganizationId,
-                p.ProviderRef,
-                p.Amount,
-                p.Currency,
-                false,
-                p.SettledAt!.Value))
-            .ToListAsync(cancellationToken)
+        var recorded = await shards
+            .QueryAsync(
+                async (shard, token) =>
+                {
+                    var payments = await shard.Payments
+                        .AsNoTracking()
+                        .IgnoreQueryFilters()
+                        // Windowed on when the money settled, not when the intent was created: the provider's
+                        // ledger is a record of movement, and an intent created yesterday that settled today
+                        // belongs in today's comparison on both sides.
+                        //
+                        // A refunded payment was still taken, and the provider still lists it.
+                        .Where(p => (p.Status == PaymentStatus.Succeeded
+                                || p.Status == PaymentStatus.PartiallyRefunded
+                                || p.Status == PaymentStatus.Refunded)
+                            && p.SettledAt >= from
+                            && p.SettledAt < to)
+                        .Select(p => new RecordedSettlement(
+                            p.OrganizationId,
+                            p.ProviderRef,
+                            p.Amount,
+                            p.Currency,
+                            false,
+                            p.SettledAt!.Value))
+                        .ToListAsync(token)
+                        .ConfigureAwait(false);
+
+                    // Refunds are matched on the payment's reference rather than their own. The provider's
+                    // ledger reports a refund against the charge it reverses, and that charge reference is
+                    // the only identifier both sides agree on.
+                    //
+                    // Read per payment rather than per refund: a refund can be split over two, and one that
+                    // failed half-way still returned its first part.
+                    var refunds = await shard.Refunds
+                        .AsNoTracking()
+                        .IgnoreQueryFilters()
+                        .SelectMany(r => r.Payments, (refund, part) => new { refund, part })
+                        .Where(x => x.part.SettledAt >= from && x.part.SettledAt < to)
+                        .Join(
+                            shard.Payments.AsNoTracking().IgnoreQueryFilters(),
+                            x => x.part.PaymentId,
+                            payment => payment.Id,
+                            (x, payment) => new RecordedSettlement(
+                                x.refund.OrganizationId,
+                                payment.ProviderRef,
+                                x.part.Amount,
+                                x.refund.Currency,
+                                true,
+                                x.part.SettledAt!.Value))
+                        .ToListAsync(token)
+                        .ConfigureAwait(false);
+
+                    return (IReadOnlyList<RecordedSettlement>)[.. payments, .. refunds];
+                },
+                cancellationToken)
             .ConfigureAwait(false);
 
-        // Refunds are matched on the payment's reference rather than their own. The provider's
-        // ledger reports a refund against the charge it reverses, and that charge reference is
-        // the only identifier both sides agree on.
-        //
-        // Read per payment rather than per refund: a refund can be split over two, and one that
-        // failed half-way still returned its first part.
-        var refunds = await context.Refunds
-            .AsNoTracking()
-            .IgnoreQueryFilters()
-            .SelectMany(r => r.Payments, (refund, part) => new { refund, part })
-            .Where(x => x.part.SettledAt >= from && x.part.SettledAt < to)
-            .Join(
-                context.Payments.AsNoTracking().IgnoreQueryFilters(),
-                x => x.part.PaymentId,
-                payment => payment.Id,
-                (x, payment) => new RecordedSettlement(
-                    x.refund.OrganizationId,
-                    payment.ProviderRef,
-                    x.part.Amount,
-                    x.refund.Currency,
-                    true,
-                    x.part.SettledAt!.Value))
-            .ToListAsync(cancellationToken)
-            .ConfigureAwait(false);
-
-        return [.. payments, .. refunds];
+        return [.. recorded.SelectMany(settlements => settlements)];
     }
 
     /// <inheritdoc />
@@ -135,15 +147,23 @@ internal sealed class ReconciliationRepository(
     }
 
     /// <inheritdoc />
-    public Task<Guid?> FindOrganizationForPaymentAsync(
+    public async Task<Guid?> FindOrganizationForPaymentAsync(
         string providerRef,
-        CancellationToken cancellationToken) =>
-        context.Payments
-            .AsNoTracking()
-            .IgnoreQueryFilters()
-            .Where(p => p.ProviderRef == providerRef)
-            .Select(p => (Guid?)p.OrganizationId)
-            .FirstOrDefaultAsync(cancellationToken);
+        CancellationToken cancellationToken)
+    {
+        var owners = await shards
+            .QueryAsync(
+                (shard, token) => shard.Payments
+                    .AsNoTracking()
+                    .IgnoreQueryFilters()
+                    .Where(p => p.ProviderRef == providerRef)
+                    .Select(p => (Guid?)p.OrganizationId)
+                    .FirstOrDefaultAsync(token),
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        return owners.FirstOrDefault(owner => owner is not null);
+    }
 
     /// <inheritdoc />
     public async Task<bool> UpsertAsync(
@@ -215,21 +235,35 @@ internal sealed class ReconciliationRepository(
         int limit,
         CancellationToken cancellationToken)
     {
-        var query = context.ReconciliationFindings
-            .AsNoTracking()
-            .IgnoreQueryFilters()
-            .Where(f => f.OrganizationId == organizationId);
+        var pages = await shards
+            .QueryAsync(
+                async (shard, token) =>
+                {
+                    var query = shard.ReconciliationFindings
+                        .AsNoTracking()
+                        .IgnoreQueryFilters()
+                        .Where(f => f.OrganizationId == organizationId);
 
-        if (openOnly)
-        {
-            query = query.Where(f => f.ResolvedAt == null);
-        }
+                    if (openOnly)
+                    {
+                        query = query.Where(f => f.ResolvedAt == null);
+                    }
 
-        return await query
-            .OrderByDescending(f => f.LastDetectedAt)
-            .Take(limit)
-            .ToListAsync(cancellationToken)
+                    return await query
+                        .OrderByDescending(f => f.LastDetectedAt)
+                        .Take(limit)
+                        .ToListAsync(token)
+                        .ConfigureAwait(false);
+                },
+                cancellationToken)
             .ConfigureAwait(false);
+
+        // Each shard's page is already in this order, so one page of the merged list is certain to be
+        // among them.
+        return [.. pages
+            .SelectMany(page => page)
+            .OrderByDescending(finding => finding.LastDetectedAt)
+            .Take(limit)];
     }
 
     /// <inheritdoc />

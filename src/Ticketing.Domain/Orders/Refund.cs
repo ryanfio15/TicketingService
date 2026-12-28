@@ -188,7 +188,7 @@ public sealed class Refund : AggregateRoot
         }
 
         return Result<Refund>.Success(new Refund(
-            NewId(),
+            RoutedId.CreateBeside(orderId),
             organizationId,
             orderId,
             reason.Trim(),

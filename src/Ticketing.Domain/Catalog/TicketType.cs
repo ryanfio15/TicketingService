@@ -152,7 +152,7 @@ public sealed class TicketType : AggregateRoot
         }
 
         return Result<TicketType>.Success(new TicketType(
-            NewId(),
+            RoutedId.CreateBeside(productId),
             organizationId,
             productId,
             normalisedCode,

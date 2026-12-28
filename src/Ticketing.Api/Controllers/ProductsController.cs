@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Ticketing.Api.Authentication;
 using Ticketing.Api.RateLimiting;
+using Ticketing.Api.Sharding;
 using Ticketing.Application.Catalog.Products;
 using Ticketing.Application.Common;
 using Ticketing.Domain.Catalog;
@@ -16,6 +17,7 @@ namespace Ticketing.Api.Controllers;
 /// <param name="products">Product use cases.</param>
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/products")]
+[DataOn(DataSource.RouteId, "id")]
 [Authorize(Policy = Policies.ProductManager)]
 [EnableRateLimiting(RateLimitPolicies.Read)]
 public sealed class ProductsController(ProductService products) : TicketingControllerBase
@@ -30,6 +32,7 @@ public sealed class ProductsController(ProductService products) : TicketingContr
     /// <response code="404">The referenced venue does not exist in this organization.</response>
     /// <response code="422">The request was well formed but broke a business rule.</response>
     [HttpPost]
+    [DataOn(DataSource.Service)]
     [ProducesResponseType(typeof(ProductResponse), StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
@@ -91,6 +94,7 @@ public sealed class ProductsController(ProductService products) : TicketingContr
     /// <response code="403">The caller lacks the ProductManager or OrgAdmin role.</response>
     /// <response code="422">The cursor was not one this API issued.</response>
     [HttpGet]
+    [DataOn(DataSource.EveryShard)]
     [ProducesResponseType(typeof(Page<ProductResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]

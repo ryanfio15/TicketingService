@@ -8,6 +8,7 @@ using Ticketing.Application.Inventory;
 using Ticketing.Application.Messaging;
 using Ticketing.Application.Payments;
 using Ticketing.Application.Pricing;
+using Ticketing.Application.Sharding;
 using Ticketing.Application.Tickets;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Inventory;
@@ -43,6 +44,7 @@ namespace Ticketing.Application.Orders;
 /// <param name="outbox">Events, in the same transaction (invariant 5).</param>
 /// <param name="auditLog">Sensitive actions are audited (invariant 9).</param>
 /// <param name="currentActor">Who is asking.</param>
+/// <param name="router">Finds the database holding what is asked for.</param>
 /// <param name="unitOfWork">Commits each step.</param>
 /// <param name="timeProvider">Clock.</param>
 public sealed class ExchangeService(
@@ -61,6 +63,7 @@ public sealed class ExchangeService(
     IOutbox outbox,
     IAuditLog auditLog,
     ICurrentActor currentActor,
+    IShardRouter router,
     IUnitOfWork unitOfWork,
     TimeProvider timeProvider)
 {
@@ -106,6 +109,12 @@ public sealed class ExchangeService(
             {
                 return Result<ExchangeResponse>.Failure(exchangeable.Error);
             }
+        }
+
+        // The old tickets are given up and the new ones issued in one transaction.
+        if (!await router.IsHereAsync(request.TargetSlotId, cancellationToken).ConfigureAwait(false))
+        {
+            return Result<ExchangeResponse>.Failure(ExchangeErrors.TargetElsewhere);
         }
 
         var target = await slots

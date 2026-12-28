@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Ticketing.Api.Authentication;
 using Ticketing.Api.RateLimiting;
+using Ticketing.Api.Sharding;
 using Ticketing.Application.Tickets;
 
 namespace Ticketing.Api.Controllers;
@@ -19,6 +20,7 @@ namespace Ticketing.Api.Controllers;
 /// </remarks>
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/slots")]
+[DataOn(DataSource.RouteId, "id")]
 [Authorize(Policy = Policies.RedeemTickets)]
 [EnableRateLimiting(RateLimitPolicies.Redeem)]
 public sealed class ManifestController(ManifestService manifests) : TicketingControllerBase

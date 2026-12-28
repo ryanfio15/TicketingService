@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Ticketing.Api.Idempotency;
 using Ticketing.Api.RateLimiting;
+using Ticketing.Api.Sharding;
 using Ticketing.Application.Orders;
 
 namespace Ticketing.Api.Controllers;
@@ -15,6 +16,7 @@ namespace Ticketing.Api.Controllers;
 /// <param name="checkout">The checkout saga.</param>
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/carts")]
+[DataOn(DataSource.RouteId, "id")]
 [Authorize]
 [EnableRateLimiting(RateLimitPolicies.Cart)]
 public sealed class CartsController(
@@ -37,6 +39,7 @@ public sealed class CartsController(
     /// <response code="409">A request with this idempotency key is still running.</response>
     /// <response code="422">The key was reused with a different body.</response>
     [HttpPost]
+    [DataOn(DataSource.BodyId, "slotId")]
     [Idempotent]
     [ProducesResponseType(typeof(CartResponse), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
