@@ -97,15 +97,81 @@ public sealed class OrderReconcilerTests : IAsyncLifetime
 
         await ReconcileAsync();
 
-        var stored = await ReadOrderAsync(order.Id);
+        (await ReadOrderAsync(order.Id)).Status.ShouldBe(OrderStatus.Expired);
 
-        // A pending intent is left alone until its holds have gone; once they have, the order is
-        // abandoned. Either outcome is correct here, so the assertion is on the invariant that
-        // matters: an order that is not confirmed must not still be holding inventory.
-        stored.Status.ShouldBeOneOf(OrderStatus.PendingPayment, OrderStatus.Expired);
+        FakePaymentGateway.Settle(await ProviderRefOf(order.Id)).ShouldBeFalse(
+            "an expired order must not leave a payment the buyer can still complete");
 
         var pool = await ReadPoolAsync();
         pool.Sold.ShouldBe(0, "nobody paid, so nothing is sold");
+        pool.Held.ShouldBe(0);
+
+        await using var context = _fixture.CreateContext(Tenant());
+
+        (await context.Payments.AsNoTracking().SingleAsync(p => p.OrderId == order.Id, Token))
+            .Status.ShouldBe(PaymentStatus.Failed);
+
+        var id = order.Id.ToString();
+        (await context.OutboxMessages
+            .CountAsync(m => m.Type == "order.expired" && m.Payload.Contains(id), Token))
+            .ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task Reconcile_WhileTheUnitsAreStillHeld_LeavesTheBuyerTimeToPay()
+    {
+        // Older than the grace period, but checkout holds the units for longer than that.
+        var order = await CheckoutAsync(quantity: 1);
+        await AgeOrderAsync(order.Id, TimeSpan.FromMinutes(12));
+
+        await ReconcileAsync();
+
+        (await ReadOrderAsync(order.Id)).Status.ShouldBe(OrderStatus.PendingPayment);
+        FakePaymentGateway.Settle(await ProviderRefOf(order.Id)).ShouldBeTrue("it can still be paid");
+    }
+
+    [Fact]
+    public async Task Reconcile_WhenTheBuyerPaysJustBeforeTheCancel_ReturnsTheMoney()
+    {
+        // The provider said "not paid yet", and the payment lands before it is withdrawn. The
+        // units have gone, so expiring the order here would keep the money for nothing.
+        var order = await CheckoutAsync(quantity: 2);
+        var providerRef = await ProviderRefOf(order.Id);
+        await LapseHoldsAsync(order.Id);
+        await AgeOrderAsync(order.Id, TimeSpan.FromMinutes(30));
+
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var gateway = new InterruptingGateway(
+            scope.ServiceProvider.GetRequiredService<IPaymentGateway>(),
+            providerRef,
+            () => Task.FromResult(FakePaymentGateway.Settle(providerRef)),
+            duringCancel: true);
+
+        await ReconcileThroughAsync(scope.ServiceProvider, gateway);
+
+        gateway.Interrupted.ShouldBeTrue("the test is only meaningful if the payment got in first");
+        gateway.RefundedRefs.ShouldContain(providerRef);
+        (await ReadOrderAsync(order.Id)).Status.ShouldBe(OrderStatus.RefundedUnavailable);
+    }
+
+    [Fact]
+    public async Task Reconcile_WithMoreWaitingBuyersThanABatch_StillReachesAPaidOrder()
+    {
+        // Oldest first, and these two may not be expired yet. With a batch of one, the paid order
+        // is only reached if the pass moves on past them.
+        foreach (var age in new[] { 14, 13 })
+        {
+            var waiting = await CheckoutAsync(quantity: 1);
+            await AgeOrderAsync(waiting.Id, TimeSpan.FromMinutes(age));
+        }
+
+        var paid = await CheckoutAsync(quantity: 1);
+        FakePaymentGateway.Settle(await ProviderRefOf(paid.Id));
+        await AgeOrderAsync(paid.Id, TimeSpan.FromMinutes(12));
+
+        await ReconcileAsync(batchSize: 1);
+
+        await ShouldBeConfirmedOnceAsync(paid.Id, tickets: 1);
     }
 
     [Fact]
@@ -268,13 +334,7 @@ public sealed class OrderReconcilerTests : IAsyncLifetime
             racedRef,
             () => DeliverWebhookAsync(racedRef));
 
-        // The settlement sends the refunds, so it has to go through the watched gateway too.
-        await ActivatorUtilities
-            .CreateInstance<OrderReconciler>(
-                scope.ServiceProvider,
-                gateway,
-                ActivatorUtilities.CreateInstance<RefundSettlement>(scope.ServiceProvider, gateway))
-            .ReconcileAsync(TimeSpan.FromMinutes(10), batchSize: 50, Token);
+        await ReconcileThroughAsync(scope.ServiceProvider, gateway);
 
         gateway.Interrupted.ShouldBeTrue("the test is only meaningful if the webhook got in first");
         gateway.RefundedRefs.ShouldNotContain(racedRef, "money must not move on a healthy sale");
@@ -356,13 +416,25 @@ public sealed class OrderReconcilerTests : IAsyncLifetime
 
     private TestTenantContext Tenant() => new() { OrganizationId = _organizationId };
 
-    private async Task<ReconciliationResult> ReconcileAsync()
+    /// <summary>Runs a pass against a watched gateway.</summary>
+    /// <remarks>The settlement sends the refunds, so it has to use the watched gateway too.</remarks>
+    private static Task<ReconciliationResult> ReconcileThroughAsync(
+        IServiceProvider services,
+        IPaymentGateway gateway) =>
+        ActivatorUtilities
+            .CreateInstance<OrderReconciler>(
+                services,
+                gateway,
+                ActivatorUtilities.CreateInstance<RefundSettlement>(services, gateway))
+            .ReconcileAsync(TimeSpan.FromMinutes(10), batchSize: 50, maxBatches: 100, Token);
+
+    private async Task<ReconciliationResult> ReconcileAsync(int batchSize = 50)
     {
         await using var scope = _factory.Services.CreateAsyncScope();
         var reconciler = scope.ServiceProvider.GetRequiredService<OrderReconciler>();
 
         return await reconciler
-            .ReconcileAsync(TimeSpan.FromMinutes(10), batchSize: 50, Token)
+            .ReconcileAsync(TimeSpan.FromMinutes(10), batchSize, maxBatches: 100, Token)
             .ConfigureAwait(false);
     }
 
@@ -515,7 +587,8 @@ public sealed class OrderReconcilerTests : IAsyncLifetime
     private sealed class InterruptingGateway(
         IPaymentGateway inner,
         string providerRef,
-        Func<Task> interruption) : IPaymentGateway
+        Func<Task> interruption,
+        bool duringCancel = false) : IPaymentGateway
     {
         public bool Interrupted { get; private set; }
 
@@ -527,13 +600,27 @@ public sealed class OrderReconcilerTests : IAsyncLifetime
             string requestedRef,
             CancellationToken cancellationToken)
         {
-            if (requestedRef == providerRef && !Interrupted)
+            await InterruptAsync(requestedRef, cancelling: false);
+
+            return await inner.GetStatusAsync(requestedRef, cancellationToken);
+        }
+
+        public async Task<Result<PaymentStatus>> CancelIntentAsync(
+            string requestedRef,
+            CancellationToken cancellationToken)
+        {
+            await InterruptAsync(requestedRef, cancelling: true);
+
+            return await inner.CancelIntentAsync(requestedRef, cancellationToken);
+        }
+
+        private async Task InterruptAsync(string requestedRef, bool cancelling)
+        {
+            if (requestedRef == providerRef && cancelling == duringCancel && !Interrupted)
             {
                 await interruption();
                 Interrupted = true;
             }
-
-            return await inner.GetStatusAsync(requestedRef, cancellationToken);
         }
 
         public Task<Result<RefundResult>> RefundAsync(

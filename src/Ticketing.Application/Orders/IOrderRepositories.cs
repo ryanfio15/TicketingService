@@ -84,7 +84,11 @@ public interface IOrderRepository
 
     /// <summary>Finds orders left pending payment too long, across all tenants.</summary>
     /// <param name="pendingSince">Orders created before this are candidates.</param>
-    /// <param name="batchSize">Most orders to return.</param>
+    /// <param name="createdAfter">
+    /// Where the previous batch ended, or null for the first. An order that has to stay pending
+    /// would otherwise come back in every batch and hide the ones behind it.
+    /// </param>
+    /// <param name="batchSize">Most orders to return, oldest first.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>Orders the reconciler should ask the provider about.</returns>
     /// <remarks>
@@ -94,6 +98,7 @@ public interface IOrderRepository
     /// </remarks>
     Task<IReadOnlyList<Order>> ListStalePendingAsync(
         DateTimeOffset pendingSince,
+        DateTimeOffset? createdAfter,
         int batchSize,
         CancellationToken cancellationToken);
 }

@@ -91,11 +91,14 @@ internal sealed class OrderRepository(TicketingDbContext context) : IOrderReposi
     /// <inheritdoc />
     public async Task<IReadOnlyList<Order>> ListStalePendingAsync(
         DateTimeOffset pendingSince,
+        DateTimeOffset? createdAfter,
         int batchSize,
         CancellationToken cancellationToken) =>
         await context.Orders
             .IgnoreQueryFilters()
-            .Where(o => o.Status == OrderStatus.PendingPayment && o.CreatedAt < pendingSince)
+            .Where(o => o.Status == OrderStatus.PendingPayment
+                && o.CreatedAt < pendingSince
+                && (createdAfter == null || o.CreatedAt > createdAfter))
             .OrderBy(o => o.CreatedAt)
             .Take(batchSize)
             .ToListAsync(cancellationToken)

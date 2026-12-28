@@ -46,6 +46,7 @@ internal sealed partial class OrderReconcilerJob(
             .ReconcileAsync(
                 TimeSpan.FromMinutes(settings.PendingGraceMinutes),
                 settings.BatchSize,
+                settings.MaxBatchesPerPass,
                 cancellationToken)
             .ConfigureAwait(false);
 

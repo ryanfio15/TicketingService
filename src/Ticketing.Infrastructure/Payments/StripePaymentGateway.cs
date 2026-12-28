@@ -178,6 +178,30 @@ internal sealed class StripePaymentGateway : IPaymentGateway
     }
 
     /// <inheritdoc />
+    public async Task<Result<DomainPaymentStatus>> CancelIntentAsync(
+        string providerRef,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var intent = await _intents
+                .CancelAsync(
+                    providerRef,
+                    new PaymentIntentCancelOptions { CancellationReason = "abandoned" },
+                    cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+
+            return Result<DomainPaymentStatus>.Success(ToDomainStatus(intent.Status));
+        }
+        catch (StripeException)
+        {
+            // Stripe refuses to cancel an intent that is already paid or already cancelled. Which
+            // of those it is, or whether Stripe is simply unreachable, is what the status says.
+            return await GetStatusAsync(providerRef, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <inheritdoc />
     public async Task<Result<RefundResult>> RefundAsync(
         string providerRef,
         Money amount,
@@ -324,7 +348,7 @@ internal sealed class StripePaymentGateway : IPaymentGateway
                 stripeEvent.Type,
                 intent.Id,
                 ToDomainStatus(intent.Status),
-                intent.LastPaymentError?.Code));
+                intent.LastPaymentError?.Code ?? intent.CancellationReason));
         }
         catch (StripeException)
         {
