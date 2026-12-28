@@ -1,8 +1,8 @@
 # Observability: metrics, traces and alerts
 
-Spec §13's observability requirements, as built. The hosting target is **Azure**
-(maintainer's decision, 2026-12-22), so the alert expressions below are written for Azure
-Monitor; the metrics themselves are plain OpenTelemetry and carry over unchanged to anything
+Spec §13's observability requirements, as built. The alert expressions below are
+written for Azure Monitor, the hosting target when they were made. Phase 1 has since moved to the
+FABRIC testbed (2026-12-27), where no alerts are set up. The metrics themselves are plain OpenTelemetry and carry over unchanged to anything
 else.
 
 ## How telemetry leaves the process
