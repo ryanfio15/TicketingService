@@ -127,7 +127,9 @@ public static class DependencyInjection
         services.AddScoped<ITicketTypeRepository, TicketTypeRepository>();
         services.AddScoped<ISlotRepository, SlotRepository>();
         services.AddScoped<IAppUserRepository, AppUserRepository>();
-        services.AddScoped<IUserStatusReader, EfUserStatusReader>();
+        services.AddMemoryCache();
+        services.AddScoped<EfUserStatusReader>();
+        services.AddScoped<IUserStatusReader, CachedUserStatusReader>();
         services.AddScoped<IIdempotencyStore, EfIdempotencyStore>();
 
         // Hot paths: hand-written SQL on their own connections, bypassing the DbContext

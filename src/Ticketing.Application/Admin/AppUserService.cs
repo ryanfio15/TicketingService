@@ -9,11 +9,13 @@ namespace Ticketing.Application.Admin;
 /// User and role administration (spec section 12.6, ADR 0004).
 /// </summary>
 /// <param name="users">User persistence.</param>
+/// <param name="statuses">What requests are checked against.</param>
 /// <param name="unitOfWork">Commit point.</param>
 /// <param name="auditLog">Audit trail.</param>
 /// <param name="tenantContext">The organization the caller acts for.</param>
 public sealed class AppUserService(
     IAppUserRepository users,
+    IUserStatusReader statuses,
     IUnitOfWork unitOfWork,
     IAuditLog auditLog,
     ITenantContext tenantContext)
@@ -242,6 +244,7 @@ public sealed class AppUserService(
         auditLog.Record(nameof(AppUser), user.Id.ToString(), "Disabled", before, Snapshot(user));
 
         await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        statuses.Forget(user.Subject);
 
         return Result<AppUserResponse>.Success(ToResponse(user));
     }
@@ -271,6 +274,7 @@ public sealed class AppUserService(
         auditLog.Record(nameof(AppUser), user.Id.ToString(), "Enabled", before, Snapshot(user));
 
         await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        statuses.Forget(user.Subject);
 
         return Result<AppUserResponse>.Success(ToResponse(user));
     }

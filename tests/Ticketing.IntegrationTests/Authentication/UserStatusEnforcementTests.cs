@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using Microsoft.Extensions.Time.Testing;
 using Ticketing.Api.Authentication;
 using Ticketing.Application.Admin;
 using Ticketing.Application.Catalog.Venues;
@@ -67,6 +68,36 @@ public sealed class UserStatusEnforcementTests : IAsyncLifetime
         // the ones written outside MVC.
         problem.TraceId.ShouldNotBeNullOrEmpty();
         after.Content.Headers.ContentType!.MediaType.ShouldBe("application/problem+json");
+    }
+
+    [Fact]
+    public async Task Request_OnAnInstanceThatDidNotDisableTheUser_IsRefusedWithinAMinute()
+    {
+        var organizationId = Guid.CreateVersion7();
+        var subject = $"keycloak|{Guid.CreateVersion7()}";
+        var clock = new FakeTimeProvider(TimeProvider.System.GetUtcNow());
+
+        await using var other = new TicketingApiFactory { Clock = clock };
+        other.ConfigurationOverrides["ConnectionStrings:Ticketing"] =
+            _factory.ConfigurationOverrides["ConnectionStrings:Ticketing"];
+
+        using var admin = CreateAdminClient(organizationId);
+        var userId = await CreateUserAsync(admin, subject, Roles.ProductManager);
+
+        using var user = CreateUserClient(other, organizationId, subject, Roles.ProductManager);
+        (await user.GetAsync(WhoAmI, TestContext.Current.CancellationToken))
+            .StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        await DisableAsync(admin, userId);
+
+        // Remembered, which is what spares the control database a read for every request.
+        clock.Advance(TimeSpan.FromSeconds(59));
+        (await user.GetAsync(WhoAmI, TestContext.Current.CancellationToken))
+            .StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        (await user.GetAsync(WhoAmI, TestContext.Current.CancellationToken))
+            .StatusCode.ShouldBe(HttpStatusCode.Forbidden);
     }
 
     [Fact]
@@ -230,9 +261,16 @@ public sealed class UserStatusEnforcementTests : IAsyncLifetime
     private HttpClient CreateAdminClient(Guid organizationId) =>
         CreateUserClient(organizationId, subject: null, Roles.OrgAdmin);
 
-    private HttpClient CreateUserClient(Guid organizationId, string? subject, string role)
+    private HttpClient CreateUserClient(Guid organizationId, string? subject, string role) =>
+        CreateUserClient(_factory, organizationId, subject, role);
+
+    private static HttpClient CreateUserClient(
+        TicketingApiFactory factory,
+        Guid organizationId,
+        string? subject,
+        string role)
     {
-        var client = _factory.CreateClient();
+        var client = factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
             "Bearer",
             TicketingApiFactory.CreateToken(

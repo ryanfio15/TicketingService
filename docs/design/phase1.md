@@ -620,7 +620,7 @@ The API scales by adding identical stateless instances. Correctness under that s
 | Slot availability | 2 s | Evicted on inventory events |
 | Catalog (products, slots, ticket types) | 60 s | Evicted on admin edits |
 | Price rule sets | Until version changes | Version key bump |
-| User status (disabled check) | 60 s | Evicted on disable |
+| User status (disabled check) | 60 s | In each API instance's memory, not Redis. Evicted on disable in the instance that did it |
 | Rate-limit counters | Window length | n/a |
 
 ASP.NET Core Data Protection keys are also stored in Redis, so every instance can read every other instance's protected data.
