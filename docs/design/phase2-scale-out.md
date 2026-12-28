@@ -13,8 +13,12 @@
 | Oversold units | 0 | 0 |
 | Adding and removing capacity | by hand | automatic, for the API, the workers and the databases |
 
-Assumed, and to be confirmed (section 12): 10,000/s is a **short peak when sales open**, spread over
-**many events**. All day at that rate would be 864 million orders.
+**This is a learning target, not a forecast.** The aim is to find out what 10,000 orders/s takes at every
+layer. We build the sharding for real, measure it with 1, 2 and 4 shards, and work out the full size from
+that. We do not plan to run the full size.
+
+The target is a short peak when sales open, spread over many events. All day at that rate would be 864
+million orders.
 
 **One event cannot use 10,000 orders/s for long.** A slot holds at most 50,000 units (Phase 1). At two
 tickets an order that is 25,000 orders, sold out in 2.5 seconds. So the total has to come from many
@@ -35,7 +39,18 @@ Kubernetes adds copies of things that keep no state. These parts do keep state, 
 
 **Size estimate.** Planning each database at 70% of the measured limit gives 350 orders/s, so
 10,000/s needs **29 databases of the tested size, plus one spare**. That is arithmetic, not a
-measurement. Step 2 (section 11) tests whether capacity really grows with each database.
+measurement. Step 3 (section 11) tests whether capacity really grows with each database.
+
+| Part at 10,000/s | Rough estimate |
+| --- | --- |
+| Traffic | 30,000 API calls/s (cart, item, checkout), up to 10,000 payment notifications/s |
+| API | Up to 40 servers with 8 cores: 320 cores |
+| Databases | 30 with 16 cores: 480 cores, or 960 with standbys |
+| Redis and RabbitMQ | 3 to 6 servers each; a guess, never measured |
+| Total | About 1,300 cores |
+
+This is probably high. In one test at 500 orders/s the database's processors were about half idle: it was
+waiting for a lock, not for computing power. Shards with more memory and faster disks may do more each.
 
 ## 3. Overview
 
@@ -111,12 +126,18 @@ keeps its own `SliceOwnership (SliceId, Epoch, State)` table:
 - Moving a slice takes the exclusive lock, so it waits for running writes and stops new ones.
 - A pod that asks the wrong shard is told so, reloads the directory and retries once.
 
-The shard decides, not the cache. This costs one cheap check per transaction, to be measured in step 2.
+The locks are SQL Server application locks (`sp_getapplock`), which the worker jobs already use, taken by
+the transaction and in shared mode for sales. The shard decides, not the cache. This costs one cheap check
+per transaction, to be measured in step 3.
 
 ## 5. Adding and removing shards automatically
 
 This is the part Kubernetes does not do. It can start a database, but it does not know which events to
 put there or when the data in one is no longer needed. The shard controller does.
+
+It creates and removes shards through one interface with two versions: a **database** in one shared SQL
+Server for development, and a **SQL Server of its own** on Kubernetes. All the rules below are the same for
+both, so they can be built and tested on a laptop.
 
 ### Life of a shard
 
@@ -167,11 +188,16 @@ handled by the waiting room, not by new databases.
 | Step | What happens | Can buyers buy? |
 | --- | --- | --- |
 | 1. Copy | The slice's rows are copied to the target | Yes |
-| 2. Catch up | Changes made meanwhile are streamed across | Yes |
+| 2. Catch up | Rows changed meanwhile are copied again, until few are left | Yes |
 | 3. Freeze | Exclusive slice lock; last changes applied | That slice waits, target under 5 s |
 | 4. Check | Row counts, units held and sold, and money totals must match | Waits |
 | 5. Switch | Target owns the slice with a higher epoch; directory updated | Yes, on the target |
 | 6. Clean up | Old copy kept read-only for 7 days, then removed | Yes |
+
+SQL Server's built-in change tracking lists the rows that changed, so the mover only has to copy them. It
+reports primary keys, and `SliceId` is part of each key, so one slice's changes, deletions included, can be
+picked out. Filtered transactional replication could do the copying instead, but it has more parts to run
+and to clean up after each move.
 
 A failure before step 5 cancels the move and the source carries on. Ownership is switched off on the
 source **before** it is switched on at the target, so a crash in between can pause sales but can never
@@ -243,8 +269,8 @@ be nearly all of them, still uses one shard and normal transactions.
 | Part | Design |
 | --- | --- |
 | API pods | Scale on requests in progress and CPU, with the sales calendar as a minimum (KEDA) |
-| Connections | A pooler (PgBouncer) in front of each shard; 60 pods opening 20 connections to 30 shards would be 36,000 |
-| Worker pods | Locks become one per job **per shard**, so shards are processed in parallel |
+| Connections | Each pod keeps at most 20 per shard. With 60 pods that is 1,200 on each shard, to be load tested |
+| Worker pods | Locks become one per job **per shard**, so shards are processed in parallel. The lock already lives in the database it protects (ADR 0012) |
 | Redis | A cluster, for cache and rate limits. User status and channel settings are cached for up to 60 s, which means a disabled user can keep working for up to a minute |
 | RabbitMQ | Three nodes, with events spread over several queues by slice |
 | Payments | A shared limiter in front of the provider; checkouts beyond the limit wait in line |
@@ -257,81 +283,85 @@ each paid checkout needs at least one. Without a higher limit, paid sales stop a
 the databases can do. Free and on-account partner orders do not use the provider. Load tests use the
 fake gateway; Stripe asks not to be load tested.
 
-## 9. Which database
+## 9. Which database: SQL Server
 
-| | SQL Server, our routing | **PostgreSQL, our routing** | Citus (PostgreSQL extension) | CockroachDB |
-| --- | --- | --- | --- | --- |
-| Splits and balances by itself | No | No | Partly: moves shards when told to | Yes, by load |
-| Knows our sales calendar | Yes | Yes | With our controller | Only by adding nodes early |
-| Runs on Kubernetes | We manage standbys | CloudNativePG manages standbys and failover | We manage it | Has its own operator |
-| Copying one slice | We build it | Built in (filtered logical replication) | Built in | Not needed |
-| Work in this repo | Routing, mover | Routing and a port of all SQL | Port, new keys on every table | Port, plus retrying conflicting transactions |
-| Licence | About $31,560 a shard | Free | Free, open source | Free under $10M yearly revenue, with telemetry on |
-| Main risk | Cost | The port | One more layer to run | Speed on our workload is unknown |
+**We stay on SQL Server 2022** (agreed 2026-12-28). Routing, balancing and the controller would be the same
+on any database. SQL Server keeps the tuned SQL, the job locks, the partitions and the load test results, so
+the only new thing is the sharding itself.
 
-The SQL Server figure is Microsoft's list price for Standard edition ($3,945 per two cores) on 16 cores.
-For 30 shards that is about **$950,000**, before standbys. Developer edition is free but not for
-production.
+| | **SQL Server** | PostgreSQL | CockroachDB |
+| --- | --- | --- | --- |
+| Work first | None | Port all SQL and migrations, tune again | Port, plus retrying conflicting transactions |
+| Splits and balances by itself | No, we build it | No, we build it | Yes |
+| Standby and failover on Kubernetes | Set up by hand | Free operators do it | Built in |
+| Memory for a small shard | 2 GB minimum | Less | Not checked |
+| Licence for learning | Free (Developer edition) | Free | Free, with telemetry on |
+| Licence in production, 30 shards | About $950,000 before standbys | Free | Free under $10M yearly revenue |
 
-**Recommended: PostgreSQL with our own routing.** The unit of splitting is an event with a known opening
-time and a known end, which a general-purpose database cannot use. It keeps ordinary fast transactions
-on one shard. Phase 1's spec already lists PostgreSQL as an option.
+**Free use.** Developer edition has every feature and no limit on the number of shards, but may only be used
+for development and testing. Express is free in production too, but uses only 4 cores and about 1.4 GB of
+memory for data, and Phase 1 slowed down badly with nearly 3 GB.
 
-CockroachDB is the serious alternative. It would replace sections 4, 5 and most of 7 with a product, and
-is the better choice if that is worth more than control and speed. Because the difference is so large,
-step 2 includes a short trial of both on our order workload before the choice is final.
+**If this ever goes into production,** licence cost is the reason to look at PostgreSQL again. The figure is
+the list price of Standard edition, $3,945 per two cores, on 16 cores a shard. Keeping shard SQL inside
+Infrastructure, as today, keeps that option open.
 
 ## 10. What changes in the code
 
-- **Routing** behind `ISqlConnectionFactory` and `TicketingDbContext`, which every repository already
-  uses. Domain rules stay as they are.
-- **`SliceId`** on every shard table, as part of the primary key. PostgreSQL can only filter a copy by
-  columns in the key.
+- **Routing** behind `ISqlConnectionFactory` and `TicketingDbContext`, which the repositories already use.
+  Domain rules stay as they are.
+- **`SliceId`** on every shard table, as part of the primary key. Existing rows become slice 1.
 - **New:** shard controller, slice mover, waiting room, reporting database.
-- **PostgreSQL port:** hand-written Dapper SQL, job locks, partitions and a new set of migrations.
-- **API additions**, all optional for callers: `slotId` on cart creation, waiting room endpoints and
-  token. A queued payment would add a "waiting for payment" state, which needs its own decision.
-- **CLAUDE.md:** the ID rule, the database, and new packages (Npgsql, its EF Core provider, a Kubernetes
-  client), each of which needs approval.
+- **API additions**, all optional for callers: `slotId` on cart creation, waiting room endpoints and token. A
+  queued payment would add a "waiting for payment" state, which needs its own decision.
+- **CLAUDE.md:** the ID rule, and a Kubernetes client package, which needs approval.
 
 ## 11. Steps
 
-Each step ends with a load test, and the next one starts only if it passes.
+Each step ends with a test, and the next one starts only if it passes.
 
-| Step | Build | Done when |
+| Step | Build | Where | Done when |
+| --- | --- | --- | --- |
+| 1. Routing | Slices, directory, routing. Events placed by hand on several databases in one SQL Server | Laptop | All existing tests pass with 1 and with 3 shards |
+| 2. Kubernetes | API, worker and one shard, with API pods scaling | FABRIC | Phase 1 load tests give the same results |
+| 3. Measure | 1, 2 and 4 shards, **each on its own server** | FABRIC | Each added shard gives at least 80% of the first one's rate, or we know what stops it |
+| 4. Orders across shards | Section 7 and the reporting database | Laptop | A process killed at any point of a two-shard order still ends correct |
+| 5. Mover and controller | Section 5 | Laptop, then FABRIC | A slice moves during a load test with 0 lost orders, 0 oversold and under 5 s pause. A shard is added, filled, drained and archived without help |
+| 6. Popular events | Section 6 | Laptop, then FABRIC | A sold-out event under a rush sells exactly its stock |
+| 7. Write-up | What 10,000 orders/s needs at each layer, from the measurements | | Every figure in section 2 is measured or marked as an estimate |
+
+**Laptop.** Docker has about 4 GB, enough for one SQL Server holding ten or more small databases. That tests
+the logic. It says nothing about speed, because the shards share one machine.
+
+**FABRIC.** Four shards need three more database servers than today; whether the project's quota allows them
+has not been checked. The current lease ends 2026-12-30, and leases are short, so everything must install
+from scripts. The controller can only use servers already reserved there. One shard gets a standby, to test
+failover.
+
+**What four shards cannot show.** Limits that only appear at full size, such as the load on Redis, RabbitMQ
+and the control database. For those, step 3 also drives each one alone at its 10,000 orders/s share, as far
+as the servers allow.
+
+## 12. Decisions
+
+| # | Question | Answer |
 | --- | --- | --- |
-| 1. Kubernetes | Today's system unchanged, API pods scaling | Phase 1 load tests give the same results |
-| 2. Routing and trial | Slices, directory, routing; events placed by hand. PostgreSQL and CockroachDB trial | 1, 2 and 4 shards measured; each added shard gives at least 80% of the first one's rate. Database chosen |
-| 3. Port and cross-shard orders | PostgreSQL; section 7; reporting database | All existing tests pass; a killed pod at any point of a two-shard order still ends correct |
-| 4. Mover and controller | Section 5 | A slice moves during a load test with 0 lost orders, 0 oversold and under 5 s pause. A shard is added, filled, drained and removed without help |
-| 5. Popular events | Section 6 | A sold-out event under a rush sells exactly its stock |
-| 6. Full scale | More shards | 10,000 orders/s for 5 minutes, then a clean reconciliation |
-
-**Where.** FABRIC should do for steps 1 to 5, with small numbers. Its nodes there have 8 GB of memory
-and leases are short, so everything must install from scripts. Step 6 needs about 30 database servers
-and probably a few hours of rented cloud capacity. On FABRIC the controller can only use servers we
-already reserved; adding servers by itself needs a cloud with a node autoscaler.
-
-## 12. Decisions needed
-
-| # | Question | Recommendation |
-| --- | --- | --- |
-| 1 | Short peak, or all day? | Short peak: 5 minutes at 10,000/s |
-| 2 | Many events, or one? | Many. One event limited to 8 slices, with a waiting room |
-| 3 | Which database? | PostgreSQL, confirmed by the trial in step 2 |
-| 4 | May the controller delete shards by itself? | Everything automatic except the final deletion, at first |
-| 5 | Refund one line if one event in a mixed cart is lost? | Yes, and keep the rest of the order |
-| 6 | Is a minute's delay acceptable when disabling a user? | Yes; the Phase 1 spec already allows 60 s |
+| 1 | What is 10,000/s for? | **Agreed:** a learning target, measured with 1, 2 and 4 shards |
+| 2 | Which database? | **Agreed:** SQL Server 2022, Developer edition |
+| 3 | How far is one popular event split? | Open. Recommended: at most 8 slices, with a waiting room |
+| 4 | May the controller delete shards by itself? | Open. Recommended: everything automatic except the final deletion, at first |
+| 5 | Refund one line if one event in a mixed cart is lost? | Open. Recommended: yes, and keep the rest of the order |
+| 6 | Is a minute's delay acceptable when disabling a user? | Open. Recommended: yes; the Phase 1 spec already allows 60 s |
 
 ## 13. Sources
 
 - Stripe: [rate limits](https://docs.stripe.com/rate-limits)
-- PostgreSQL: [row filters for logical replication](https://www.postgresql.org/docs/18/logical-replication-row-filter.html)
-- CloudNativePG: [replication](https://cloudnative-pg.io/docs/1.28/replication), [failover](https://cloudnative-pg.io/docs/1.29/failover)
-- Citus: [cluster management](https://docs.citusdata.com/en/v12.1/admin_guide/cluster_management.html), [resharding without interruption](https://www.citusdata.com/blog/2022/09/19/citus-11-1-shards-postgres-tables-without-interruption/)
+- SQL Server: [2022 pricing](https://www.microsoft.com/en-us/sql-server/sql-server-2022-pricing), [Express limits](https://www.microsoft.com/en-us/download/details.aspx?id=108836)
+- SQL Server on Linux: [memory minimum](https://learn.microsoft.com/en-us/sql/linux/install-upgrade/setup?view=sql-server-ver17), [editions](https://learn.microsoft.com/en-us/sql/linux/sql-server-linux-editions-and-components-2022?view=sql-server-ver17), [change tracking](https://learn.microsoft.com/en-us/sql/relational-databases/track-changes/work-with-change-tracking-sql-server?view=sql-server-ver17)
+- PostgreSQL on Kubernetes: [CloudNativePG failover](https://cloudnative-pg.io/docs/1.29/failover)
 - CockroachDB: [load-based splitting](https://www.cockroachlabs.com/docs/v25.3/load-based-splitting), [licensing](https://www.cockroachlabs.com/docs/v25.3/licensing-faqs)
-- SQL Server: [2022 pricing](https://www.microsoft.com/en-us/sql-server/sql-server-2022-pricing)
-- KEDA: [cron scaler](https://keda.sh/docs/scalers/cron/). PgBouncer: [features by pooling mode](https://pgbouncer.org/features)
+- KEDA: [cron scaler](https://keda.sh/docs/scalers/cron/)
 - Shopify, who move shops between databases in a similar way: [shard balancing](https://shopify.engineering/mysql-database-shard-balancing-terabyte-scale)
 
-These were read as search summaries on 2026-12-27. Check prices and limits again before relying on them.
+These were read as search summaries on 2026-12-27 and 28. Check prices and limits again before relying on
+them. Filtered transactional replication is from general knowledge and has not been checked.
