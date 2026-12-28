@@ -135,9 +135,22 @@ With all 16 cores, one database did 500/s within the target and about 700/s at m
 target, with one API server idle by mistake. Four could not be measured this way: the API servers ran out of CPU
 at about 1,070/s.
 
-**The next limit is the control database.** Every request, for any event, first asks it whether the user is still
-active: 472,329 times for about 157,000 orders. Four databases never passed 1,100/s, even when neither they nor
-the API servers were fully busy. This is the likely reason, but it has not been proven by removing it.
+**Remembering the user's status.** Every request asked the control database whether the user was still active:
+three times per order, for every event. Each API instance now remembers the answer for up to 60 seconds. Four
+databases, same servers, p95 of each 40-second run:
+
+| Orders/s | Asking every time | Remembering |
+| --- | --- | --- |
+| 800 | 253, 217 ms | 111 ms |
+| 900 | 7.3, 11.1, 6.6, 0.5 s | 141, 193, 152, 156 ms |
+| 1,000 | 9.5, 10.0, 12.6 s | 240 ms, 4.8 s, 301 ms, 245 ms |
+
+So four databases now do 900/s reliably within the target, and 1,000/s is the edge. The table of 1, 2 and 4
+databases above was measured before this change.
+
+**The most orders/s at any speed did not change:** 1,062 and about 1,120 when asked for 1,200. The control database
+was therefore not what set that ceiling. During the second of those runs the four API servers were 81 to 84% busy,
+so they are the likely limit. Adding API servers would show whether that is right; it has not been tried.
 
 ## What these scripts deliberately do not do
 

@@ -336,8 +336,9 @@ Each step ends with a test, and the next one starts only if it passes.
 | 7. Write-up | What 10,000 orders/s needs at each layer, from the measurements | | Every figure in section 2 is measured or marked as an estimate |
 
 **Step 3 result (2026-12-28).** With databases of 4 cores, 1, 2 and 4 shards sold 200, 400 and 800 orders/s
-within the 300 ms target. At full speed, four did 91% of four times one. The next limit is the control database,
-which every request asks about the user. Details are in [`tests/load/README.md`](../../tests/load/README.md).
+within the 300 ms target. At full speed, four did 91% of four times one. Every request asked the
+control database about the user; remembering the answer for a minute raised four shards to 900/s. The ceiling of
+about 1,100/s did not move and is probably the API servers' CPU. Details are in [`tests/load/README.md`](../../tests/load/README.md).
 
 **Laptop.** Docker has about 4 GB, enough for one SQL Server holding ten or more small databases. That tests
 the logic. It says nothing about speed, because the shards share one machine.
@@ -360,7 +361,7 @@ as the servers allow.
 | 3 | How far is one popular event split? | Open. Recommended: at most 8 slices, with a waiting room |
 | 4 | May the controller delete shards by itself? | Open. Recommended: everything automatic except the final deletion, at first |
 | 5 | Refund one line if one event in a mixed cart is lost? | Open. Recommended: yes, and keep the rest of the order |
-| 6 | Is a minute's delay acceptable when disabling a user? | Open. Recommended: yes; the Phase 1 spec already allows 60 s |
+| 6 | Is a minute's delay acceptable when disabling a user? | **Agreed:** yes |
 
 ## 13. Sources
 

@@ -35,8 +35,8 @@ orders/s needs. Section 12 lists the decisions still open.
       database servers shared a slow one.
 - [x] **Step 3, 1, 2 and 4 shards (2026-12-28).** 200, 400 and 800 orders/s within the target, with databases
       of 4 cores. At full speed four shards do 91% of four times one; the goal was 80%.
-- [ ] **Before going further:** stop asking the control database about the user on every request. That needs
-      decision 6 in section 12 of the design: may a disabled user keep working for up to a minute?
+- [x] **User status remembered for up to 60 seconds in each API instance (2026-12-28).** Four shards went from 800
+      to 900 orders/s within the target. The ceiling stayed at about 1,100/s, probably the API servers' CPU.
 - [ ] **Step 4, orders across shards.**
 
 ### M6 progress
