@@ -132,8 +132,13 @@ internal sealed class PaymentRepository(TicketingDbContext context) : IPaymentRe
     public void Add(Payment payment) => context.Payments.Add(payment);
 
     /// <inheritdoc />
+    /// <remarks>
+    /// <c>FORCESEEK</c> because a new shard starts empty. The first checkout there got a plan that
+    /// reads the whole table, and SQL Server kept it for 56,000 checkouts in a load test.
+    /// </remarks>
     public Task<Payment?> GetByOrderAsync(Guid orderId, CancellationToken cancellationToken) =>
         context.Payments
+            .FromSql($"SELECT * FROM Payments WITH (FORCESEEK) WHERE OrderId = {orderId}")
             // Cross-tenant deliberately, like GetByProviderRefAsync. The reconciler runs in the
             // worker, which has no request and therefore no tenant, so the filter resolves to
             // Guid.Empty and matches nothing. Without this a payment that plainly exists read as
@@ -142,7 +147,7 @@ internal sealed class PaymentRepository(TicketingDbContext context) : IPaymentRe
             // worker's own stale-order scan, never from a client.
             .IgnoreQueryFilters()
             .FirstOrDefaultAsync(
-                p => p.OrderId == orderId && p.Purpose == PaymentPurpose.OrderCheckout,
+                p => p.Purpose == PaymentPurpose.OrderCheckout,
                 cancellationToken);
 
     /// <inheritdoc />
