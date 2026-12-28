@@ -11,6 +11,7 @@ using Ticketing.Api.Observability;
 using Ticketing.Api.RateLimiting;
 using Ticketing.Api.Serialization;
 using Ticketing.Api.Sharding;
+using Ticketing.Api.Startup;
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Orders;
 using Ticketing.Infrastructure;
@@ -84,6 +85,13 @@ try
         kestrel.Limits.MaxRequestBodySize = 1024 * 1024);
 
     builder.Services.AddTicketingSeeding(builder.Configuration);
+
+    builder.Services.AddOptions<WarmUpOptions>()
+        .BindConfiguration(WarmUpOptions.SectionName)
+        .ValidateDataAnnotations()
+        .ValidateOnStart();
+    builder.Services.AddHostedService<WarmUpService>();
+
     builder.Services.AddInfrastructure(builder.Configuration);
 
     var app = builder.Build();

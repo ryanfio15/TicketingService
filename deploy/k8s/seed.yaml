@@ -1,0 +1,16 @@
+# Creates the organization and first venue. First installation only; safe to repeat.
+apiVersion: batch/v1
+kind: Job
+metadata: { name: seed, namespace: ticketing }
+spec:
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: Never
+      nodeSelector: { ticketing/role: services }
+      enableServiceLinks: false
+      containers:
+        - name: seed
+          image: ticketing-api:TAG
+          args: [--seed]
+          envFrom: [{ configMapRef: { name: ticketing-api } }, { secretRef: { name: ticketing } }, { secretRef: { name: ticketing-api } }]

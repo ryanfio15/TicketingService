@@ -1,8 +1,8 @@
 # 0017. IDs name their slice, and an event's catalogue lives on its shard
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-28
-- Deciders: waiting for the maintainer. The scale-out design is agreed; the four departures below are not yet
+- Deciders: maintainer
 
 ## Context
 

@@ -92,6 +92,7 @@ public static class DependencyInjection
         // database at a time, chosen by the ids it is given.
         services.AddSingleton<ShardDirectory>();
         services.AddSingleton<ShardScopes>();
+        services.AddSingleton<ConnectionWarmer>();
         services.AddScoped<ShardSession>();
         services.AddScoped<IShardRouter, ShardRouter>();
         services.AddScoped<ShardFanOut>();

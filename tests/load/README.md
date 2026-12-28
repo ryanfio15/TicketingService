@@ -50,7 +50,8 @@ k6 run tests/load/availability-read.js
 Raise the rate limits for the run, or one test user is refused after 600 reads a minute. Set
 `RateLimiting__Policies__read__PermitLimit` and the same for `cart`, `checkout` and `redeem`.
 
-`SLOT_ID` in `order-commit.js` can be several ids separated by commas, to spread orders over events.
+`SLOT_ID` in `order-commit.js` can be several ids separated by commas, to spread orders over events. If
+they belong to different products, give `TICKET_TYPE_ID` one ticket type for each, in the same order.
 
 ## Results
 
@@ -84,6 +85,34 @@ the data in daily use.
 
 **Still open.** 500 orders/s is the most this hardware can do, so small differences between runs decide
 whether the burst passes. A run on a database that already held 90,000 orders had a p95 of 1.48 s.
+
+### On Kubernetes, one database
+
+FABRIC, 2026-12-28 (`deploy/k8s`): two API pods on their own 8-core servers behind Traefik, and SQL Server on
+16 cores with 8 GB. Runs of 45 to 60 seconds, once each unless noted.
+
+| Measure | Target | Result |
+| --- | --- | --- |
+| Availability reads, 2,000/s | p95 < 50 ms | **Pass:** 3.8 ms |
+| Orders, 200/s | p95 < 300 ms | **Pass:** 67 ms |
+| Orders, 500/s | p95 < 300 ms | **Fail:** median 115 to 137 ms, p95 1.6 to 4.3 s in three runs |
+| Ticket scans, 200/s (refused scans) | p95 < 100 ms | **Pass:** 6 ms |
+| Oversell, 5,000 tries for 1,000 units | 0 oversold | **Pass:** exactly 1,000 held |
+
+**The 500/s failure is the disk.** Orders take about 40 ms until SQL Server writes its changed pages. The disk
+then stops for about 3 seconds and the backlog takes 10 more to clear. This server's disk does about 2,700 small
+writes a second, against 14,600 for the Phase 1 database server. At 200/s the same stalls also appear now and
+then: one longer run had a p95 of 1.03 s.
+
+**What the move to Kubernetes found:**
+
+- A new API pod got a full share of traffic while still opening connections, and its first requests took 4 to
+  21 seconds. It now opens them before it reports ready (`WarmUp`), and the first ones take at most 1.7 s.
+- On an empty database, SQL Server planned the payment lookup as a read of the whole table, and kept that plan
+  for 56,000 checkouts. The query now always uses its index. Every new shard starts empty.
+- Traefik gives every pod an equal share by default, so a pod that falls behind keeps falling behind. It now
+  picks the less busy of two.
+
 ## What these scripts deliberately do not do
 
 **They do not run in CI.** A load test on a shared runner measures the runner, and a threshold

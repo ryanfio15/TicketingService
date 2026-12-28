@@ -27,11 +27,14 @@ orders/s needs. Section 12 lists the decisions still open.
 - [x] **Step 1, routing (2026-12-28).** Events are spread over several databases; IDs say which slice they
       are in and a directory says where the slice is. Configured with `Shards:<name>`; with none, everything
       stays in one database. The four departures from the design are in
-      [ADR 0017](design/adr/0017-ids-name-their-slice-and-events-live-on-shards.md) and wait for the
-      maintainer's confirmation. `ShardedSalesTests` runs the sales flow on three databases, and
+      [ADR 0017](design/adr/0017-ids-name-their-slice-and-events-live-on-shards.md), agreed by the
+      maintainer. `ShardedSalesTests` runs the sales flow on three databases, and
       `TICKETING_TEST_SHARDED=1` runs every other integration test with three.
-- [ ] **Step 2, Kubernetes on FABRIC** with one shard, then **step 3**: 1, 2 and 4 shards, each on its own
-      server. Nothing measured on the laptop says anything about speed, because the shards share a machine.
+- [ ] **Step 2, Kubernetes on FABRIC** with one shard. It runs (`deploy/k8s`), and reads, scans, oversell and
+      200 orders/s match Phase 1. 500 orders/s does not, because this server's disk is about five times slower
+      than Phase 1's. Results and what they found are in `tests/load/README.md`.
+- [ ] **Step 3: 1, 2 and 4 shards.** Waits for better disks. The four database servers are on one FABRIC host and
+      share its disk: together they did under 2,000 small writes a second, less than one alone.
 
 ### M6 progress
 

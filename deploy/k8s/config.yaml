@@ -1,0 +1,16 @@
+# API settings that are not secret.
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: ticketing-api, namespace: ticketing }
+data:
+  ASPNETCORE_ENVIRONMENT: Production
+  Authentication__Authority: https://auth.ticketing.internal/realms/ticketing
+  Authentication__RequireHttpsMetadata: "true"
+  # Requests come from Traefik, which has an address in the pod network.
+  TrustedProxies__Networks__0: 10.42.0.0/16
+  # New pods get traffic as soon as they are ready, so their connections have to be open by then.
+  WarmUp__ConnectionsPerShard: "40"
+  Keycloak__Enabled: "true"
+  Keycloak__BaseUrl: https://auth.ticketing.internal
+  Keycloak__Realm: ticketing
+  Keycloak__AdminClientId: ticketing-admin
