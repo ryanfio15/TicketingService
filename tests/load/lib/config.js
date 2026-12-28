@@ -27,9 +27,12 @@ export function authHeaders(extra) {
 
 // A fresh idempotency key per request. The API requires one on every cart and checkout POST, and
 // reusing one would make the second request a replay of the first -- which would look like a very
-// fast endpoint and measure nothing.
+// fast endpoint and measure nothing. The random part keeps two load machines apart: their users
+// have the same numbers.
+const RUN = Math.random().toString(36).slice(2);
+
 export function idempotencyKey() {
-  return `k6-${__VU}-${__ITER}-${Date.now()}`;
+  return `k6-${RUN}-${__VU}-${__ITER}-${Date.now()}`;
 }
 
 export function requireFixtures(names) {

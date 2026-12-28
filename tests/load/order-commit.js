@@ -62,10 +62,15 @@ export function setup() {
 
 // One slot, or several separated by commas. Every hold on a slot updates the same inventory row, so
 // one slot measures the hottest possible event and several measure the system as a whole.
+// The ticket types are matched to the slots in order; one alone is used for every slot.
 const SLOT_IDS = SLOT_ID.split(',');
+const TICKET_TYPE_IDS = TICKET_TYPE_ID.split(',');
 
 export default function () {
-  const slotId = SLOT_IDS[Math.floor(Math.random() * SLOT_IDS.length)];  const started = Date.now();
+  const index = Math.floor(Math.random() * SLOT_IDS.length);
+  const slotId = SLOT_IDS[index];
+  const ticketTypeId = TICKET_TYPE_IDS[TICKET_TYPE_IDS.length === 1 ? 0 : index];
+  const started = Date.now();
 
   const cart = http.post(
     `${BASE_URL}/api/v1/carts`,
@@ -81,7 +86,7 @@ export default function () {
 
   const item = http.post(
     `${BASE_URL}/api/v1/carts/${cartId}/items`,
-    JSON.stringify({ slotId, ticketTypeId: TICKET_TYPE_ID, quantity: 1 }),
+    JSON.stringify({ slotId, ticketTypeId, quantity: 1 }),
     { headers: authHeaders({ 'Idempotency-Key': idempotencyKey() }), tags: { name: 'hold' } },
   );
 
