@@ -104,6 +104,9 @@ then stops for about 3 seconds and the backlog takes 10 more to clear. This serv
 writes a second, against 14,600 for the Phase 1 database server. At 200/s the same stalls also appear now and
 then: one longer run had a p95 of 1.03 s.
 
+**Repeated on faster disks** (CERN site, 11,000 to 14,000 writes a second, same day): 200/s had a p95 of 61 ms, and
+500/s had 616, 170 and 244 ms in three runs. Kubernetes gives the same results as Phase 1.
+
 **What the move to Kubernetes found:**
 
 - A new API pod got a full share of traffic while still opening connections, and its first requests took 4 to
@@ -112,6 +115,29 @@ then: one longer run had a p95 of 1.03 s.
   for 56,000 checkouts. The query now always uses its index. Every new shard starts empty.
 - Traefik gives every pod an equal share by default, so a pod that falls behind keeps falling behind. It now
   picks the less busy of two.
+
+### 1, 2 and 4 databases
+
+CERN site, 2026-12-28: 20 events spread evenly, four API servers (8 cores each), each database on its own
+machine. **Every database was limited to 4 of its 16 cores,** so that the databases and not the API servers were
+the limit. 40-second runs; one per row, two for four databases.
+
+| Databases | Most orders/s with p95 < 300 ms | Next rate tried, and its p95 | Most orders/s at any speed |
+| --- | --- | --- | --- |
+| 1 | 200 (176 ms) | 250 (445 ms) | 298 |
+| 2 | 400 (212 ms) | 500 (3.4 s) | 591 (99% of 2 times one) |
+| 4 | 800 (253 and 217 ms) | 900 (7.3 s) | 1,080 and 1,096 (91 to 92% of 4 times one) |
+
+Afterwards all four databases were checked, after 113,434 orders: no unit oversold, no counter off, no order without
+its payment.
+
+With all 16 cores, one database did 500/s within the target and about 700/s at most. Two did 800/s within the
+target, with one API server idle by mistake. Four could not be measured this way: the API servers ran out of CPU
+at about 1,070/s.
+
+**The next limit is the control database.** Every request, for any event, first asks it whether the user is still
+active: 472,329 times for about 157,000 orders. Four databases never passed 1,100/s, even when neither they nor
+the API servers were fully busy. This is the likely reason, but it has not been proven by removing it.
 
 ## What these scripts deliberately do not do
 

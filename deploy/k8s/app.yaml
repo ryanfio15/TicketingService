@@ -20,7 +20,9 @@ spec:
       nodeSelector: { ticketing/role: api }
       enableServiceLinks: false
       topologySpreadConstraints:
-        - { maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: { matchLabels: { app: api } } }
+        # Counts only pods of the same version. Counting the old ones too left a server without any after
+        # an update.
+        - { maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: DoNotSchedule, nodeTaintsPolicy: Honor, matchLabelKeys: [pod-template-hash], labelSelector: { matchLabels: { app: api } } }
       hostAliases: [{ ip: 192.168.50.10, hostnames: [auth.ticketing.internal] }]
       terminationGracePeriodSeconds: 45
       containers:
