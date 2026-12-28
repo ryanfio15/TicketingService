@@ -414,7 +414,7 @@ A purchase moves cart → hold → payment → confirmation. Payment happens at 
 
 ### Happy path
 
-1. **Create cart:** `POST /carts` with an `Idempotency-Key`. The cart is bound to the caller's channel.
+1. **Create cart:** `POST /carts` with an `Idempotency-Key`, and the `slotId` it is for when data is split over several databases (ADR 0017). The cart is bound to the caller's channel.
 2. **Add items:** `POST /carts/{id}/items` prices the line and places a hold (section 6). The cart lives as long as its holds.
 3. **Checkout:** `POST /carts/{id}/checkout` checks every hold is still active and reprices (`409 PRICE_CHANGED` if the total moved). In **one database transaction** it then creates the Order (`PendingPayment`) and its OrderLines with frozen prices, and extends the holds to 15 minutes.
 4. **Payment intent:** after that commit, the API asks the provider for a payment intent, using the order ID as the provider's idempotency key. It returns `202` with the provider's client secret.
