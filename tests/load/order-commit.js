@@ -69,7 +69,7 @@ export default function () {
 
   const cart = http.post(
     `${BASE_URL}/api/v1/carts`,
-    JSON.stringify({}),
+    JSON.stringify({ slotId }),
     { headers: authHeaders({ 'Idempotency-Key': idempotencyKey() }), tags: { name: 'cart' } },
   );
 
