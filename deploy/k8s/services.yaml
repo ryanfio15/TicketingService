@@ -1,0 +1,92 @@
+# Redis, RabbitMQ and Keycloak: one of each, for the testbed. Not highly available.
+apiVersion: v1
+kind: Service
+metadata: { name: redis, namespace: ticketing }
+spec: { selector: { app: redis }, ports: [{ port: 6379 }] }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: redis, namespace: ticketing }
+spec:
+  serviceName: redis
+  replicas: 1
+  selector: { matchLabels: { app: redis } }
+  template:
+    metadata: { labels: { app: redis } }
+    spec:
+      nodeSelector: { ticketing/role: services }
+      containers:
+        - name: redis
+          image: redis:7.4-alpine
+          args: [redis-server, /config/redis.conf]
+          ports: [{ containerPort: 6379 }]
+          resources: { requests: { cpu: 500m, memory: 256Mi } }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: config, mountPath: /config, readOnly: true }
+      volumes: [{ name: config, secret: { secretName: redis-config } }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 5Gi } } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: rabbitmq, namespace: ticketing }
+spec: { selector: { app: rabbitmq }, ports: [{ port: 5672 }] }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: rabbitmq, namespace: ticketing }
+spec:
+  serviceName: rabbitmq
+  replicas: 1
+  selector: { matchLabels: { app: rabbitmq } }
+  template:
+    metadata: { labels: { app: rabbitmq } }
+    spec:
+      nodeSelector: { ticketing/role: services }
+      enableServiceLinks: false
+      containers:
+        - name: rabbitmq
+          image: rabbitmq:4-management-alpine
+          envFrom: [{ secretRef: { name: rabbitmq } }]
+          ports: [{ containerPort: 5672 }]
+          resources: { requests: { cpu: 500m, memory: 512Mi } }
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/rabbitmq }
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 5Gi } } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: keycloak, namespace: ticketing }
+spec: { selector: { app: keycloak }, ports: [{ port: 8080 }] }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: keycloak, namespace: ticketing }
+spec:
+  serviceName: keycloak
+  replicas: 1
+  selector: { matchLabels: { app: keycloak } }
+  template:
+    metadata: { labels: { app: keycloak } }
+    spec:
+      nodeSelector: { ticketing/role: services }
+      enableServiceLinks: false
+      securityContext: { fsGroup: 1000 }
+      containers:
+        - name: keycloak
+          image: quay.io/keycloak/keycloak:26.4
+          args: [start, --import-realm]
+          envFrom: [{ secretRef: { name: keycloak } }]
+          ports: [{ containerPort: 8080 }]
+          resources: { requests: { cpu: 500m, memory: 1Gi } }
+          volumeMounts:
+            - { name: data, mountPath: /opt/keycloak/data/h2 }
+            - { name: realm, mountPath: /opt/keycloak/data/import, readOnly: true }
+      volumes: [{ name: realm, secret: { secretName: keycloak-realm } }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 5Gi } } }

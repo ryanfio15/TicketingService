@@ -1,0 +1,47 @@
+# One SQL Server per shard, each alone on its own server: sql-0 is the first database (the control
+# database), sql-1 the second, and so on. More shards: raise replicas, then run migrate.yaml for each.
+# Never lower replicas below a shard that has events.
+apiVersion: v1
+kind: Service
+metadata: { name: sql, namespace: ticketing }
+spec: { clusterIP: None, selector: { app: sql }, ports: [{ port: 1433 }] }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: sql, namespace: ticketing }
+spec:
+  serviceName: sql
+  replicas: 1
+  podManagementPolicy: Parallel
+  selector: { matchLabels: { app: sql } }
+  template:
+    metadata: { labels: { app: sql } }
+    spec:
+      nodeSelector: { ticketing/role: sql }
+      tolerations: [{ key: ticketing/role, value: sql, effect: NoSchedule }]
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - { labelSelector: { matchLabels: { app: sql } }, topologyKey: kubernetes.io/hostname }
+      terminationGracePeriodSeconds: 60
+      securityContext: { fsGroup: 10001 }
+      containers:
+        - name: sql
+          image: mcr.microsoft.com/mssql/server:2022-latest
+          env:
+            - { name: ACCEPT_EULA, value: "Y" }
+            - { name: MSSQL_PID, value: Developer }
+            # Of the server's 8 GB.
+            - { name: MSSQL_MEMORY_LIMIT_MB, value: "6500" }
+            - { name: MSSQL_SA_PASSWORD, valueFrom: { secretKeyRef: { name: sql-admin, key: password } } }
+          ports: [{ containerPort: 1433 }]
+          # No limits: the server belongs to this pod.
+          resources: { requests: { cpu: "12", memory: 5Gi } }
+          readinessProbe:
+            exec: { command: [/bin/bash, -c, '/opt/mssql-tools18/bin/sqlcmd -C -b -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -Q "SELECT 1"'] }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          volumeMounts: [{ name: data, mountPath: /var/opt/mssql }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 60Gi } } }

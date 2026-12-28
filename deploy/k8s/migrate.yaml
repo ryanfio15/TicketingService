@@ -1,0 +1,41 @@
+# Brings one shard's schema up to date and gives the application its login. Replace SHARD with the
+# number of the sql pod and TAG with the image version. Safe to repeat.
+apiVersion: batch/v1
+kind: Job
+metadata: { name: migrate-SHARD, namespace: ticketing }
+spec:
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: Never
+      nodeSelector: { ticketing/role: services }
+      initContainers:
+        - name: migrate
+          image: ticketing-migrate:TAG
+          workingDir: /tmp
+          env:
+            - { name: SA_PASSWORD, valueFrom: { secretKeyRef: { name: sql-admin, key: password } } }
+            - name: ConnectionStrings__Ticketing
+              value: Server=sql-SHARD.sql,1433;Database=Ticketing;User Id=sa;Password=$(SA_PASSWORD);Encrypt=True;TrustServerCertificate=True
+      containers:
+        - name: login
+          image: mcr.microsoft.com/mssql/server:2022-latest
+          env:
+            - { name: SQLCMDPASSWORD, valueFrom: { secretKeyRef: { name: sql-admin, key: password } } }
+            - { name: APP_PASSWORD, valueFrom: { secretKeyRef: { name: sql-app, key: password } } }
+          command:
+            - /opt/mssql-tools18/bin/sqlcmd
+            - -C
+            - -b
+            - -S
+            - sql-SHARD.sql
+            - -U
+            - sa
+            - -d
+            - Ticketing
+            - -Q
+            - |
+              IF SUSER_ID('ticketing_app') IS NULL CREATE LOGIN ticketing_app WITH PASSWORD = '$(APP_PASSWORD)';
+              IF USER_ID('ticketing_app') IS NULL CREATE USER ticketing_app FOR LOGIN ticketing_app;
+              ALTER ROLE db_datareader ADD MEMBER ticketing_app;
+              ALTER ROLE db_datawriter ADD MEMBER ticketing_app;
