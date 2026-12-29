@@ -359,4 +359,19 @@ public interface IInventoryRepository
         Guid holdId,
         Guid organizationId,
         CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Returns sold units like <see cref="ReturnSoldUnitsAsync"/>, inside the transaction the unit of work
+    /// has open. A unit is then never back on sale while its ticket is still valid.
+    /// </summary>
+    /// <param name="holdId">The hold on the order line the units were sold on.</param>
+    /// <param name="organizationId">Owning tenant.</param>
+    /// <param name="quantity">How many units to return.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>True when the units were returned.</returns>
+    Task<bool> ReturnSoldUnitsInTransactionAsync(
+        Guid holdId,
+        Guid organizationId,
+        int quantity,
+        CancellationToken cancellationToken);
 }

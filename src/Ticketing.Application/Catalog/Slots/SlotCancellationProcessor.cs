@@ -163,8 +163,6 @@ public sealed class SlotCancellationProcessor(
                 EventAudience.Sale(ordersById.GetValueOrDefault(ticket.OrderId)?.ChannelId));
         }
 
-        await ReturnUnitsAsync(cancellation, voided, ordersById, cancellationToken).ConfigureAwait(false);
-
         var prepared = await PrepareRefundsAsync(voided, ordersById, cancellationToken)
             .ConfigureAwait(false);
 
@@ -172,7 +170,11 @@ public sealed class SlotCancellationProcessor(
         // goes in now, because that part is done whatever the provider says next; the refund
         // counts wait until the calls have actually been made.
         cancellation.RecordBatch(voided.Count, refundedOrders: 0, failedRefunds: 0);
-        await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await unitOfWork
+            .SaveChangesAsync(
+                token => ReturnUnitsAsync(cancellation, voided, ordersById, token),
+                cancellationToken)
+            .ConfigureAwait(false);
 
         var failed = await SettleAsync(prepared, cancellationToken).ConfigureAwait(false);
 
@@ -361,7 +363,7 @@ public sealed class SlotCancellationProcessor(
             }
 
             await inventory
-                .ReturnSoldUnitsAsync(
+                .ReturnSoldUnitsInTransactionAsync(
                     line.HoldId,
                     cancellation.OrganizationId,
                     group.Count(),

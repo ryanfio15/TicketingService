@@ -62,6 +62,12 @@ public sealed class VoidService(
             return Result<TicketResponse>.Failure(TicketErrors.NotFound);
         }
 
+        if (ticket.Status == TicketStatus.Voided)
+        {
+            // Done before. Going on would give its unit back a second time.
+            return Result<TicketResponse>.Success(TicketMapping.ToResponse(ticket));
+        }
+
         var reason = string.IsNullOrWhiteSpace(request.Notes)
             ? reasonCode.ToString()
             : $"{reasonCode}: {request.Notes.Trim()}";
@@ -78,7 +84,6 @@ public sealed class VoidService(
         // slot is still ahead is the useful default -- a withdrawn admission that leaves its seat
         // unsellable costs the venue the seat twice.
         var order = await orders.GetAsync(ticket.OrderId, cancellationToken).ConfigureAwait(false);
-        await ReturnUnitAsync(ticket, order, cancellationToken).ConfigureAwait(false);
 
         // The maintainer's M4 decision, finally wired up: a void returns the promo-code use, a
         // refund does not. A void means the sale never really happened, so the campaign should
@@ -104,7 +109,11 @@ public sealed class VoidService(
             "Voided",
             after: TicketEvent(ticket, reasonCode, voidedAt));
 
-        await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await unitOfWork
+            .SaveChangesAsync(
+                token => ReturnUnitAsync(ticket, order, token),
+                cancellationToken)
+            .ConfigureAwait(false);
 
         return Result<TicketResponse>.Success(TicketMapping.ToResponse(ticket));
     }
@@ -123,7 +132,7 @@ public sealed class VoidService(
         }
 
         await inventory
-            .ReturnSoldUnitsAsync(line.HoldId, ticket.OrganizationId, 1, cancellationToken)
+            .ReturnSoldUnitsInTransactionAsync(line.HoldId, ticket.OrganizationId, 1, cancellationToken)
             .ConfigureAwait(false);
     }
 

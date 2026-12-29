@@ -90,6 +90,13 @@ public sealed class RefundService(
             return Result<RefundResponse>.Failure(TicketErrors.AlreadyRedeemed);
         }
 
+        if (selected.Exists(t => t.Status != TicketStatus.Issued))
+        {
+            // Marking a refunded ticket again changes nothing, so without this its money would be
+            // returned a second time out of what was paid for the order's other tickets.
+            return Result<RefundResponse>.Failure(TicketErrors.NotRefundable);
+        }
+
         var policy = await ResolvePolicyAsync(order, selected, cancellationToken)
             .ConfigureAwait(false);
 
@@ -154,8 +161,11 @@ public sealed class RefundService(
             after: RefundEvent(refund.Value, order));
 
         // Step one commits: tickets invalid, inventory returned, refund Pending, event queued.
-        await ReturnInventoryAsync(order, selected, cancellationToken).ConfigureAwait(false);
-        await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await unitOfWork
+            .SaveChangesAsync(
+                token => ReturnInventoryAsync(order, selected, token),
+                cancellationToken)
+            .ConfigureAwait(false);
 
         // Steps two and three. Deliberately after the commit, for the same reason checkout asks
         // for its payment intent after committing the order: a provider call inside the
@@ -245,7 +255,7 @@ public sealed class RefundService(
             }
 
             await inventory
-                .ReturnSoldUnitsAsync(
+                .ReturnSoldUnitsInTransactionAsync(
                     line.HoldId,
                     order.OrganizationId,
                     units,

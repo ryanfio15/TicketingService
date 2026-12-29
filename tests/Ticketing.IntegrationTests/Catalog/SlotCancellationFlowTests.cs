@@ -304,6 +304,30 @@ public sealed class SlotCancellationFlowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task CleanUp_WhenAnOrderIsPaidAfterwards_RefundsThatOneToo()
+    {
+        // Checked out before the cancellation, paid after everything had been cleaned up.
+        using var client = CreateClient(Roles.ProductManager);
+        using var buyer = CreateClient(Roles.Support);
+        var orderId = await CheckOutAsync(buyer, quantity: 1);
+
+        await CancelAsync(client, "Storm damage");
+        (await ProcessAsync(batchSize: 100)).Finished.ShouldBeTrue();
+
+        await PayAsync(orderId);
+        await ProcessAsync(batchSize: 100);
+
+        await using var context = _fixture.CreateContext(Tenant());
+        (await context.Tickets.AsNoTracking().SingleAsync(t => t.OrderId == orderId, Token))
+            .Status.ShouldBe(TicketStatus.Voided);
+        (await context.Orders.AsNoTracking().SingleAsync(o => o.Id == orderId, Token))
+            .Status.ShouldBe(OrderStatus.Refunded);
+        (await context.InventoryPools.AsNoTracking().SingleAsync(p => p.SlotId == _slotId, Token))
+            .Sold.ShouldBe(0);
+        (await ReadProgressAsync(client)).Status.ShouldBe(SlotCancellationStatus.Completed);
+    }
+
+    [Fact]
     public async Task CleanUp_SkipsAnOrderASupportAgentAlreadyRefunded()
     {
         // The race worth covering: a support agent refunds in full while the cancellation is
@@ -420,11 +444,25 @@ public sealed class SlotCancellationFlowTests : IAsyncLifetime
     private async Task<Purchase> BuyAsync(int quantity)
     {
         using var buyer = CreateClient(Roles.Support);
+        var orderId = await CheckOutAsync(buyer, quantity);
+        await PayAsync(orderId);
 
+        var tickets = await buyer.GetTicketingJsonAsync<IReadOnlyList<TicketResponse>>(
+            $"/api/v1/orders/{orderId}/tickets", Token);
+
+        return new Purchase(orderId, [.. tickets!.Select(t => t.Id)]);
+    }
+
+    private async Task<Guid> CheckOutAsync(HttpClient buyer, int quantity)
+    {
         var cart = await CheckoutHelper.CreateCartAsync(buyer, Token);
         await CheckoutHelper.AddItemAsync(buyer, cart, _slotId, _adultId, quantity, Token);
-        var orderId = await CheckoutHelper.CheckoutAsync(buyer, cart, Token);
 
+        return await CheckoutHelper.CheckoutAsync(buyer, cart, Token);
+    }
+
+    private async Task PayAsync(Guid orderId)
+    {
         string providerRef;
 
         await using (var context = _fixture.CreateContext(Tenant()))
@@ -438,23 +476,16 @@ public sealed class SlotCancellationFlowTests : IAsyncLifetime
         var body = FakePaymentGateway.WebhookBodyFor(
             providerRef, "evt_" + Guid.CreateVersion7().ToString("N"));
 
-        using (var anonymous = _factory.CreateClient())
-        using (var request = new HttpRequestMessage(
+        using var anonymous = _factory.CreateClient();
+        using var request = new HttpRequestMessage(
             HttpMethod.Post, "/api/v1/webhooks/payments/fake")
         {
             Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json"),
-        })
-        {
-            request.Headers.Add(FakePaymentGateway.SignatureHeader, FakePaymentGateway.Sign(body));
+        };
+        request.Headers.Add(FakePaymentGateway.SignatureHeader, FakePaymentGateway.Sign(body));
 
-            using var response = await anonymous.SendAsync(request, Token);
-            response.StatusCode.ShouldBe(HttpStatusCode.OK);
-        }
-
-        var tickets = await buyer.GetTicketingJsonAsync<IReadOnlyList<TicketResponse>>(
-            $"/api/v1/orders/{orderId}/tickets", Token);
-
-        return new Purchase(orderId, [.. tickets!.Select(t => t.Id)]);
+        using var response = await anonymous.SendAsync(request, Token);
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
     }
 
     private sealed record Purchase(Guid OrderId, IReadOnlyList<Guid> TicketIds);

@@ -1,5 +1,6 @@
 using Ticketing.Application.Catalog.Slots;
 using Ticketing.Application.Sharding;
+using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Orders;
 using Ticketing.Domain.Tickets;
 
@@ -25,7 +26,11 @@ namespace Ticketing.Application.Tickets;
 /// </remarks>
 /// <param name="tickets">Ticket persistence.</param>
 /// <param name="slots">Slot lookup, for the entry window.</param>
-public sealed class TicketIssuer(ITicketRepository tickets, ISlotRepository slots)
+/// <param name="cancellations">Clean-ups of cancelled slots, which take back what is issued too late.</param>
+public sealed class TicketIssuer(
+    ITicketRepository tickets,
+    ISlotRepository slots,
+    ISlotCancellationRepository cancellations)
 {
     /// <summary>
     /// How long before a slot starts its tickets become valid.
@@ -130,6 +135,17 @@ public sealed class TicketIssuer(ITicketRepository tickets, ISlotRepository slot
 
                 tickets.Add(ticket.Value);
                 issued.Add(ticket.Value);
+            }
+
+            if (slot.Status == SlotStatus.Cancelled)
+            {
+                // Paid while the slot was being cancelled. The clean-up's own row changes with this, so
+                // it cannot finish at the same moment without seeing these tickets.
+                var cancellation = await cancellations
+                    .FindBySlotCrossTenantAsync(line.SlotId, cancellationToken)
+                    .ConfigureAwait(false);
+
+                cancellation?.AddLateTickets(line.Quantity);
             }
         }
 

@@ -86,6 +86,27 @@ public sealed class RefundFlowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Refund_OfATicketAlreadyRefunded_IsRefused()
+    {
+        // The other ticket's money is still there, so nothing but the ticket itself says no.
+        using var client = CreateClient(Roles.Finance);
+        var (orderId, ticketIds) = await BuyAsync(client, quantity: 2);
+        await RefundAsync(client, orderId, [ticketIds[0]]);
+
+        using var again = await PostRefundAsync(client, orderId, [ticketIds[0]], "a second time");
+
+        again.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        var problem = await again.Content.ReadFromJsonAsync<ProblemDocument>(Token);
+        problem!.Code.ShouldBe(TicketErrors.NotRefundable.Code);
+
+        await using var context = _fixture.CreateContext(Tenant());
+        (await context.Orders.AsNoTracking().SingleAsync(o => o.Id == orderId, Token))
+            .RefundedAmount.ShouldBe(25.00m);
+        (await context.InventoryPools.AsNoTracking().SingleAsync(p => p.SlotId == _slotId, Token))
+            .Sold.ShouldBe(1, "the other ticket is still valid");
+    }
+
+    [Fact]
     public async Task Refund_EveryTicket_MarksTheOrderRefunded()
     {
         using var client = CreateClient(Roles.Finance);
