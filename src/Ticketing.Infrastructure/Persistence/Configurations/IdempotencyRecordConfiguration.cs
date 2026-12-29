@@ -23,7 +23,12 @@ internal sealed class IdempotencyRecordConfiguration : IEntityTypeConfiguration<
 
         builder.Property(r => r.Status).IsRequired().HasConversion<int>();
         builder.Property(r => r.ResponseCode);
-        builder.Property(r => r.ResponseBody).HasColumnType("nvarchar(max)");
+
+        // Compressed: these bodies were most of the database (ADR 0018). DECOMPRESS reads them in SQL.
+        builder.Property(r => r.ResponseBody)
+            .HasColumnType("varbinary(max)")
+            .HasConversion(body => Gzip.Compress(body!), bytes => Gzip.Decompress(bytes));
+
         builder.Property(r => r.CreatedAt).IsRequired();
 
         // Unique on (ClientId, Key): the race between two concurrent retries of the same
@@ -31,9 +36,11 @@ internal sealed class IdempotencyRecordConfiguration : IEntityTypeConfiguration<
         // read-then-write in C# (spec section 13).
         builder.HasIndex(r => new { r.ClientId, r.Key })
             .IsUnique()
-            .HasDatabaseName("UX_IdempotencyRecords_Client_Key");
+            .HasDatabaseName("UX_IdempotencyRecords_Client_Key")
+            .UseDataCompression(DataCompressionType.Page);
 
-        // Supports the hourly purge of records older than 24 hours.
-        builder.HasIndex(r => r.CreatedAt);
+        // Lets the purge find both kinds of old record without reading the table. Partitioned like the
+        // table, which this model cannot express either.
+        builder.HasIndex(r => new { r.Status, r.CreatedAt });
     }
 }

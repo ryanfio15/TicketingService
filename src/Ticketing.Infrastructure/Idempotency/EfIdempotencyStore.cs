@@ -113,16 +113,33 @@ internal sealed class EfIdempotencyStore(
         int batchSize,
         CancellationToken cancellationToken)
     {
-        // Cross-tenant: the purge is the worker's housekeeping, not anybody's request, so it
-        // ignores the query filter deliberately and says so here.
-        return await context.IdempotencyRecords
-            .IgnoreQueryFilters()
-            .Where(r => (r.Status == IdempotencyStatus.Completed && r.CreatedAt < completedBefore)
-                || (r.Status == IdempotencyStatus.InProgress && r.CreatedAt < inProgressBefore))
-            .Take(batchSize)
-            .ExecuteDeleteAsync(cancellationToken)
+        // Two statements, because one that asks for either kind reads the whole table (ADR 0018).
+        var completed = await DeleteAsync(
+            IdempotencyStatus.Completed, completedBefore, batchSize, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (completed == batchSize)
+        {
+            return completed;
+        }
+
+        return completed + await DeleteAsync(
+            IdempotencyStatus.InProgress, inProgressBefore, batchSize - completed, cancellationToken)
             .ConfigureAwait(false);
     }
+
+    // Cross-tenant: the purge is the worker's housekeeping, not anybody's request, so it ignores the
+    // query filter deliberately and says so here.
+    private Task<int> DeleteAsync(
+        IdempotencyStatus status,
+        DateTimeOffset before,
+        int limit,
+        CancellationToken cancellationToken) =>
+        context.IdempotencyRecords
+            .IgnoreQueryFilters()
+            .Where(r => r.Status == status && r.CreatedAt < before)
+            .Take(limit)
+            .ExecuteDeleteAsync(cancellationToken);
 
     private static bool IsDuplicate(DbUpdateException exception) =>
         exception.InnerException is SqlException sql
