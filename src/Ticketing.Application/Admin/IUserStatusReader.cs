@@ -33,8 +33,8 @@ public enum UserAccessStatus
 /// <remarks>
 /// Deliberately separate from <see cref="IAppUserRepository"/>. This runs on every authorized
 /// request, so it is a projection to one column with no tracking and no role join, and it must
-/// not pull the write-side aggregate into the request pipeline. Keeping it a narrow port is also
-/// what lets M4 wrap it in the spec's 60-second cache without the authorization code changing.
+/// not pull the write-side aggregate into the request pipeline. Answers may be up to 60 seconds old
+/// (spec section 13).
 /// </remarks>
 public interface IUserStatusReader
 {
@@ -47,4 +47,11 @@ public interface IUserStatusReader
     /// filter hides them.
     /// </returns>
     Task<UserAccessStatus> GetStatusAsync(string subject, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Drops what this instance remembers about a subject. Call it after changing their status, so the
+    /// change applies here at once. Other instances notice within 60 seconds.
+    /// </summary>
+    /// <param name="subject">The provider's <c>sub</c> claim.</param>
+    void Forget(string subject);
 }
