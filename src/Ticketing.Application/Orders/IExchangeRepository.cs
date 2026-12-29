@@ -9,6 +9,10 @@ public interface IExchangeRepository
     /// <param name="exchange">The exchange to add.</param>
     void Add(Exchange exchange);
 
+    /// <summary>Makes the next commit fail if another process saved the exchange since it was loaded.</summary>
+    /// <param name="exchange">A tracked exchange that may have no change of its own.</param>
+    void MarkChanged(Exchange exchange);
+
     /// <summary>Loads one exchange for the caller's organization.</summary>
     /// <param name="id">The exchange id.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
@@ -33,6 +37,8 @@ public interface IExchangeRepository
     /// <remarks>
     /// Cross-tenant, like every other worker scan. An exchange nobody pays for holds units on the
     /// target slot, so leaving it would make those seats unsellable for as long as the row exists.
+    /// Leaves out orders with unfinished tasks: an exchange that is being carried out is not waiting for
+    /// payment, and must not be given up.
     /// </remarks>
     Task<IReadOnlyList<Exchange>> ListStaleAwaitingPaymentAsync(
         DateTimeOffset awaitingSince,

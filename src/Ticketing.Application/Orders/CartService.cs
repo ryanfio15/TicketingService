@@ -20,7 +20,8 @@ namespace Ticketing.Application.Orders;
 /// <param name="inventory">Hold placement and release.</param>
 /// <param name="quotes">Pricing, so a line can show a price when it is added.</param>
 /// <param name="slots">Checks the slot a cart is opened for.</param>
-/// <param name="router">Finds the database holding what is asked for.</param>
+/// <param name="router">Says which events are on the cart's database.</param>
+/// <param name="shards">Reaches the others.</param>
 /// <param name="unitOfWork">Commit point.</param>
 /// <param name="tenantContext">The organization and channel the caller acts for.</param>
 /// <param name="timeProvider">The clock.</param>
@@ -31,6 +32,7 @@ public sealed class CartService(
     QuoteService quotes,
     ISlotRepository slots,
     IShardRouter router,
+    IShardRunner shards,
     IUnitOfWork unitOfWork,
     ITenantContext tenantContext,
     TimeProvider timeProvider)
@@ -137,12 +139,6 @@ public sealed class CartService(
             return Result<CartResponse>.Failure(CartErrors.NotOpen);
         }
 
-        // The hold and the cart line are one sale, and a sale stays inside one database.
-        if (!await router.IsHereAsync(request.SlotId, cancellationToken).ConfigureAwait(false))
-        {
-            return Result<CartResponse>.Failure(CartErrors.SlotElsewhere);
-        }
-
         // The channel's per-order cap, checked against the basket this line would make rather
         // than against the line alone, and from the cart's own channel rather than the caller's
         // claim: the cart bound its channel when it opened, and that is what it will be checked
@@ -181,10 +177,12 @@ public sealed class CartService(
             return Result<CartResponse>.Failure(quote.Error);
         }
 
-        var hold = await inventory
-            .PlaceHoldAsync(
+        // On the event's own database, which need not be the cart's. An order for both is put together
+        // after it is paid (ADR 0019).
+        var hold = await NearEventAsync(
                 request.SlotId,
-                new PlaceHoldRequest(request.TicketTypeId, request.Quantity),
+                (there, token) => there.PlaceHoldAsync(
+                    request.SlotId, new PlaceHoldRequest(request.TicketTypeId, request.Quantity), token),
                 cancellationToken)
             .ConfigureAwait(false);
 
@@ -207,7 +205,7 @@ public sealed class CartService(
         {
             // The cart refused the line after the units were taken, so give them straight back
             // rather than leaving the sweep to notice in fifteen seconds.
-            await inventory.ReleaseHoldAsync(hold.Value.Id, cancellationToken).ConfigureAwait(false);
+            await ReleaseAsync(request.SlotId, hold.Value.Id, cancellationToken).ConfigureAwait(false);
 
             return Result<CartResponse>.Failure(added.Error);
         }
@@ -246,12 +244,34 @@ public sealed class CartService(
 
         await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
-        await inventory
-            .ReleaseHoldAsync(removed.Value.HoldId, cancellationToken)
-            .ConfigureAwait(false);
+        await ReleaseAsync(removed.Value.SlotId, removed.Value.HoldId, cancellationToken).ConfigureAwait(false);
 
         return Result<CartResponse>.Success(ToResponse(cart));
     }
+
+    /// <summary>Gives a hold back, or leaves it to expire when its database cannot be reached.</summary>
+    private async Task ReleaseAsync(Guid slotId, Guid holdId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await NearEventAsync(
+                    slotId, (there, token) => there.ReleaseHoldAsync(holdId, token), cancellationToken)
+                .ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // The cart is already saved, and the hold expires by itself.
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+#pragma warning restore CA1031
+        {
+        }
+    }
+
+    private async Task<T> NearEventAsync<T>(
+        Guid slotId,
+        Func<InventoryService, CancellationToken, Task<T>> work,
+        CancellationToken cancellationToken) =>
+        await router.IsHereAsync(slotId, cancellationToken).ConfigureAwait(false)
+            ? await work(inventory, cancellationToken).ConfigureAwait(false)
+            : await shards.RunNearAsync(slotId, work, cancellationToken).ConfigureAwait(false);
 
     private static CartResponse ToResponse(Cart cart)
     {

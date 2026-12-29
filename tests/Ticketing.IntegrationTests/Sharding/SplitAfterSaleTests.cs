@@ -242,23 +242,6 @@ public sealed class SplitAfterSaleTests(DatabaseFixture fixture) : SplitOrderTes
         (drift.Sold, drift.LiveTickets).ShouldBe((2, 1));
     }
 
-    /// <summary>Repeats a scenario, stopped one point later each time, until nothing stops it any more.</summary>
-    private static async Task AtEveryPointAsync(Func<int, string, Task<bool>> scenario)
-    {
-        var point = 0;
-
-        do
-        {
-            point++;
-            point.ShouldBeLessThan(200, "it should have run out of points by now");
-        }
-        while (await scenario(point, $"killed at point {point}"));
-
-        // Fewer would mean the killer was not in the way of anything.
-        point.ShouldBeGreaterThan(15);
-        TestContext.Current.TestOutputHelper?.WriteLine($"{point - 1} points");
-    }
-
     private async Task CancelAsync(Event sold)
     {
         using var response = await Admin.PostAsJsonAsync(

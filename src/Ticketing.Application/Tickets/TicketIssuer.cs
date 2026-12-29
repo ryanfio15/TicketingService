@@ -84,13 +84,15 @@ public sealed class TicketIssuer(
     /// <param name="lines">Lines whose slots are in this one.</param>
     /// <param name="issuedAt">The confirmation instant.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <param name="replacing">For an exchange, the tickets these replace, one per unit.</param>
     /// <returns>The tickets, staged and not yet saved.</returns>
     public async Task<IReadOnlyList<Ticket>> IssueLinesAsync(
         Guid organizationId,
         Guid orderId,
         IReadOnlyList<SoldLine> lines,
         DateTimeOffset issuedAt,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyList<ReplacedTicket>? replacing = null)
     {
         ArgumentNullException.ThrowIfNull(lines);
 
@@ -123,7 +125,9 @@ public sealed class TicketIssuer(
                     line.TicketTypeId,
                     validFrom,
                     slot.EndsAt,
-                    issuedAt);
+                    issuedAt,
+                    exchangedFromTicketId: replacing?[unit].Id,
+                    id: replacing?[unit].ReplacementId);
 
                 if (ticket.IsFailure)
                 {

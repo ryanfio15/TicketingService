@@ -8,12 +8,14 @@ namespace Ticketing.Application.Sharding;
 /// <param name="tasks">What is left to do.</param>
 /// <param name="sales">Finishes sales.</param>
 /// <param name="refunds">Finishes refunds somebody asked for.</param>
+/// <param name="exchanges">Finishes exchanges.</param>
 /// <param name="cancelledEvents">Finishes refunds for cancelled events.</param>
 public sealed class ShardTaskContinuation(
     IOrderRepository orders,
     IShardTaskRepository tasks,
     SplitOrderService sales,
     SplitRefundService refunds,
+    SplitExchangeService exchanges,
     CancelledEventRefunds cancelledEvents)
 {
     /// <summary>Continues an order's unfinished tasks on the current shard.</summary>
@@ -37,7 +39,13 @@ public sealed class ShardTaskContinuation(
             await refunds.ContinueAsync(order, cancellationToken).ConfigureAwait(false);
         }
 
-        // After the sale, because an order can only be refunded once it is confirmed.
+        if (order is not null && open.Exists(SplitExchangeService.IsOpenStep))
+        {
+            await exchanges.ContinueAllAsync(order, cancellationToken).ConfigureAwait(false);
+        }
+
+        // After the sale, because an order can only be refunded once it is confirmed, and after the
+        // exchanges, because they put a price on their tickets.
         foreach (var task in open.Where(task => task.Kind == ShardTaskKind.RefundCancelled))
         {
             await cancelledEvents.ContinueAsync(task, cancellationToken).ConfigureAwait(false);

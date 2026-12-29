@@ -72,6 +72,13 @@ public sealed class ShardTaskHandler(
             ShardTaskKind.TakeBack => await TakeBackAsync(request, cancellationToken).ConfigureAwait(false),
             ShardTaskKind.RefundCancelled =>
                 await RefundCancelledAsync(request, cancellationToken).ConfigureAwait(false),
+            ShardTaskKind.TakeUnits => await TakeUnitsAsync(request, cancellationToken).ConfigureAwait(false),
+            ShardTaskKind.GiveUpTickets =>
+                await GiveUpTicketsAsync(request, cancellationToken).ConfigureAwait(false),
+            ShardTaskKind.IssueReplacements =>
+                await IssueReplacementsAsync(request, cancellationToken).ConfigureAwait(false),
+            ShardTaskKind.ReturnUnits =>
+                await ReturnUnitsAsync(request, cancellationToken).ConfigureAwait(false),
             _ => throw new InvalidOperationException($"Unknown task kind '{request.Kind}'."),
         };
     }
@@ -85,6 +92,7 @@ public sealed class ShardTaskHandler(
             .OrderBy(line => line.SlotId)
             .ThenBy(line => line.HoldId)
             .ToList();
+        var holds = lines.ConvertAll(line => line.HoldId);
 
         await ticketIssuer
             .IssueLinesAsync(
@@ -98,25 +106,28 @@ public sealed class ShardTaskHandler(
         var sold = await tasks
             .CommitAsync(
                 Receipt(request, ShardTaskOutcome.Done),
-                token => ConvertAllAsync(request, lines, token),
+                token => ConvertAllAsync(request, holds, token),
                 cancellationToken)
             .ConfigureAwait(false);
 
-        if (sold is not null)
-        {
-            return sold.Outcome;
-        }
-
         // At least one hold is gone, so the whole event is refused and the rest goes back on sale.
+        return sold?.Outcome ?? await RefuseSaleAsync(request, holds, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<ShardTaskOutcome> RefuseSaleAsync(
+        ShardTaskRequest request,
+        IReadOnlyList<Guid> holdIds,
+        CancellationToken cancellationToken)
+    {
         var refused = await tasks
             .CommitAsync(
                 Receipt(request, ShardTaskOutcome.Refused),
                 async token =>
                 {
-                    foreach (var line in lines)
+                    foreach (var holdId in holdIds)
                     {
                         await inventory
-                            .ReleaseHoldInTransactionAsync(line.HoldId, request.OrganizationId, token)
+                            .ReleaseHoldInTransactionAsync(holdId, request.OrganizationId, token)
                             .ConfigureAwait(false);
                     }
 
@@ -130,16 +141,16 @@ public sealed class ShardTaskHandler(
 
     private async Task<bool> ConvertAllAsync(
         ShardTaskRequest request,
-        List<SoldLine> lines,
+        IReadOnlyList<Guid> holdIds,
         CancellationToken cancellationToken)
     {
-        foreach (var line in lines)
+        foreach (var holdId in holdIds)
         {
             // Compared with the moment of payment, not with now: a buyer who paid in time keeps the
             // units even if this database was down for a while, unless the sweep already took them.
             if (!await inventory
                     .ConvertHoldInTransactionAsync(
-                        line.HoldId, request.OrganizationId, request.CreatedAt, cancellationToken)
+                        holdId, request.OrganizationId, request.CreatedAt, cancellationToken)
                     .ConfigureAwait(false))
             {
                 return false;
@@ -224,8 +235,15 @@ public sealed class ShardTaskHandler(
             return null;
         }
 
-        var refund = cancelledEvents.Stage(
-            order, JsonSerializer.Deserialize<VoidedTickets>(request.Payload)!.Tickets);
+        var voided = JsonSerializer.Deserialize<VoidedTickets>(request.Payload)!.Tickets;
+
+        if (!voided.All(ticket => order.Lines.Any(line => line.Id == ticket.LineId)))
+        {
+            // Issued by an exchange that has not reached the order yet, so their price is not known here.
+            return null;
+        }
+
+        var refund = cancelledEvents.Stage(order, voided);
 
         // Refused: there is nothing to give back.
         return await CommitAsync(
@@ -233,6 +251,113 @@ public sealed class ShardTaskHandler(
                 refund is null ? ShardTaskOutcome.Refused : ShardTaskOutcome.Done,
                 cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    /// <summary>The new units are sold before anything is given up for them.</summary>
+    private async Task<ShardTaskOutcome> TakeUnitsAsync(
+        ShardTaskRequest request,
+        CancellationToken cancellationToken)
+    {
+        Guid[] holds = [JsonSerializer.Deserialize<ReplacedTickets>(request.Payload)!.HoldId];
+
+        var sold = await tasks
+            .CommitAsync(
+                Receipt(request, ShardTaskOutcome.Done),
+                token => ConvertAllAsync(request, holds, token),
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        return sold?.Outcome ?? await RefuseSaleAsync(request, holds, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<ShardTaskOutcome> GiveUpTicketsAsync(
+        ShardTaskRequest request,
+        CancellationToken cancellationToken)
+    {
+        var exchange = JsonSerializer.Deserialize<ReplacedTickets>(request.Payload)!;
+        var ids = exchange.Tickets.Select(ticket => ticket.Id).ToHashSet();
+        var now = timeProvider.GetUtcNow();
+
+        var found = (await tickets
+                .ListByOrderCrossTenantAsync(request.OrderId, cancellationToken)
+                .ConfigureAwait(false))
+            .Where(ticket => ids.Contains(ticket.Id))
+            .ToList();
+
+        // One was used, voided, refunded or exchanged since. All of them stay as they are.
+        if (found.Count != ids.Count || found.Exists(ticket => ticket.CheckExchangeable().IsFailure))
+        {
+            return await CommitAsync(request, ShardTaskOutcome.Refused, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        // A scan at this very moment makes the commit fail, and the next attempt sees it.
+        found.ForEach(ticket => ticket.MarkExchanged(now));
+
+        var holds = exchange.Sold.ToDictionary(line => line.LineId, line => line.HoldId);
+
+        var receipt = await tasks
+            .CommitAsync(
+                Receipt(request, ShardTaskOutcome.Done),
+                async token =>
+                {
+                    foreach (var units in found.GroupBy(t => holds[t.OrderLineId]).OrderBy(units => units.Key))
+                    {
+                        await inventory
+                            .ReturnSoldUnitsInTransactionAsync(
+                                units.Key, request.OrganizationId, units.Count(), token)
+                            .ConfigureAwait(false);
+                    }
+
+                    return true;
+                },
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        return receipt!.Outcome;
+    }
+
+    private async Task<ShardTaskOutcome> IssueReplacementsAsync(
+        ShardTaskRequest request,
+        CancellationToken cancellationToken)
+    {
+        var exchange = JsonSerializer.Deserialize<ReplacedTickets>(request.Payload)!;
+
+        await ticketIssuer
+            .IssueLinesAsync(
+                request.OrganizationId,
+                request.OrderId,
+                [new SoldLine(
+                    exchange.Id,
+                    exchange.SlotId,
+                    exchange.TicketTypeId,
+                    exchange.HoldId,
+                    exchange.Quantity)],
+                timeProvider.GetUtcNow(),
+                cancellationToken,
+                exchange.Tickets)
+            .ConfigureAwait(false);
+
+        return await CommitAsync(request, ShardTaskOutcome.Done, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<ShardTaskOutcome> ReturnUnitsAsync(
+        ShardTaskRequest request,
+        CancellationToken cancellationToken)
+    {
+        var exchange = JsonSerializer.Deserialize<ReplacedTickets>(request.Payload)!;
+
+        var receipt = await tasks
+            .CommitAsync(
+                Receipt(request, ShardTaskOutcome.Done),
+                token => inventory.ReturnSoldUnitsInTransactionAsync(
+                    exchange.HoldId, request.OrganizationId, exchange.Quantity, token),
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        return receipt?.Outcome
+            ?? throw new InvalidOperationException(
+                $"The units of exchange {exchange.ExchangeId} are not counted as sold.");
     }
 
     private async Task<ShardTaskOutcome> CommitAsync(

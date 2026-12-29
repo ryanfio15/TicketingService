@@ -162,6 +162,7 @@ public sealed class Ticket : AggregateRoot
     /// <param name="issuedAt">When issuance happens.</param>
     /// <param name="maxRedemptions">Admissions allowed. At least one.</param>
     /// <param name="exchangedFromTicketId">The ticket replaced, for an exchange.</param>
+    /// <param name="id">The ticket's id, when it was chosen beforehand. Otherwise a new one.</param>
     /// <returns>The ticket, or a validation error.</returns>
     public static Result<Ticket> Issue(
         Guid organizationId,
@@ -173,7 +174,8 @@ public sealed class Ticket : AggregateRoot
         DateTimeOffset validTo,
         DateTimeOffset issuedAt,
         int maxRedemptions = DefaultMaxRedemptions,
-        Guid? exchangedFromTicketId = null)
+        Guid? exchangedFromTicketId = null,
+        Guid? id = null)
     {
         if (organizationId == Guid.Empty)
         {
@@ -208,7 +210,7 @@ public sealed class Ticket : AggregateRoot
         }
 
         return Result<Ticket>.Success(new Ticket(
-            RoutedId.CreateBeside(slotId),
+            id ?? RoutedId.CreateBeside(slotId),
             organizationId,
             orderId,
             orderLineId,

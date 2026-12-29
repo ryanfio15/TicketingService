@@ -287,10 +287,15 @@ public static class ExchangeErrors
         "EXCHANGE_INVALID_STATE",
         "This exchange can no longer change that way.");
 
-    /// <summary>The target slot's stock is in a different database from the order.</summary>
-    public static readonly Error TargetElsewhere = new(
-        "EXCHANGE_TARGET_ELSEWHERE",
-        "These tickets cannot be exchanged for that slot. Refund them and buy the new ones instead.");
+    /// <summary>The tickets are being replaced in other databases.</summary>
+    public static readonly Error InProgress = new(
+        "EXCHANGE_IN_PROGRESS",
+        "The exchange is still being finished. Look at the order's tickets again in a minute.");
+
+    /// <summary>The tickets given up are for events in different databases.</summary>
+    public static readonly Error OneEventAtATime = new(
+        "EXCHANGE_ONE_EVENT_AT_A_TIME",
+        "These tickets are for different events. Exchange the tickets of one event at a time.");
 
     /// <summary>The target slot has no units left.</summary>
     public static readonly Error TargetUnavailable = new(

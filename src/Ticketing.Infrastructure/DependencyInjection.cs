@@ -399,6 +399,9 @@ public static class DependencyInjection
         services.AddScoped<CancelledEventRefunds>();
         services.AddScoped<RefundService>();
         services.AddScoped<IExchangeRepository, ExchangeRepository>();
+        services.AddScoped<ExchangeRecorder>();
+        services.AddScoped<ExchangeTarget>();
+        services.AddScoped<SplitExchangeService>();
         services.AddScoped<ExchangeService>();
         services.AddScoped<ExchangeReconciler>();
 

@@ -103,13 +103,13 @@ internal sealed class ReconciliationRepository(
         // every popular on-sale, which is exactly when nobody can afford a false alarm.
         var cutoff = timeProvider.GetUtcNow();
 
-        // An order in another database left its lines here on the receipt of the sale.
+        // An order in another database left its lines here on the receipt of the sale or exchange.
         var soldFromElsewhere = context.Database.SqlQuery<SoldElsewhere>($"""
             SELECT r.OrderId, line.Id AS LineId, line.HoldId
             FROM   ShardTaskReceipts r
                    CROSS APPLY OPENJSON(r.Payload)
                    WITH (Id uniqueidentifier '$.Id', HoldId uniqueidentifier '$.HoldId') line
-            WHERE  r.Kind = 'Sell'
+            WHERE  r.Kind IN ('Sell', 'IssueReplacements')
               AND  r.Outcome = 'Done'
               AND  NOT EXISTS (SELECT 1 FROM Orders o WHERE o.Id = r.OrderId)
             """);

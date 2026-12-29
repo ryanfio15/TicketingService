@@ -11,8 +11,8 @@ namespace Ticketing.Application.Orders;
 /// An opaque buyer reference, for per-customer limits and support lookups. Optional.
 /// </param>
 /// <param name="SlotId">
-/// The slot the buyer is about to add. Optional, but send it: a cart opened without it can only take
-/// slots kept in the first database, and answers `409 CART_SLOT_ELSEWHERE` for the others.
+/// The slot the buyer is about to add. Optional, but send it: the order is then kept with that event,
+/// which makes paying for it faster when events are spread over several databases.
 /// </param>
 /// <remarks>
 /// The channel is not here: it is bound from the caller's token, so a cart cannot be opened on

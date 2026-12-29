@@ -13,6 +13,17 @@ internal sealed class ExchangeRepository(TicketingDbContext context) : IExchange
     public void Add(Exchange exchange) => context.Exchanges.Add(exchange);
 
     /// <inheritdoc />
+    public void MarkChanged(Exchange exchange)
+    {
+        var entry = context.Entry(exchange);
+
+        if (entry.State == EntityState.Unchanged)
+        {
+            entry.Property(e => e.Status).IsModified = true;
+        }
+    }
+
+    /// <inheritdoc />
     public Task<Exchange?> GetAsync(Guid id, CancellationToken cancellationToken) =>
         context.Exchanges.FirstOrDefaultAsync(e => e.Id == id, cancellationToken);
 
@@ -30,6 +41,8 @@ internal sealed class ExchangeRepository(TicketingDbContext context) : IExchange
         await context.Exchanges
             .IgnoreQueryFilters()
             .Where(e => e.Status == ExchangeStatus.AwaitingPayment && e.CreatedAt < awaitingSince)
+            .Where(e => !context.ShardTasks.IgnoreQueryFilters()
+                .Any(t => t.OrderId == e.OrderId && t.CompletedAt == null))
             .OrderBy(e => e.CreatedAt)
             .Take(limit)
             .ToListAsync(cancellationToken)

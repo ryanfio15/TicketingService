@@ -13,6 +13,18 @@ public enum ShardTaskKind
 
     /// <summary>Refund an order whose tickets were voided because their event was cancelled.</summary>
     RefundCancelled = 3,
+
+    /// <summary>First step of an exchange: sell the new units, without issuing tickets yet.</summary>
+    TakeUnits = 4,
+
+    /// <summary>Second step: take the old tickets back and return their units.</summary>
+    GiveUpTickets = 5,
+
+    /// <summary>Last step: issue the new tickets.</summary>
+    IssueReplacements = 6,
+
+    /// <summary>Instead of the last step, when the old tickets could not be taken back: undo the first.</summary>
+    ReturnUnits = 7,
 }
 
 /// <summary>How a task ended.</summary>

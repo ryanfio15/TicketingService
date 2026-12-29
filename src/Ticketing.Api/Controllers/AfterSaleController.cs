@@ -97,6 +97,8 @@ public sealed class AfterSaleController(
     ///   when the provider confirms. Until then the original admissions stay valid, because a
     ///   buyer who abandons a half-finished exchange must still be able to use what they bought.
     ///
+    /// Tickets for events that are in different databases have to be exchanged one event at a time.
+    ///
     /// Requires an <c>Idempotency-Key</c>, so a retry after a lost response returns the same
     /// exchange rather than holding a second set of units.
     /// </remarks>
@@ -108,8 +110,14 @@ public sealed class AfterSaleController(
     /// The caller may not perform after-sale actions, or may not approve a refund this large.
     /// </response>
     /// <response code="404">No such order, slot or ticket type in the caller's organization.</response>
-    /// <response code="409">Already redeemed, or the target slot has no units left.</response>
-    /// <response code="422">The request named no tickets, or tickets from another order.</response>
+    /// <response code="409">
+    /// Already redeemed, the target slot has no units left, or <c>EXCHANGE_IN_PROGRESS</c>: the exchange
+    /// is saved and still being finished.
+    /// </response>
+    /// <response code="422">
+    /// The request named no tickets, tickets from another order, or tickets for several events that are in
+    /// different databases.
+    /// </response>
     [HttpPost("{id:guid}/exchanges")]
     [Idempotent]
     [ProducesResponseType(typeof(ExchangeResponse), StatusCodes.Status200OK)]

@@ -316,11 +316,6 @@ public static class CartErrors
         "CART_ITEM_NOT_FOUND",
         "No item with that id is in this cart.");
 
-    /// <summary>The slot's stock is in a different database from the cart.</summary>
-    public static readonly Error SlotElsewhere = new(
-        "CART_SLOT_ELSEWHERE",
-        "That slot cannot be added to this cart. Open another cart, giving this slot's id.");
-
     /// <summary>The cart has no items to check out.</summary>
     public static readonly Error Empty = new(
         "CART_EMPTY",

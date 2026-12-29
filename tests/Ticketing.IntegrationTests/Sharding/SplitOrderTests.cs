@@ -221,7 +221,7 @@ public sealed class SplitOrderTests(DatabaseFixture fixture) : SplitOrderTestBas
                 .ExecuteUpdateAsync(set => set.SetProperty(t => t.BasePriceAmount, 0m), Token);
         }
 
-        var orderId = await CheckOutBothAsync(quantity: 1, price: 0m);
+        var orderId = await CheckOutBothAsync(quantity: 1);
 
         (await OrderAsync(orderId)).Status.ShouldBe(OrderStatus.Confirmed);
         (await TicketsAsync(orderId)).Count.ShouldBe(2);
