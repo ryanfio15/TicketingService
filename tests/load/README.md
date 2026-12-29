@@ -88,7 +88,7 @@ whether the burst passes. A run on a database that already held 90,000 orders ha
 
 ### On Kubernetes, one database
 
-FABRIC, 2026-12-28 (`deploy/k8s`): two API pods on their own 8-core servers behind Traefik, and SQL Server on
+FABRIC, 2026-12-28 (`kubernetes`): two API pods on their own 8-core servers behind Traefik, and SQL Server on
 16 cores with 8 GB. Runs of 45 to 60 seconds, once each unless noted.
 
 | Measure | Target | Result |

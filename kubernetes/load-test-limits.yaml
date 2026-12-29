@@ -1,0 +1,5 @@
+# For load tests only: raises the rate limits so far that they never apply.
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: ticketing-load-test, namespace: ticketing }
+data: { RateLimiting__Policies__read__PermitLimit: "1000000", RateLimiting__Policies__cart__PermitLimit: "10000000", RateLimiting__Policies__checkout__PermitLimit: "10000000", RateLimiting__Policies__redeem__PermitLimit: "1000000" }
