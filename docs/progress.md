@@ -41,8 +41,11 @@ orders/s needs. Section 12 lists the decisions still open.
       1,090, 1,320 and 1,570 orders/s.
 - [x] **Redis, RabbitMQ and the control database alone at 10,000 orders/s (2026-12-28).** One Redis carries it
       with its core full. One RabbitMQ carries checkouts, not paid orders too. The control database is fine.
-- [ ] **Before step 4:** find out why 800 orders/s became slow with 250,000 or more orders in each database
-      (`tests/load/README.md`, "Open problem").
+- [x] **Why orders become slow with 250,000 or more in each database (2026-12-29).** The data no longer fits in
+      memory (`tests/load/README.md`, "Slower with fuller databases").
+- [ ] **Before step 4, to agree on:** fix the idempotency cleanup (it stops working and stalls sales), set
+      `TARGET_RECOVERY_TIME = 0`, make idempotency records smaller, and store order lines and cart items in the
+      order they are added. All four change the database.
 - [ ] **Step 4, orders across shards.**
 
 ### M6 progress

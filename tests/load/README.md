@@ -206,13 +206,42 @@ events/s.
   reads/s is reached at about 40,000 active users a minute if each one's requests reach every server. A few partner
   accounts cost almost nothing.
 
-### Open problem: slower with fuller databases
+### Slower with fuller databases
 
-After about an hour, with 250,000 to 300,000 orders in each database, 800 orders/s had a p95 between 2.4 and 37 s
-in six runs, with API servers and databases far from busy. Emptied databases did the same rate at 77 and 79 ms, minutes later.
-The waiting was for disk writes and for row locks held meanwhile. Each database had 3.4 GB of data and 1.3 to
-2.4 GB of it in memory (servers with 8 GB). The cause is not proven. **All order rates above come from databases with
-at most about 240,000 orders, so they do not show what a database can keep up for days.**
+**Orders become slow once a database no longer fits in SQL Server's memory.** Four databases, 900 orders/s in
+40-second rounds, starting almost empty (2026-12-28 and 29, servers with 8 GB, of which SQL Server used 1.4 to 2.4
+GB to cache data):
+
+| Orders in each database | Data | p95 |
+| --- | --- | --- |
+| up to 200,000 | up to 2.6 GB | 74 to 100 ms |
+| 230,000 to 290,000 | 3.0 to 3.8 GB | 118 ms to 1.8 s |
+| 300,000, while the hourly cleanup ran | 3.9 GB | 42 s, 466 orders/s |
+| 500,000 to 620,000, checkpoint setting changed | 6.5 to 8 GB | 0.5 to 43 s |
+| emptied again | under 0.5 GB | 77 to 82 ms |
+
+Past that point orders wait for the disk, which also holds the log every order must be written to. **All order rates
+above come from databases that still fitted in memory.**
+
+What makes it worse, each tested under load:
+
+- **The checkpoint setting.** SQL Server's default (`TARGET_RECOVERY_TIME = 60`) writes the same pages again and
+  again once memory is short: 3,700 to 5,100 writes/s on a database, against about 300 with 0. With 360,000 to
+  430,000 orders, p95 was 96 ms to 1.0 s with 0 in six rounds of seven (11 s in the other), and 43 and 48 s after
+  switching back. It postpones the problem and does not cure it: at 500,000 orders rounds were slow with 0 too.
+- **The hourly cleanup of idempotency records.** Its query reads the whole table, on all databases at the same
+  moment. With 300,000 orders it hit its 30-second limit and deleted nothing, so the table would never shrink. Run
+  by hand it took 90 to 131 s and orders fell from 900 to 532/s. With an index on `(Status, CreatedAt)` the same
+  work took 0.8 to 4.4 s, or 15 to 21 s the first time.
+- **The size of the idempotency records.** Three per order, about 9 KB per order together, 70 to 80% of all data. At
+  350 orders/s, 24 hours of them would be about 270 GB in each database (arithmetic, not measured).
+
+What did not help: emptying the idempotency table at 630,000 orders. Data fell from 8 to 2.5 GB, but p95 stayed
+at 9 to 27 s for the next six rounds. Disk reads also came from `OrderLines` and `CartItems`, which are stored in
+the order of their ids and not in the order they were added.
+
+During the longest stalls 301 of about 2 million orders were cut off between saving the order and its payment
+record. That is an expected state: the buyer has no payment details, and the hold expires. No unit was oversold.
 
 ## What these scripts deliberately do not do
 
