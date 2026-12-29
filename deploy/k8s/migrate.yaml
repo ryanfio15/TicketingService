@@ -15,8 +15,9 @@ spec:
           workingDir: /tmp
           env:
             - { name: SA_PASSWORD, valueFrom: { secretKeyRef: { name: sql-admin, key: password } } }
+            # Rebuilding a large table takes longer than the usual limit of 30 seconds.
             - name: ConnectionStrings__Ticketing
-              value: Server=sql-SHARD.sql,1433;Database=Ticketing;User Id=sa;Password=$(SA_PASSWORD);Encrypt=True;TrustServerCertificate=True
+              value: Server=sql-SHARD.sql,1433;Database=Ticketing;User Id=sa;Password=$(SA_PASSWORD);Encrypt=True;TrustServerCertificate=True;Command Timeout=3600
       containers:
         - name: login
           image: mcr.microsoft.com/mssql/server:2022-latest
