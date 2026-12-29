@@ -86,6 +86,7 @@ public sealed class OrderLine
     /// <param name="lineTotal">Frozen line total. Must not be negative.</param>
     /// <param name="currency">Currency of both amounts.</param>
     /// <param name="breakdown">The frozen breakdown as JSON.</param>
+    /// <param name="id">The line's id, when its tickets were issued before it. Otherwise a new one.</param>
     /// <returns>The line, or a validation error.</returns>
     public static Result<OrderLine> Freeze(
         Guid slotId,
@@ -95,7 +96,8 @@ public sealed class OrderLine
         decimal unitPrice,
         decimal lineTotal,
         string? currency,
-        string? breakdown)
+        string? breakdown,
+        Guid? id = null)
     {
         if (slotId == Guid.Empty || ticketTypeId == Guid.Empty || holdId == Guid.Empty)
         {
@@ -119,7 +121,7 @@ public sealed class OrderLine
         }
 
         return Result<OrderLine>.Success(new OrderLine(
-            RoutedId.CreateBeside(slotId),
+            id ?? RoutedId.CreateBeside(slotId),
             slotId,
             ticketTypeId,
             holdId,

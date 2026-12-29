@@ -19,7 +19,7 @@ public sealed record ExchangeReconciliationResult(int Examined, int Settled, int
 /// <param name="exchanges">Exchange persistence.</param>
 /// <param name="payments">Payment persistence.</param>
 /// <param name="exchangeService">Applies a paid exchange, or returns the money.</param>
-/// <param name="inventory">Releases an abandoned exchange's units.</param>
+/// <param name="holds">Releases an abandoned exchange's units.</param>
 /// <param name="gateway">The provider, asked what really happened.</param>
 /// <param name="unitOfWork">Commit point.</param>
 /// <param name="timeProvider">The clock.</param>
@@ -27,7 +27,7 @@ public sealed class ExchangeReconciler(
     IExchangeRepository exchanges,
     IPaymentRepository payments,
     ExchangeService exchangeService,
-    IInventoryRepository inventory,
+    EventHolds holds,
     IPaymentGateway gateway,
     IUnitOfWork unitOfWork,
     TimeProvider timeProvider)
@@ -104,8 +104,9 @@ public sealed class ExchangeReconciler(
 
     private async Task<bool> AbandonAsync(Exchange exchange, CancellationToken cancellationToken)
     {
-        await inventory
-            .ReleaseHoldAsync(exchange.HoldId, exchange.OrganizationId, cancellationToken)
+        await holds
+            .TryReleaseAsync(
+                exchange.TargetSlotId, exchange.HoldId, exchange.OrganizationId, cancellationToken)
             .ConfigureAwait(false);
 
         exchange.Cancel("The top-up was never paid.");

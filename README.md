@@ -548,7 +548,10 @@ $env:ConnectionStrings__Reporting = "<connection string>"
 - New events go to the database with the fewest. Existing events stay in the first one.
 - **Never rename or remove a shard that has events.** Its name is stored with them, and requests for those
   events fail until it is back.
-- Open carts with the `slotId` they are for. A cart cannot mix events from different databases yet.
+- Open carts with the `slotId` they are for. The order is then kept with that event, and an order for one event
+  is paid in one transaction. A cart can mix events from different databases, but paying for it, refunding it and
+  exchanging its tickets then takes a few steps, which the worker finishes if one is interrupted.
+- A refund or exchange that is still being finished answers `409 REFUND_IN_PROGRESS` or `409 EXCHANGE_IN_PROGRESS`.
 
 See [ADR 0017](docs/design/adr/0017-ids-name-their-slice-and-events-live-on-shards.md) and
 [ADR 0021](docs/design/adr/0021-lists-and-reports-read-a-copy-of-every-shard.md).

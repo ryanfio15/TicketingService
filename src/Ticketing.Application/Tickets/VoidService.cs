@@ -90,6 +90,12 @@ public sealed class VoidService(
         // unsellable costs the venue the seat twice.
         var order = await FindOrderAsync(ticket.OrderId, cancellationToken).ConfigureAwait(false);
 
+        if (order is not null && order.Lines.All(line => line.Id != ticket.OrderLineId))
+        {
+            // Issued by an exchange that has not reached the order yet. Its pool is not known until then.
+            return Result<TicketResponse>.Failure(ExchangeErrors.InProgress);
+        }
+
         // The maintainer's M4 decision, finally wired up: a void returns the promo-code use, a
         // refund does not. A void means the sale never really happened, so the campaign should
         // not be charged for it. ReturnForOrderAsync is guarded by ReturnedAt IS NULL, so a

@@ -191,7 +191,6 @@ public static class ErrorCatalog
         [CartErrors.Empty.Code] = HttpStatusCode.Conflict,
         [CartErrors.NotOpen.Code] = HttpStatusCode.Conflict,
         [CartErrors.TooManyItems.Code] = HttpStatusCode.Conflict,
-        [CartErrors.SlotElsewhere.Code] = HttpStatusCode.Conflict,
         [CartErrors.NotFound.Code] = HttpStatusCode.NotFound,
         [CartErrors.ItemNotFound.Code] = HttpStatusCode.NotFound,
 
@@ -275,7 +274,8 @@ public static class ErrorCatalog
         // Spec section 11 step 1 names this one: no inventory on the target slot answers 409,
         // and the original tickets are untouched.
         [ExchangeErrors.TargetUnavailable.Code] = HttpStatusCode.Conflict,
-        [ExchangeErrors.TargetElsewhere.Code] = HttpStatusCode.Conflict,
+        [ExchangeErrors.InProgress.Code] = HttpStatusCode.Conflict,
+        [ExchangeErrors.OneEventAtATime.Code] = HttpStatusCode.UnprocessableEntity,
 
         // The product says it is too late. A state conflict rather than a validation failure:
         // the request was well formed and would have worked yesterday.

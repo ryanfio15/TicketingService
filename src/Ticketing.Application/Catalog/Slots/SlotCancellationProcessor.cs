@@ -273,8 +273,10 @@ public sealed class SlotCancellationProcessor(
             var tickets = group.Select(t => new VoidedTicket(t.Id, t.OrderLineId)).ToList();
 
             // Waiting for payment with tickets already issued means another of its events, in another
-            // database, has not answered yet. It cannot be refunded before it is confirmed.
+            // database, has not answered yet. It cannot be refunded before it is confirmed. A ticket whose line
+            // is missing comes from an exchange that has not reached the order yet.
             if (order.Status == OrderStatus.PendingPayment
+                || !tickets.TrueForAll(t => order.Lines.Any(line => line.Id == t.LineId))
                 || !await router.IsHereAsync(order.Id, cancellationToken).ConfigureAwait(false))
             {
                 var task = ShardTask.Create(

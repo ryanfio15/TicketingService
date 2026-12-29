@@ -169,36 +169,31 @@ public sealed class ShardedSalesTests(DatabaseFixture fixture) : ShardedSalesTes
     }
 
     [Fact]
-    public async Task AddItem_FromAnotherShard_IsRefusedAndHoldsNothing()
+    public async Task AddItem_FromAnotherShard_HoldsThereAndRemovingItReleasesIt()
     {
-        var cart = await OpenCartAsync(Events[1]);
+        var cartId = await OpenCartAsync(Events[1]);
 
-        using var response = await PostAsync(
-            $"/api/v1/carts/{cart}/items",
-            new AddCartItemRequest(Events[2].SlotId, Events[2].TicketTypeId, 1));
+        using var added = await PostAsync(
+            $"/api/v1/carts/{cartId}/items",
+            new AddCartItemRequest(Events[2].SlotId, Events[2].TicketTypeId, 2));
 
-        response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
-        (await response.Content.ReadAsStringAsync(Token)).ShouldContain(CartErrors.SlotElsewhere.Code);
+        added.StatusCode.ShouldBe(HttpStatusCode.OK, await added.Content.ReadAsStringAsync(Token));
+        var item = (await added.Content.ReadTicketingJsonAsync<CartResponse>(Token))!.Items.ShouldHaveSingleItem();
+        (await HeldAsync()).ShouldBe(2);
 
-        await using var context = On(2);
-        (await context.Holds.AnyAsync(h => h.SlotId == Events[2].SlotId, Token)).ShouldBeFalse();
-    }
+        using var removed = await Admin.DeleteAsync(
+            new Uri($"/api/v1/carts/{cartId}/items/{item.Id}", UriKind.Relative), Token);
 
-    [Fact]
-    public async Task Exchange_ToAnotherShard_IsRefusedAndTheTicketsStayValid()
-    {
-        var order = await BuyAsync(Events[1], quantity: 1);
-        var ticket = (await TicketsAsync(order.Id)).Single();
+        removed.StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await HeldAsync()).ShouldBe(0);
 
-        using var response = await PostAsync(
-            $"/api/v1/orders/{order.Id}/exchanges",
-            new ExchangeRequest(
-                [ticket.Id], Events[2].SlotId, Events[2].TicketTypeId, "Other night"));
+        async Task<int> HeldAsync()
+        {
+            await using var there = On(2);
 
-        response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
-        (await response.Content.ReadAsStringAsync(Token))
-            .ShouldContain(ExchangeErrors.TargetElsewhere.Code);
-        (await TicketsAsync(order.Id)).Single().Status.ShouldBe(TicketStatus.Issued);
+            return (await there.InventoryPools.AsNoTracking()
+                .SingleAsync(p => p.SlotId == Events[2].SlotId, Token)).Held;
+        }
     }
 
     [Fact]

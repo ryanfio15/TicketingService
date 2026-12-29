@@ -6,7 +6,6 @@ using Ticketing.Application.Orders;
 using Ticketing.Application.Payments;
 using Ticketing.Application.Reconciliation;
 using Ticketing.Application.Sharding;
-using Ticketing.Domain.Inventory;
 using Ticketing.Domain.Orders;
 using Ticketing.Infrastructure.Payments;
 using Ticketing.Infrastructure.Persistence;
@@ -15,10 +14,6 @@ using Ticketing.IntegrationTests.Infrastructure;
 namespace Ticketing.IntegrationTests.Sharding;
 
 /// <summary>Orders whose events are on two databases, and a way to stop the process while it works.</summary>
-/// <remarks>
-/// Adding the second event to a cart is still refused by the API, until such orders can also be exchanged.
-/// These tests put it there themselves.
-/// </remarks>
 public abstract class SplitOrderTestBase : ShardedSalesTestBase
 {
     protected SplitOrderTestBase(DatabaseFixture fixture) : base(fixture)
@@ -39,8 +34,8 @@ public abstract class SplitOrderTestBase : ShardedSalesTestBase
     /// <summary>The other event, on another database.</summary>
     protected Event Away => Events[2];
 
-    protected async Task<Guid> CheckOutBothAsync(int quantity, decimal price = 25m) =>
-        await CheckoutHelper.CheckoutAsync(Admin, await FillCartAsync(quantity, price), Token);
+    protected async Task<Guid> CheckOutBothAsync(int quantity) =>
+        await CheckoutHelper.CheckoutAsync(Admin, await FillCartAsync(quantity), Token);
 
     protected async Task<Guid> BuyBothAsync(int quantity)
     {
@@ -53,35 +48,14 @@ public abstract class SplitOrderTestBase : ShardedSalesTestBase
     protected Task<HttpResponseMessage> RefundAsync(Guid orderId, IReadOnlyList<Guid> ticketIds) =>
         PostAsync($"/api/v1/orders/{orderId}/refunds", new RefundRequest(ticketIds, "changed their mind"));
 
-    protected async Task<Guid> FillCartAsync(int quantity, decimal price = 25m)
+    protected async Task<Guid> FillCartAsync(int quantity)
     {
         var cartId = await OpenCartAsync(Home);
         await CheckoutHelper.AddItemAsync(
             Admin, cartId, Home.SlotId, Home.TicketTypeId, quantity, Token);
 
-        var now = DateTimeOffset.UtcNow;
-        Guid holdId;
-
-        await using (var there = On(Away.Shard))
-        {
-            var pool = await there.InventoryPools.AsNoTracking()
-                .SingleAsync(p => p.SlotId == Away.SlotId, Token);
-            var hold = Hold.Place(
-                Tenant.OrganizationId, pool.Id, Away.SlotId, Away.TicketTypeId, quantity, now,
-                now.AddMinutes(10)).Value;
-
-            there.Holds.Add(hold);
-            await there.SaveChangesAsync(Token);
-            await there.InventoryPools.Where(p => p.Id == pool.Id).ExecuteUpdateAsync(
-                set => set.SetProperty(p => p.Held, p => p.Held + quantity), Token);
-            holdId = hold.Id;
-        }
-
-        await using var here = On(Home.Shard);
-        var cart = await here.Carts.SingleAsync(c => c.Id == cartId, Token);
-        cart.AddItem(Away.SlotId, Away.TicketTypeId, quantity, holdId, price, "USD")
-            .IsSuccess.ShouldBeTrue();
-        await here.SaveChangesAsync(Token);
+        await CheckoutHelper.AddItemAsync(
+            Admin, cartId, Away.SlotId, Away.TicketTypeId, quantity, Token);
 
         return cartId;
     }
@@ -174,6 +148,23 @@ public abstract class SplitOrderTestBase : ShardedSalesTestBase
         return ledger.Value
             .Where(entry => entry.IsRefund && entry.ProviderRef == providerRef)
             .Sum(entry => entry.Amount.Amount);
+    }
+
+    /// <summary>Repeats a scenario, stopped one point later each time, until nothing stops it any more.</summary>
+    protected static async Task AtEveryPointAsync(Func<int, string, Task<bool>> scenario)
+    {
+        var point = 0;
+
+        do
+        {
+            point++;
+            point.ShouldBeLessThan(200, "it should have run out of points by now");
+        }
+        while (await scenario(point, $"killed at point {point}"));
+
+        // Fewer would mean the killer was not in the way of anything.
+        point.ShouldBeGreaterThan(15);
+        TestContext.Current.TestOutputHelper?.WriteLine($"{point - 1} points");
     }
 
     protected async Task<(int Held, int Sold)> StockAsync(Event sold)

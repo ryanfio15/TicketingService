@@ -81,7 +81,7 @@ public sealed partial class ReportingCopier(
         new(typeof(ShardTaskReceipt))
         {
             // The holds of an order that is in another database.
-            Filter = "t.Kind = 'Sell' AND t.Outcome = 'Done'",
+            Filter = "t.Kind IN ('Sell', 'IssueReplacements') AND t.Outcome = 'Done'",
             CopiesItself = false,
             With =
             [

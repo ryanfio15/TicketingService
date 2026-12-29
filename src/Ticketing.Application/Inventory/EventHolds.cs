@@ -61,6 +61,31 @@ public sealed class EventHolds(
             (holds, token) => holds.ReleaseHoldAsync(holdId, organizationId, token),
             cancellationToken);
 
+    /// <summary>Puts a hold's units back on sale, or leaves that to the clean-up of expired holds.</summary>
+    /// <param name="slotId">The slot it is on.</param>
+    /// <param name="holdId">The hold.</param>
+    /// <param name="organizationId">Owning tenant.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <remarks>
+    /// For a caller whose own work is done: another database being down must not turn that into an error.
+    /// </remarks>
+    public async Task TryReleaseAsync(
+        Guid slotId,
+        Guid holdId,
+        Guid organizationId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await ReleaseAsync(slotId, holdId, organizationId, cancellationToken).ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // The hold expires by itself.
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+#pragma warning restore CA1031
+        {
+        }
+    }
+
     private async Task<T> OnShardOfAsync<T>(
         Guid slotId,
         Func<IInventoryRepository, CancellationToken, Task<T>> work,
