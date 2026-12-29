@@ -209,7 +209,7 @@ events/s.
 ### Open problem: slower with fuller databases
 
 After about an hour, with 250,000 to 300,000 orders in each database, 800 orders/s had a p95 between 2.4 and 37 s
-in five runs, with API servers and databases far from busy. Emptied databases did the same rate at 77 and 79 ms, minutes later.
+in six runs, with API servers and databases far from busy. Emptied databases did the same rate at 77 and 79 ms, minutes later.
 The waiting was for disk writes and for row locks held meanwhile. Each database had 3.4 GB of data and 1.3 to
 2.4 GB of it in memory (servers with 8 GB). The cause is not proven. **All order rates above come from databases with
 at most about 240,000 orders, so they do not show what a database can keep up for days.**
