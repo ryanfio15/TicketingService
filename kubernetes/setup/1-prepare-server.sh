@@ -16,6 +16,9 @@ network:
 N
 sudo chmod 600 /etc/netplan/60-private.yaml; sudo netplan apply 2>/dev/null || true
 grep -q ticketing.internal /etc/hosts || echo "192.168.50.10 api.ticketing.internal auth.ticketing.internal" | sudo tee -a /etc/hosts >/dev/null
+# Ubuntu's daily updates kept the disks busy for half an hour and ruined a measurement. These servers live for
+# days and only SSH is open; a server that stays should keep its updates.
+sudo systemctl disable -q --now apt-daily.timer apt-daily-upgrade.timer man-db.timer
 sudo mkdir -p /opt/ticketing; sudo chown ubuntu:ubuntu /opt/ticketing; chmod 700 /opt/ticketing
 # Only SSH from outside: Kubernetes opens ports on every interface.
 sudo tee /etc/systemd/system/mgmt-firewall.service >/dev/null <<N
