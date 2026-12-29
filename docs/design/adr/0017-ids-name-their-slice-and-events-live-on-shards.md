@@ -33,13 +33,13 @@ Four things differ from the design as first written:
 
 - With one database nothing is routed, and IDs made before this change belong to slice 1, the first
   database.
-- A cart must be opened with the slot it is for (`slotId`). Without it, the cart can only take slots on
-  the first database.
-- Until step 4 of the design, a cart cannot mix events on different shards
-  (`409 CART_SLOT_ELSEWHERE`), nor can tickets be exchanged between them
-  (`409 EXCHANGE_TARGET_ELSEWHERE`).
-- Lists and reports ask all shards and fail if one is down. Leaving its events out would look like a
-  correct answer. The reporting database of step 4 replaces this.
+- A cart should be opened with the slot it is for (`slotId`). Without it, the cart and its order live in the
+  first database.
+- Carts could not mix events on different shards at first, nor could tickets be exchanged between them. Both
+  are possible since [ADR 0019](0019-orders-across-shards-are-finished-by-tasks.md) and
+  [ADR 0022](0022-exchanges-across-shards-take-the-new-units-first.md).
+- Lists and reports asked all shards and failed if one was down. Since
+  [ADR 0021](0021-lists-and-reports-read-a-copy-of-every-shard.md) they read a copy.
 - An idempotency key is only remembered on the shard of the request it was used for. Reusing one for a
   different event on another shard is not noticed.
 - A shard that cannot be reached during an edit may use the old venue, channel or partner for up to a

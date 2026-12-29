@@ -59,8 +59,11 @@ orders/s needs. Section 12 lists the decisions still open.
         - voiding a ticket twice returned two units, which could oversell the event;
         - an order paid after its cancelled event was cleaned up kept a valid ticket and was never refunded;
         - refunds, voids and cancellations returned units before the ticket change was saved.
-  - [ ] **3. Exchanges between databases,** then allow such carts. Until then `POST /carts/{id}/items` still
-        refuses an event from another database.
+  - [x] **3. Exchanges between databases, and mixed carts (2026-12-29)**
+        ([ADR 0022](design/adr/0022-exchanges-across-shards-take-the-new-units-first.md)). `POST /carts/{id}/items`
+        accepts events from any database. Tickets for events in different databases are exchanged one event at a
+        time. Also fixed: an exchange into a ticket sold in another currency compared the two amounts as if they
+        were the same; it is refused now.
   - [x] **4. The reporting database (2026-12-29),** built before part 3 so that no report is ever incomplete
         ([ADR 0021](design/adr/0021-lists-and-reports-read-a-copy-of-every-shard.md)). Order lists and reports read
         a copy of every database, a few seconds behind. Also fixed: with several databases, the order list left out

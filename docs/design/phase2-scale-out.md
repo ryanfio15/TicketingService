@@ -270,7 +270,8 @@ connection, with the reconciler finishing anything interrupted.
   cancelled event it is the event's shard that asks the order's shard to pay
   ([ADR 0020](adr/0020-refunds-across-shards-take-the-tickets-first.md)).
 
-An exchange between events on different shards works the same way. An order for one event, which should
+An exchange between events on different shards takes the new units first, then the old tickets, and then issues the
+new ones ([ADR 0022](adr/0022-exchanges-across-shards-take-the-new-units-first.md)). An order for one event, which should
 be nearly all of them, still uses one shard and normal transactions.
 
 ## 8. The rest of the system
