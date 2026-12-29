@@ -10,12 +10,12 @@ public sealed class IdempotencyPurgeOptions
 
     /// <summary>How often the purge runs, in seconds.</summary>
     /// <remarks>
-    /// Every minute rather than every hour, so that deleting keeps pace with sales instead of coming in
-    /// one burst. With the limits below, one database can lose 200,000 records a minute; 350 orders a
-    /// second make 63,000.
+    /// A little all the time: one burst a minute kept the disk so busy that orders waited for it (ADR
+    /// 0018). With the limits below, one database can lose 2,000 records a second; 350 orders a second
+    /// make 1,050.
     /// </remarks>
-    [Range(30, 86_400)]
-    public int IntervalSeconds { get; set; } = 60;
+    [Range(1, 86_400)]
+    public int IntervalSeconds { get; set; } = 2;
 
     /// <summary>How long a completed record is kept so a late retry still replays.</summary>
     /// <remarks>Spec section 13 specifies 24 hours.</remarks>
@@ -37,9 +37,9 @@ public sealed class IdempotencyPurgeOptions
     /// <summary>Most records deleted per pass.</summary>
     /// <remarks>Well below 5,000, where SQL Server may lock the whole table.</remarks>
     [Range(1, 10_000)]
-    public int BatchSize { get; set; } = 1_000;
+    public int BatchSize { get; set; } = 500;
 
     /// <summary>Most passes one tick may run.</summary>
     [Range(1, 1_000)]
-    public int MaxPassesPerTick { get; set; } = 200;
+    public int MaxPassesPerTick { get; set; } = 8;
 }

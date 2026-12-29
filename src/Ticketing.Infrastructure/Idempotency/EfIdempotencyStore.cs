@@ -128,18 +128,20 @@ internal sealed class EfIdempotencyStore(
             .ConfigureAwait(false);
     }
 
-    // Cross-tenant: the purge is the worker's housekeeping, not anybody's request, so it ignores the
-    // query filter deliberately and says so here.
+    // Cross-tenant: the purge is the worker's housekeeping, not anybody's request, so there is
+    // deliberately no organization here. SQL for ROWLOCK, which EF cannot ask for: without it the
+    // delete locks whole pages, and new orders wait for them.
     private Task<int> DeleteAsync(
         IdempotencyStatus status,
         DateTimeOffset before,
         int limit,
         CancellationToken cancellationToken) =>
-        context.IdempotencyRecords
-            .IgnoreQueryFilters()
-            .Where(r => r.Status == status && r.CreatedAt < before)
-            .Take(limit)
-            .ExecuteDeleteAsync(cancellationToken);
+        context.Database.ExecuteSqlAsync(
+            $"""
+            DELETE TOP ({limit}) FROM IdempotencyRecords WITH (ROWLOCK)
+            WHERE Status = {(int)status} AND CreatedAt < {before}
+            """,
+            cancellationToken);
 
     private static bool IsDuplicate(DbUpdateException exception) =>
         exception.InnerException is SqlException sql

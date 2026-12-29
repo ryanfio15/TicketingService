@@ -79,7 +79,7 @@ internal sealed partial class IdempotencyPurgeJob(
 
     [LoggerMessage(
         EventId = 1301,
-        Level = LogLevel.Information,
+        Level = LogLevel.Debug,
         Message = "Purged {Count} idempotency records.")]
     private static partial void RecordsPurged(ILogger logger, int count);
 
