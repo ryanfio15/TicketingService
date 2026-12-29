@@ -48,7 +48,15 @@ orders/s needs. Section 12 lists the decisions still open.
       ([ADR 0018](design/adr/0018-keep-databases-fast-when-they-outgrow-memory.md)). Stop the API and the worker
       for the migration.
 - [ ] **Later: move finished events out of the busy databases.** Past 600,000 orders they become slow again.
-- [ ] **Step 4, orders across shards.**
+- [ ] **Step 4, orders across shards** ([ADR 0019](design/adr/0019-orders-across-shards-are-finished-by-tasks.md)),
+      in four pull requests:
+  - [x] **1. Paying (2026-12-29).** Pricing, checkout, payment and expiry of an order whose events are on several
+        databases. `SplitOrderTests` stops the process before and after every command and commit.
+  - [ ] **2. Refunds, voids and cancelled events** for these orders. The daily stock check must also learn to
+        find their tickets: it looks for the order in the event's own database.
+  - [ ] **3. Exchanges between databases,** then allow such carts. Until then `POST /carts/{id}/items` still
+        refuses an event from another database.
+  - [ ] **4. The reporting database.** Sales reports leave out lines whose event is elsewhere until then.
 
 ### M6 progress
 

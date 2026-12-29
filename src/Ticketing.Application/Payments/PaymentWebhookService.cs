@@ -26,6 +26,7 @@ namespace Ticketing.Application.Payments;
 /// <param name="exchangeService">Applies an exchange once its top-up is paid.</param>
 /// <param name="settlement">Returns a payment that arrived too late.</param>
 /// <param name="ticketIssuer">Issues the admissions a confirmed order bought.</param>
+/// <param name="splitOrders">Finishes orders whose events are on several databases.</param>
 /// <param name="router">Finds the database holding what is asked for.</param>
 /// <param name="unitOfWork">Commit point.</param>
 /// <param name="timeProvider">The clock.</param>
@@ -52,6 +53,7 @@ public sealed class PaymentWebhookService(
     ExchangeService exchangeService,
     RefundSettlement settlement,
     TicketIssuer ticketIssuer,
+    SplitOrderService splitOrders,
     IShardRouter router,
     IUnitOfWork unitOfWork,
     TimeProvider timeProvider)
@@ -195,6 +197,12 @@ public sealed class PaymentWebhookService(
                 await unitOfWork.TrySaveChangesAsync(cancellationToken).ConfigureAwait(false));
         }
 
+        if (await splitOrders.IsSplitAsync(order, cancellationToken).ConfigureAwait(false))
+        {
+            return await ApplyToSplitOrderAsync(order, payment, now, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         if (order.Status == OrderStatus.Confirmed)
         {
             // Already applied. The inbox stops a provider's *retry* of one event, but not two
@@ -283,6 +291,38 @@ public sealed class PaymentWebhookService(
         // forever. Observed in a real Stripe run, not theorised.
         return Result<bool>.Success(
             await unitOfWork.TrySaveChangesAsync(cancellationToken).ConfigureAwait(false));
+    }
+
+    /// <summary>Records the payment of an order that spans databases, and sells what it can now.</summary>
+    /// <remarks>
+    /// The provider is told it worked as soon as the payment and the work still to do are saved. The
+    /// worker finishes whatever this request does not get to.
+    /// </remarks>
+    private async Task<Result<bool>> ApplyToSplitOrderAsync(
+        Order order,
+        Payment payment,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        if (!await splitOrders.HasBegunAsync(order, cancellationToken).ConfigureAwait(false))
+        {
+            var succeeded = payment.Succeed(now);
+            if (succeeded.IsFailure)
+            {
+                return Result<bool>.Failure(succeeded.Error);
+            }
+
+            splitOrders.Begin(order, now);
+
+            if (!await unitOfWork.TrySaveChangesAsync(cancellationToken).ConfigureAwait(false))
+            {
+                return Result<bool>.Success(false);
+            }
+        }
+
+        await splitOrders.ContinueAsync(order, cancellationToken).ConfigureAwait(false);
+
+        return Result<bool>.Success(true);
     }
 
     /// <summary>Settles the difference on an exchange and applies it.</summary>

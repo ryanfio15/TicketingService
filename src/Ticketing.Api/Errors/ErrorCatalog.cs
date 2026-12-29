@@ -16,6 +16,7 @@ using Ticketing.Domain.Payments;
 using Ticketing.Domain.Pricing;
 using Ticketing.Domain.Reconciliation;
 using Ticketing.Domain.Reporting;
+using Ticketing.Domain.Sharding;
 using Ticketing.Domain.Tickets;
 using Ticketing.Domain.Venues;
 using Ticketing.Domain.Webhooks;
@@ -55,6 +56,7 @@ public static class ErrorCatalog
         [VenueErrors.TaxJurisdictionInvalid.Code] = HttpStatusCode.UnprocessableEntity,
         [AuditErrors.Incomplete.Code] = HttpStatusCode.UnprocessableEntity,
         [OutboxErrors.Incomplete.Code] = HttpStatusCode.UnprocessableEntity,
+        [ShardTaskErrors.Incomplete.Code] = HttpStatusCode.UnprocessableEntity,
         [IdempotencyErrors.Incomplete.Code] = HttpStatusCode.UnprocessableEntity,
 
         // Same key, different body. The client must fix the request, so 422 not 409.
@@ -73,6 +75,9 @@ public static class ErrorCatalog
         [IdempotencyErrors.InProgress.Code] = HttpStatusCode.Conflict,
         [IdempotencyErrors.AlreadyCompleted.Code] = HttpStatusCode.Conflict,
         [OutboxErrors.AlreadyDispatched.Code] = HttpStatusCode.Conflict,
+        [ShardTaskErrors.AlreadyAnswered.Code] = HttpStatusCode.Conflict,
+        [ShardTaskErrors.AlreadyComplete.Code] = HttpStatusCode.Conflict,
+        [ShardTaskErrors.NotAnswered.Code] = HttpStatusCode.Conflict,
         [VenueErrors.NameTaken.Code] = HttpStatusCode.Conflict,
 
         // Product configuration and publish rules (spec section 12.6). An incomplete product is

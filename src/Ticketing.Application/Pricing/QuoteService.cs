@@ -4,6 +4,7 @@ using Ticketing.Application.Catalog.Slots;
 using Ticketing.Application.Catalog.TicketTypes;
 using Ticketing.Application.Catalog.Venues;
 using Ticketing.Application.Common;
+using Ticketing.Application.Sharding;
 using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Pricing;
@@ -21,6 +22,8 @@ namespace Ticketing.Application.Pricing;
 /// <param name="venues">Venue persistence, for the tax jurisdiction.</param>
 /// <param name="tax">Stage 7 (ADR 0005).</param>
 /// <param name="promoCodes">Promo-code use counts, read advisorily at quote time.</param>
+/// <param name="router">Says whether an event is on the current shard.</param>
+/// <param name="shards">Prices the events that are not.</param>
 /// <param name="tenantContext">The organization and channel the caller acts for.</param>
 /// <param name="timeProvider">The clock the quote is stamped with.</param>
 /// <remarks>
@@ -45,6 +48,8 @@ public sealed class QuoteService(
     IVenueRepository venues,
     ITaxCalculator tax,
     IPromoCodeStore promoCodes,
+    IShardRouter router,
+    IShardRunner shards,
     ITenantContext tenantContext,
     TimeProvider timeProvider)
 {
@@ -63,6 +68,118 @@ public sealed class QuoteService(
             return Result<QuoteResponse>.Failure(PricingErrors.BasketEmpty);
         }
 
+        var events = await SplitByEventAsync(request.Lines, cancellationToken).ConfigureAwait(false);
+
+        if (events is [{ IsHere: true }])
+        {
+            return await QuoteOneEventAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+
+        // Each event has its own rules, promo codes and tax, so each is priced by itself, where it is.
+        var quotes = new List<QuoteResponse>(events.Count);
+
+        foreach (var (isHere, lines) in events)
+        {
+            var part = request with { Lines = lines };
+
+            var quote = isHere
+                ? await QuoteOneEventAsync(part, cancellationToken).ConfigureAwait(false)
+                : await shards
+                    .RunNearAsync<QuoteService, Result<QuoteResponse>>(
+                        lines[0].SlotId,
+                        (there, token) => there.QuoteAsync(part, token),
+                        cancellationToken)
+                    .ConfigureAwait(false);
+
+            if (quote.IsFailure)
+            {
+                return quote;
+            }
+
+            quotes.Add(quote.Value);
+        }
+
+        return Combine(request.Lines, quotes);
+    }
+
+    private async Task<List<(bool IsHere, IReadOnlyList<QuoteLineRequest> Lines)>> SplitByEventAsync(
+        IReadOnlyList<QuoteLineRequest> lines,
+        CancellationToken cancellationToken)
+    {
+        var events = new List<(bool IsHere, IReadOnlyList<QuoteLineRequest> Lines)>();
+
+        foreach (var slice in lines.GroupBy(line => RoutedId.SliceOf(line.SlotId)))
+        {
+            var inSlice = slice.ToList();
+
+            if (!await router.IsHereAsync(inSlice[0].SlotId, cancellationToken).ConfigureAwait(false))
+            {
+                events.Add((false, inSlice));
+
+                continue;
+            }
+
+            if (inSlice.TrueForAll(line => line.SlotId == inSlice[0].SlotId))
+            {
+                events.Add((true, inSlice));
+
+                continue;
+            }
+
+            // Everything created before slices existed shares one, so a slice can hold many events.
+            var products = new Dictionary<Guid, Guid>();
+
+            foreach (var slotId in inSlice.Select(line => line.SlotId).Distinct())
+            {
+                var slot = await slots.GetAsync(slotId, cancellationToken).ConfigureAwait(false);
+
+                // A slot that does not exist is reported when its line is priced.
+                products[slotId] = slot?.ProductId ?? Guid.Empty;
+            }
+
+            events.AddRange(inSlice
+                .GroupBy(line => products[line.SlotId])
+                .Select(product => (true, (IReadOnlyList<QuoteLineRequest>)[.. product])));
+        }
+
+        return events;
+    }
+
+    private Result<QuoteResponse> Combine(
+        IReadOnlyList<QuoteLineRequest> requested,
+        List<QuoteResponse> quotes)
+    {
+        var code = quotes[0].Total.Currency;
+
+        if (quotes.Exists(quote => quote.Total.Currency != code))
+        {
+            return Result<QuoteResponse>.Failure(PricingErrors.CurrencyMismatch);
+        }
+
+        var positions = requested
+            .Select((line, position) => (Key: (line.SlotId, line.TicketTypeId), position))
+            .DistinctBy(line => line.Key)
+            .ToDictionary(line => line.Key, line => line.position);
+
+        var total = quotes.Sum(quote => quote.Total.ToMoney().Value.Amount);
+
+        return Result<QuoteResponse>.Success(new QuoteResponse(
+            [.. quotes
+                .SelectMany(quote => quote.Lines)
+                .OrderBy(line => positions[(line.SlotId, line.TicketTypeId)])],
+            MoneyDto.From(Money.Of(total, Currency.FromCode(code).Value)),
+
+            // One estimated event is enough for finance to look at the order.
+            quotes.Exists(quote => quote.TaxSource == TaxSource.ConfiguredRateFallback)
+                ? TaxSource.ConfiguredRateFallback
+                : quotes.Select(quote => quote.TaxSource).FirstOrDefault(source => source is not null),
+            timeProvider.GetUtcNow()));
+    }
+
+    private async Task<Result<QuoteResponse>> QuoteOneEventAsync(
+        QuoteRequest request,
+        CancellationToken cancellationToken)
+    {
         var gathered = await GatherAsync(request, cancellationToken).ConfigureAwait(false);
         if (gathered.IsFailure)
         {

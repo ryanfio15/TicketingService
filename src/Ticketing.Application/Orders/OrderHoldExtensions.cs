@@ -42,7 +42,7 @@ internal static class OrderHoldExtensions
     }
 
     /// <summary>Whether none of an order's holds protect or sold any units any more.</summary>
-    /// <param name="inventory">The inventory port.</param>
+    /// <param name="holds">Reads each hold where its event is.</param>
     /// <param name="order">The order whose holds to look at.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>True when every hold has expired or been released.</returns>
@@ -50,15 +50,15 @@ internal static class OrderHoldExtensions
     /// Reads the status rather than the expiry time. The sweep runs every few seconds, and until
     /// it has run the units are still counted as held.
     /// </remarks>
-    public static async Task<bool> HaveHoldsLapsedAsync(
-        this IInventoryRepository inventory,
+    public static async Task<bool> HaveLapsedAsync(
+        this EventHolds holds,
         Order order,
         CancellationToken cancellationToken)
     {
         foreach (var line in order.Lines)
         {
-            var hold = await inventory
-                .FindHoldAsync(line.HoldId, order.OrganizationId, cancellationToken)
+            var hold = await holds
+                .FindAsync(line.SlotId, line.HoldId, order.OrganizationId, cancellationToken)
                 .ConfigureAwait(false);
 
             if (hold?.Status is HoldStatus.Active or HoldStatus.Converted)

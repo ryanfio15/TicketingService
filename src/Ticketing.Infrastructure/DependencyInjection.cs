@@ -96,6 +96,9 @@ public static class DependencyInjection
         services.AddScoped<ShardSession>();
         services.AddScoped<IShardRouter, ShardRouter>();
         services.AddScoped<ShardFanOut>();
+        services.AddScoped<IShardRunner, ShardRunner>();
+        services.AddScoped<IShardTaskRepository, ShardTaskRepository>();
+        services.AddScoped<ShardTaskHandler>();
         services.AddScoped<SharedDataCopier>();
 
         // CLAUDE.md forbids DateTime.UtcNow anywhere; everything that needs the clock injects
@@ -353,6 +356,7 @@ public static class DependencyInjection
         services.AddScoped<AuditService>();
         services.AddScoped<AppUserService>();
         services.AddScoped<InventoryService>();
+        services.AddScoped<EventHolds>();
 
         // Pricing. The engine is a pure function with no state, so a singleton is right.
         services.AddSingleton<IPricingEngine, PricingEngine>();
@@ -360,6 +364,7 @@ public static class DependencyInjection
         services.AddScoped<IPromoCodeStore, PromoCodeStore>();
         services.AddScoped<PriceRuleService>();
         services.AddScoped<QuoteService>();
+        services.AddScoped<PromoCodeUses>();
 
         // Slot cancellation (spec section 11). The request-side service is the admin API's; the
         // processor is the worker's, and is registered here because both hosts share this file.
@@ -380,6 +385,7 @@ public static class DependencyInjection
         services.AddScoped<OrderService>();
         services.AddScoped<PaymentWebhookService>();
         services.AddScoped<OrderReconciler>();
+        services.AddScoped<SplitOrderService>();
         services.AddScoped<IRefundRepository, RefundRepository>();
         services.AddScoped<RefundSettlement>();
         services.AddScoped<RefundService>();

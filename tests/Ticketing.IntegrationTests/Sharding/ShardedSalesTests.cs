@@ -42,53 +42,15 @@ namespace Ticketing.IntegrationTests.Sharding;
 /// </remarks>
 [Collection(DatabaseCollection.Name)]
 [Trait("Category", "Integration")]
-public sealed class ShardedSalesTests(DatabaseFixture fixture) : IAsyncLifetime
+public sealed class ShardedSalesTests(DatabaseFixture fixture) : ShardedSalesTestBase(fixture)
 {
-    private readonly TicketingApiFactory _factory = new();
-    private readonly TestTenantContext _tenant = new() { OrganizationId = Guid.CreateVersion7() };
-
-    private string[] _shards = [];
-    private HttpClient _admin = null!;
-    private Guid _venueId;
-    private Event[] _events = [];
-
-    public async ValueTask InitializeAsync()
-    {
-        FakePaymentGateway.Reset();
-
-        _shards = await fixture.GetShardsAsync();
-        _factory.ConfigurationOverrides["ConnectionStrings:Ticketing"] = _shards[0];
-        _factory.ConfigurationOverrides["Shards:two"] = _shards[1];
-        _factory.ConfigurationOverrides["Shards:three"] = _shards[2];
-
-        _admin = CreateClient(Roles.OrgAdmin);
-        _venueId = (await SendAsync<VenueResponse>(
-            HttpMethod.Post, "/api/v1/venues", new CreateVenueRequest("Hall", "UTC", 5_000))).Id;
-
-        // One at a time, so each counts the one before it.
-        var events = new List<Event>();
-
-        for (var number = 0; number < _shards.Length; number++)
-        {
-            events.Add(await CreateEventAsync($"Event {number}"));
-        }
-
-        _events = [.. events.OrderBy(created => created.Shard)];
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        _admin.Dispose();
-        await _factory.DisposeAsync();
-    }
-
     [Fact]
     public async Task CreateProduct_ThreeInARow_LandOnThreeShards()
     {
-        _events.Select(created => created.Shard).ShouldBe([0, 1, 2]);
+        Events.Select(created => created.Shard).ShouldBe([0, 1, 2]);
 
         // And nowhere else: a second copy would be sold separately.
-        foreach (var created in _events)
+        foreach (var created in Events)
         {
             (await CountShardsWithAsync(context =>
                 context.Products.AnyAsync(p => p.Id == created.ProductId, Token))).ShouldBe(1);
@@ -98,7 +60,7 @@ public sealed class ShardedSalesTests(DatabaseFixture fixture) : IAsyncLifetime
     [Fact]
     public async Task Purchase_OnEveryShard_IsConfirmedScannedOnceAndRefunded()
     {
-        foreach (var sold in _events)
+        foreach (var sold in Events)
         {
             var order = await BuyAsync(sold, quantity: 2);
 
@@ -135,16 +97,16 @@ public sealed class ShardedSalesTests(DatabaseFixture fixture) : IAsyncLifetime
     public async Task PlaceHold_1000BuyersFor100UnitsOnEveryShard_GrantsExactly100()
     {
         // Straight to the repository, so there is no token to take the organization from.
-        await using var factory = new TicketingApiFactory { TenantOverride = _tenant };
+        await using var factory = new TicketingApiFactory { TenantOverride = Tenant };
 
-        foreach (var (key, value) in _factory.ConfigurationOverrides)
+        foreach (var (key, value) in Factory.ConfigurationOverrides)
         {
             factory.ConfigurationOverrides[key] = value;
         }
 
         factory.StartHost();
 
-        foreach (var sold in _events)
+        foreach (var sold in Events)
         {
             Guid poolId;
             await using (var context = On(sold.Shard))
@@ -163,7 +125,7 @@ public sealed class ShardedSalesTests(DatabaseFixture fixture) : IAsyncLifetime
 
                     var now = DateTimeOffset.UtcNow;
                     var hold = Hold.Place(
-                        _tenant.OrganizationId, poolId, sold.SlotId, sold.TicketTypeId, 1, now,
+                        Tenant.OrganizationId, poolId, sold.SlotId, sold.TicketTypeId, 1, now,
                         now.AddMinutes(5)).Value;
 
                     return await scope.ServiceProvider.GetRequiredService<IInventoryRepository>()
@@ -183,7 +145,7 @@ public sealed class ShardedSalesTests(DatabaseFixture fixture) : IAsyncLifetime
     [Fact]
     public async Task CreateCart_RetriedWithTheSameKey_ReplaysTheSameCartOnEveryShard()
     {
-        foreach (var sold in _events)
+        foreach (var sold in Events)
         {
             var key = Guid.CreateVersion7().ToString();
             var body = new CreateCartRequest(SlotId: sold.SlotId);
@@ -209,29 +171,29 @@ public sealed class ShardedSalesTests(DatabaseFixture fixture) : IAsyncLifetime
     [Fact]
     public async Task AddItem_FromAnotherShard_IsRefusedAndHoldsNothing()
     {
-        var cart = await OpenCartAsync(_events[1]);
+        var cart = await OpenCartAsync(Events[1]);
 
         using var response = await PostAsync(
             $"/api/v1/carts/{cart}/items",
-            new AddCartItemRequest(_events[2].SlotId, _events[2].TicketTypeId, 1));
+            new AddCartItemRequest(Events[2].SlotId, Events[2].TicketTypeId, 1));
 
         response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
         (await response.Content.ReadAsStringAsync(Token)).ShouldContain(CartErrors.SlotElsewhere.Code);
 
         await using var context = On(2);
-        (await context.Holds.AnyAsync(h => h.SlotId == _events[2].SlotId, Token)).ShouldBeFalse();
+        (await context.Holds.AnyAsync(h => h.SlotId == Events[2].SlotId, Token)).ShouldBeFalse();
     }
 
     [Fact]
     public async Task Exchange_ToAnotherShard_IsRefusedAndTheTicketsStayValid()
     {
-        var order = await BuyAsync(_events[1], quantity: 1);
+        var order = await BuyAsync(Events[1], quantity: 1);
         var ticket = (await TicketsAsync(order.Id)).Single();
 
         using var response = await PostAsync(
             $"/api/v1/orders/{order.Id}/exchanges",
             new ExchangeRequest(
-                [ticket.Id], _events[2].SlotId, _events[2].TicketTypeId, "Other night"));
+                [ticket.Id], Events[2].SlotId, Events[2].TicketTypeId, "Other night"));
 
         response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
         (await response.Content.ReadAsStringAsync(Token))
@@ -242,7 +204,7 @@ public sealed class ShardedSalesTests(DatabaseFixture fixture) : IAsyncLifetime
     [Fact]
     public async Task PaymentWebhook_WithoutTheOrderId_StillFindsThePayment()
     {
-        var sold = _events[2];
+        var sold = Events[2];
         var orderId = await CheckOutAsync(sold, quantity: 1);
 
         var body = JsonNode.Parse(await SettleAsync(sold, orderId))!.AsObject();
@@ -259,7 +221,7 @@ public sealed class ShardedSalesTests(DatabaseFixture fixture) : IAsyncLifetime
         var scans = new List<OfflineScan>();
         var at = DateTimeOffset.UtcNow;
 
-        foreach (var sold in _events)
+        foreach (var sold in Events)
         {
             var order = await BuyAsync(sold, quantity: 2);
             await OpenGatesAsync(sold);
@@ -278,7 +240,7 @@ public sealed class ShardedSalesTests(DatabaseFixture fixture) : IAsyncLifetime
 
         scans.Add(new OfflineScan("T1.no.such.token", null, null, at.AddSeconds(2), "A"));
 
-        using var gate = CreateClient(Roles.GateStaff, _venueId);
+        using var gate = CreateClient(Roles.GateStaff, VenueId);
         using var response = await gate.PostAsJsonAsync(
             "/api/v1/redemptions/batch", new RedeemBatchRequest("gate-2", scans), Token);
         var answer = (await response.Content.ReadTicketingJsonAsync<RedeemBatchResponse>(Token))!;
@@ -288,11 +250,11 @@ public sealed class ShardedSalesTests(DatabaseFixture fixture) : IAsyncLifetime
         answer.Rejected.ShouldBe(1);
 
         // Each scan is recorded beside its ticket: the typed one, then the pair in the batch.
-        foreach (var sold in _events)
+        foreach (var sold in Events)
         {
             await using var context = On(sold.Shard);
             (await context.Redemptions.CountAsync(
-                r => r.OrganizationId == _tenant.OrganizationId, Token)).ShouldBe(3);
+                r => r.OrganizationId == Tenant.OrganizationId, Token)).ShouldBe(3);
         }
     }
 
@@ -301,14 +263,14 @@ public sealed class ShardedSalesTests(DatabaseFixture fixture) : IAsyncLifetime
     {
         var orders = new List<Guid>();
 
-        foreach (var sold in _events)
+        foreach (var sold in Events)
         {
             orders.Add((await BuyAsync(sold, quantity: 1)).Id);
         }
 
         (await PageAllAsync<ProductResponse>("/api/v1/products"))
             .Select(product => product.Id).Order()
-            .ShouldBe(_events.Select(created => created.ProductId).Order());
+            .ShouldBe(Events.Select(created => created.ProductId).Order());
 
         // Newest first, whichever database each is in.
         (await PageAllAsync<OrderResponse>("/api/v1/orders"))
@@ -319,26 +281,26 @@ public sealed class ShardedSalesTests(DatabaseFixture fixture) : IAsyncLifetime
     [Fact]
     public async Task SalesReport_AfterEveryShardIsRolledUp_AddsThemTogether()
     {
-        foreach (var sold in _events)
+        foreach (var sold in Events)
         {
             await BuyAsync(sold, quantity: 2);
         }
 
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
 
-        foreach (var shard in _factory.Services.GetRequiredService<ShardScopes>().All)
+        foreach (var shard in Factory.Services.GetRequiredService<ShardScopes>().All)
         {
             await using var scope = shard.CreateAsyncScope();
             await scope.ServiceProvider.GetRequiredService<IReportingRepository>()
                 .RebuildSalesRollupsAsync(
-                    _tenant.OrganizationId, today.AddDays(-1), today.AddDays(1), DateTimeOffset.UtcNow, Token);
+                    Tenant.OrganizationId, today.AddDays(-1), today.AddDays(1), DateTimeOffset.UtcNow, Token);
         }
 
         var range = $"from={today.AddDays(-1):yyyy-MM-dd}&to={today.AddDays(1):yyyy-MM-dd}";
 
-        var byDay = await _admin.GetTicketingJsonAsync<ReportResponse<SalesReportRow>>(
+        var byDay = await Admin.GetTicketingJsonAsync<ReportResponse<SalesReportRow>>(
             $"/api/v1/reports/sales?{range}&groupBy=Day", Token);
-        var byProduct = await _admin.GetTicketingJsonAsync<ReportResponse<SalesReportRow>>(
+        var byProduct = await Admin.GetTicketingJsonAsync<ReportResponse<SalesReportRow>>(
             $"/api/v1/reports/sales?{range}&groupBy=Product", Token);
 
         byDay!.Rows.Sum(row => row.Units).ShouldBe(6);
@@ -349,12 +311,12 @@ public sealed class ShardedSalesTests(DatabaseFixture fixture) : IAsyncLifetime
     [Fact]
     public async Task PaymentCheck_RunOnce_SeesTheSalesOfEveryShard()
     {
-        foreach (var sold in _events)
+        foreach (var sold in Events)
         {
             await BuyAsync(sold, quantity: 1);
         }
 
-        await using var scope = _factory.Services.CreateAsyncScope();
+        await using var scope = Factory.Services.CreateAsyncScope();
         var now = DateTimeOffset.UtcNow;
 
         var result = await scope.ServiceProvider.GetRequiredService<ReconciliationService>()
@@ -374,7 +336,7 @@ public sealed class ShardedSalesTests(DatabaseFixture fixture) : IAsyncLifetime
                 (await shard.Payments.SingleAsync(Token)).ProviderRef);
         }
 
-        await using var again = _factory.Services.CreateAsyncScope();
+        await using var again = Factory.Services.CreateAsyncScope();
         await again.ServiceProvider.GetRequiredService<ReconciliationService>()
             .ReconcilePaymentsAsync(now.AddMinutes(-10), now.AddMinutes(10), Token);
         (await context.ReconciliationFindings.CountAsync(Token)).ShouldBe(1);
@@ -391,7 +353,7 @@ public sealed class ShardedSalesTests(DatabaseFixture fixture) : IAsyncLifetime
 
         using var kiosk = CreateClient(Roles.BoxOffice, channelId: channel.Id);
 
-        foreach (var sold in _events)
+        foreach (var sold in Events)
         {
             using var opened = await PostAsync(
                 "/api/v1/carts", new CreateCartRequest(SlotId: sold.SlotId), client: kiosk);
@@ -400,7 +362,7 @@ public sealed class ShardedSalesTests(DatabaseFixture fixture) : IAsyncLifetime
 
         await SendAsync<ChannelResponse>(HttpMethod.Post, $"/api/v1/channels/{channel.Id}/suspend");
 
-        foreach (var sold in _events)
+        foreach (var sold in Events)
         {
             using var refused = await PostAsync(
                 "/api/v1/carts", new CreateCartRequest(SlotId: sold.SlotId), client: kiosk);
@@ -417,7 +379,7 @@ public sealed class ShardedSalesTests(DatabaseFixture fixture) : IAsyncLifetime
             new CreateChannelRequest("Outlet", "OUTLET", ChannelType.Kiosk));
 
         foreach (Guid[] products in (Guid[][])[
-            [_events[0].ProductId, _events[1].ProductId], [_events[2].ProductId]])
+            [Events[0].ProductId, Events[1].ProductId], [Events[2].ProductId]])
         {
             using var request = new HttpRequestMessage(
                 HttpMethod.Put, $"/api/v1/channels/{channel.Id}/catalog")
@@ -428,11 +390,11 @@ public sealed class ShardedSalesTests(DatabaseFixture fixture) : IAsyncLifetime
             };
             request.Headers.TryAddWithoutValidation("If-Match", channel.ETag);
 
-            using var response = await _admin.SendAsync(request, Token);
+            using var response = await Admin.SendAsync(request, Token);
             response.StatusCode.ShouldBe(HttpStatusCode.OK, await response.Content.ReadAsStringAsync(Token));
             channel = (await response.Content.ReadTicketingJsonAsync<ChannelResponse>(Token))!;
 
-            for (var shard = 0; shard < _shards.Length; shard++)
+            for (var shard = 0; shard < Shards.Length; shard++)
             {
                 await using var context = On(shard);
                 (await context.Channels.SingleAsync(c => c.Id == channel.Id, Token))
@@ -456,13 +418,13 @@ public sealed class ShardedSalesTests(DatabaseFixture fixture) : IAsyncLifetime
             await shard.Venues.ExecuteDeleteAsync(Token);
         }
 
-        foreach (var shard in _factory.Services.GetRequiredService<ShardScopes>().All)
+        foreach (var shard in Factory.Services.GetRequiredService<ShardScopes>().All)
         {
             await using var scope = shard.CreateAsyncScope();
             await scope.ServiceProvider.GetRequiredService<SharedDataCopier>().CopyAllAsync(Token);
         }
 
-        for (var shard = 0; shard < _shards.Length; shard++)
+        for (var shard = 0; shard < Shards.Length; shard++)
         {
             await using var context = On(shard);
             (await context.Venues.SingleAsync(Token)).Name.ShouldBe("Hall");
@@ -473,13 +435,13 @@ public sealed class ShardedSalesTests(DatabaseFixture fixture) : IAsyncLifetime
     public async Task EditVenue_WhileAShardIsUnreachable_StillSucceeds()
     {
         await using var factory = new TicketingApiFactory();
-        factory.ConfigurationOverrides["ConnectionStrings:Ticketing"] = _shards[0];
-        factory.ConfigurationOverrides["Shards:two"] = _shards[1];
+        factory.ConfigurationOverrides["ConnectionStrings:Ticketing"] = Shards[0];
+        factory.ConfigurationOverrides["Shards:two"] = Shards[1];
         factory.ConfigurationOverrides["Shards:three"] =
             "Server=127.0.0.1,1;Database=none;User Id=x;Password=x;Connect Timeout=1;TrustServerCertificate=true";
 
         using var client = factory.CreateClient();
-        client.DefaultRequestHeaders.Authorization = _admin.DefaultRequestHeaders.Authorization;
+        client.DefaultRequestHeaders.Authorization = Admin.DefaultRequestHeaders.Authorization;
 
         using var response = await client.PostAsJsonAsync(
             "/api/v1/venues", new CreateVenueRequest("Annex", "UTC", 50), Token);
@@ -492,19 +454,19 @@ public sealed class ShardedSalesTests(DatabaseFixture fixture) : IAsyncLifetime
     [Fact]
     public async Task RouteTo_WithUnsavedChanges_Throws()
     {
-        await using var scope = _factory.Services.CreateAsyncScope();
+        await using var scope = Factory.Services.CreateAsyncScope();
         var context = scope.ServiceProvider.GetRequiredService<TicketingDbContext>();
-        context.Add(Domain.Venues.Venue.Create(_tenant.OrganizationId, "Unsaved", "UTC", 1).Value);
+        context.Add(Domain.Venues.Venue.Create(Tenant.OrganizationId, "Unsaved", "UTC", 1).Value);
 
         await Should.ThrowAsync<InvalidOperationException>(() => scope.ServiceProvider
-            .GetRequiredService<IShardRouter>().RouteToAsync(_events[1].SlotId, Token));
+            .GetRequiredService<IShardRouter>().RouteToAsync(Events[1].SlotId, Token));
     }
 
     [Fact]
     public async Task JobLock_SameJobOnTwoShards_RunsOnBoth()
     {
         var job = $"test-{Guid.CreateVersion7()}";
-        var shards = _factory.Services.GetRequiredService<ShardScopes>().All;
+        var shards = Factory.Services.GetRequiredService<ShardScopes>().All;
 
         await using var first = shards[0].CreateAsyncScope();
         await using var second = shards[1].CreateAsyncScope();
@@ -520,201 +482,4 @@ public sealed class ShardedSalesTests(DatabaseFixture fixture) : IAsyncLifetime
 
     private static Task<IAsyncDisposable?> LockAsync(AsyncServiceScope scope, string job) =>
         scope.ServiceProvider.GetRequiredService<IJobLock>().TryAcquireAsync(job, Token);
-
-    private static CancellationToken Token => TestContext.Current.CancellationToken;
-
-    private sealed record Event(int Shard, Guid ProductId, Guid SlotId, Guid TicketTypeId);
-
-    private sealed record Barcode(string Token);
-
-    private TicketingDbContext On(int shard) => DatabaseFixture.CreateContext(_tenant, _shards[shard]);
-
-    private async Task<int> CountShardsWithAsync(Func<TicketingDbContext, Task<bool>> has)
-    {
-        var count = 0;
-
-        for (var shard = 0; shard < _shards.Length; shard++)
-        {
-            await using var context = On(shard);
-            count += await has(context) ? 1 : 0;
-        }
-
-        return count;
-    }
-
-    private HttpClient CreateClient(string role, Guid? venueId = null, Guid? channelId = null)
-    {
-        var client = _factory.CreateClient();
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
-            "Bearer",
-            TicketingApiFactory.CreateToken(
-                _tenant.OrganizationId, [role], venueId: venueId, channelId: channelId));
-
-        return client;
-    }
-
-    private async Task<Event> CreateEventAsync(string name)
-    {
-        var product = await SendAsync<ProductResponse>(
-            HttpMethod.Post,
-            "/api/v1/products",
-            new CreateProductRequest(_venueId, name, ProductKind.Event, null, 100));
-
-        var day = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(30);
-
-        await SendAsync<CreateSlotsResponse>(
-            HttpMethod.Post,
-            $"/api/v1/products/{product.Id}/slots",
-            new CreateSlotsRequest(day, day, new TimeOnly(12, 0), new TimeOnly(12, 0), 60, 60, null, null, 0));
-
-        var type = await SendAsync<TicketTypeResponse>(
-            HttpMethod.Post,
-            $"/api/v1/products/{product.Id}/ticket-types",
-            new CreateTicketTypeRequest("ADULT", "Adult", new MoneyDto("25.00", "USD"), 1, 10));
-
-        await SendAsync<ProductResponse>(HttpMethod.Post, $"/api/v1/products/{product.Id}/publish");
-
-        var slots = await _admin.GetTicketingJsonAsync<Page<SlotResponse>>(
-            $"/api/v1/products/{product.Id}/slots", Token);
-
-        for (var shard = 0; shard < _shards.Length; shard++)
-        {
-            await using var context = On(shard);
-
-            if (await context.Products.AnyAsync(p => p.Id == product.Id, Token))
-            {
-                return new Event(shard, product.Id, slots!.Items.Single().Id, type.Id);
-            }
-        }
-
-        throw new InvalidOperationException("The product is on no shard.");
-    }
-
-    private async Task<Guid> OpenCartAsync(Event sold)
-    {
-        using var response = await PostAsync(
-            "/api/v1/carts", new CreateCartRequest(SlotId: sold.SlotId));
-        response.StatusCode.ShouldBe(HttpStatusCode.Created, await response.Content.ReadAsStringAsync(Token));
-
-        return (await response.Content.ReadTicketingJsonAsync<CartResponse>(Token))!.Id;
-    }
-
-    private async Task<Guid> CheckOutAsync(Event sold, int quantity)
-    {
-        using var quote = await _admin.PostAsJsonAsync(
-            "/api/v1/quotes",
-            new QuoteRequest([new QuoteLineRequest(sold.SlotId, sold.TicketTypeId, quantity)]),
-            Token);
-        quote.StatusCode.ShouldBe(HttpStatusCode.OK);
-
-        var cartId = await OpenCartAsync(sold);
-        await CheckoutHelper.AddItemAsync(
-            _admin, cartId, sold.SlotId, sold.TicketTypeId, quantity, Token);
-
-        return await CheckoutHelper.CheckoutAsync(_admin, cartId, Token);
-    }
-
-    private async Task<OrderResponse> BuyAsync(Event sold, int quantity)
-    {
-        var orderId = await CheckOutAsync(sold, quantity);
-        await NotifyAsync(await SettleAsync(sold, orderId));
-
-        return await OrderAsync(orderId);
-    }
-
-    private async Task<OrderResponse> OrderAsync(Guid orderId) =>
-        (await _admin.GetTicketingJsonAsync<OrderResponse>($"/api/v1/orders/{orderId}", Token))!;
-
-    private async Task<string> SettleAsync(Event sold, Guid orderId)
-    {
-        await using var context = On(sold.Shard);
-        var providerRef = (await context.Payments.SingleAsync(p => p.OrderId == orderId, Token)).ProviderRef;
-        FakePaymentGateway.Settle(providerRef);
-
-        return FakePaymentGateway.WebhookBodyFor(providerRef, "evt_" + Guid.CreateVersion7().ToString("N"));
-    }
-
-    private async Task NotifyAsync(string body)
-    {
-        using var provider = _factory.CreateClient();
-        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/webhooks/payments/fake")
-        {
-            Content = new StringContent(body, Encoding.UTF8, "application/json"),
-        };
-        request.Headers.Add(FakePaymentGateway.SignatureHeader, FakePaymentGateway.Sign(body));
-
-        using var response = await provider.SendAsync(request, Token);
-        response.StatusCode.ShouldBe(HttpStatusCode.OK);
-    }
-
-    private async Task OpenGatesAsync(Event sold)
-    {
-        // The event is a month away; its tickets are made valid now instead of moving the clock.
-        await using var context = On(sold.Shard);
-        await context.Tickets.Where(t => t.SlotId == sold.SlotId).ExecuteUpdateAsync(
-            set => set.SetProperty(t => t.ValidFrom, DateTimeOffset.UtcNow.AddHours(-1)), Token);
-    }
-
-    private async Task<IReadOnlyList<TicketResponse>> TicketsAsync(Guid orderId) =>
-        (await _admin.GetTicketingJsonAsync<IReadOnlyList<TicketResponse>>(
-            $"/api/v1/orders/{orderId}/tickets", Token))!;
-
-    private async Task<string> TokenAsync(Guid ticketId) =>
-        (await _admin.GetTicketingJsonAsync<Barcode>(
-            $"/api/v1/tickets/{ticketId}/barcode", Token))!.Token;
-
-    private async Task<RedemptionResult> ScanAsync(RedeemRequest scan)
-    {
-        using var gate = CreateClient(Roles.GateStaff, _venueId);
-        using var response = await gate.PostAsJsonAsync("/api/v1/redemptions", scan, Token);
-
-        return (await response.Content.ReadTicketingJsonAsync<RedemptionOutcome>(Token))!.Result;
-    }
-
-    private async Task<List<T>> PageAllAsync<T>(string path)
-    {
-        var items = new List<T>();
-        string? cursor = null;
-
-        do
-        {
-            var page = await _admin.GetTicketingJsonAsync<Page<T>>(
-                $"{path}?limit=1" + (cursor is null ? "" : $"&cursor={Uri.EscapeDataString(cursor)}"), Token);
-            items.AddRange(page!.Items);
-            cursor = page.NextCursor;
-        }
-        while (cursor is not null);
-
-        return items;
-    }
-
-    private async Task<T> SendAsync<T>(HttpMethod method, string path, object? body = null)
-    {
-        using var request = new HttpRequestMessage(method, path)
-        {
-            Content = body is null
-                ? null
-                : JsonContent.Create(body, options: Ticketing.Api.Serialization.TicketingJson.Options),
-        };
-        using var response = await _admin.SendAsync(request, Token);
-        response.IsSuccessStatusCode.ShouldBeTrue(
-            $"{method} {path}: {await response.Content.ReadAsStringAsync(Token)}");
-
-        return (await response.Content.ReadTicketingJsonAsync<T>(Token))!;
-    }
-
-    private async Task<HttpResponseMessage> PostAsync(
-        string path,
-        object body,
-        string? key = null,
-        HttpClient? client = null)
-    {
-        using var request = new HttpRequestMessage(HttpMethod.Post, path)
-        {
-            Content = JsonContent.Create(body),
-        };
-        request.Headers.Add("Idempotency-Key", key ?? Guid.CreateVersion7().ToString());
-
-        return await (client ?? _admin).SendAsync(request, Token);
-    }
 }
