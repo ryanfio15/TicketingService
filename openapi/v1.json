@@ -130,7 +130,7 @@
           "AfterSale"
         ],
         "summary": "Moves admissions to another slot.",
-        "description": "The target units are held before anything is priced or surrendered, so an exchange that\ncannot be satisfied answers `409` with the original tickets untouched (spec section\n11 step 1). What happens next depends on the money:\n\n- nothing owed: applied immediately, answered `200`.\n- money owed *to* the buyer: the same, and the difference is refunded to the original payment.\n- the buyer owes the difference: answered `202` with a client secret, and applied\n  when the provider confirms. Until then the original admissions stay valid, because a\n  buyer who abandons a half-finished exchange must still be able to use what they bought.\n\nRequires an `Idempotency-Key`, so a retry after a lost response returns the same\nexchange rather than holding a second set of units.",
+        "description": "The target units are held before anything is priced or surrendered, so an exchange that\ncannot be satisfied answers `409` with the original tickets untouched (spec section\n11 step 1). What happens next depends on the money:\n\n- nothing owed: applied immediately, answered `200`.\n- money owed *to* the buyer: the same, and the difference is refunded to the original payment.\n- the buyer owes the difference: answered `202` with a client secret, and applied\n  when the provider confirms. Until then the original admissions stay valid, because a\n  buyer who abandons a half-finished exchange must still be able to use what they bought.\n\nTickets for events that are in different databases have to be exchanged one event at a time.\n\nRequires an `Idempotency-Key`, so a retry after a lost response returns the same\nexchange rather than holding a second set of units.",
         "parameters": [
           {
             "name": "id",
@@ -225,7 +225,7 @@
             }
           },
           "409": {
-            "description": "Already redeemed, or the target slot has no units left.",
+            "description": "Already redeemed, the target slot has no units left, or `EXCHANGE_IN_PROGRESS`: the exchange\nis saved and still being finished.",
             "content": {
               "application/json": {
                 "schema": {
@@ -235,7 +235,7 @@
             }
           },
           "422": {
-            "description": "The request named no tickets, or tickets from another order.",
+            "description": "The request named no tickets, tickets from another order, or tickets for several events that are in\ndifferent databases.",
             "content": {
               "application/json": {
                 "schema": {
