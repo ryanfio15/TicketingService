@@ -1,4 +1,5 @@
 using System.Globalization;
+using Microsoft.Extensions.Logging;
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Inventory;
 using Ticketing.Application.Messaging;
@@ -29,12 +30,15 @@ public sealed record ReconciliationResult(
 /// <param name="orders">Order persistence.</param>
 /// <param name="payments">Payment persistence.</param>
 /// <param name="inventory">Hold conversion, for a payment that turns out to have succeeded.</param>
+/// <param name="holds">Holds wherever their event is, to release what an abandoned order kept.</param>
 /// <param name="gateway">The provider, asked what really happened.</param>
 /// <param name="settlement">Returns a payment that arrived too late.</param>
 /// <param name="outbox">Events published after the commit that produced them.</param>
 /// <param name="ticketIssuer">Issues the admissions a confirmed order bought.</param>
+/// <param name="splitOrders">Finishes orders whose events are on several databases.</param>
 /// <param name="unitOfWork">Commit point.</param>
 /// <param name="timeProvider">The clock.</param>
+/// <param name="logger">Diagnostics.</param>
 /// <remarks>
 /// <para>
 /// Two of spec section 9's failure cases have no other answer. "Webhook never arrives" would
@@ -47,16 +51,19 @@ public sealed record ReconciliationResult(
 /// about money. Everywhere else the API records what it believes; here it checks.
 /// </para>
 /// </remarks>
-public sealed class OrderReconciler(
+public sealed partial class OrderReconciler(
     IOrderRepository orders,
     IPaymentRepository payments,
     IInventoryRepository inventory,
+    EventHolds holds,
     IPaymentGateway gateway,
     RefundSettlement settlement,
     IOutbox outbox,
     TicketIssuer ticketIssuer,
+    SplitOrderService splitOrders,
     IUnitOfWork unitOfWork,
-    TimeProvider timeProvider)
+    TimeProvider timeProvider,
+    ILogger<OrderReconciler> logger)
 {
     /// <summary>Examines orders left pending longer than a grace period.</summary>
     /// <param name="pendingFor">How long an order may sit pending before being examined.</param>
@@ -123,6 +130,39 @@ public sealed class OrderReconciler(
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
+        if (!await splitOrders.IsSplitAsync(order, cancellationToken).ConfigureAwait(false))
+        {
+            return await ReconcileOneAsync(order, isSplit: false, now, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        if (await splitOrders.HasBegunAsync(order, cancellationToken).ConfigureAwait(false))
+        {
+            // Paid, and already being finished by the job for these orders.
+            return null;
+        }
+
+        try
+        {
+            return await ReconcileOneAsync(order, isSplit: true, now, cancellationToken)
+                .ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // One event's database being down must not stop every order after this one.
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+#pragma warning restore CA1031
+        {
+            SplitOrderSkipped(logger, order.Id, ex);
+
+            return null;
+        }
+    }
+
+    private async Task<OrderStatus?> ReconcileOneAsync(
+        Order order,
+        bool isSplit,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
         var payment = await payments
             .GetByOrderAsync(order.Id, cancellationToken)
             .ConfigureAwait(false);
@@ -142,7 +182,7 @@ public sealed class OrderReconciler(
         if (status is { IsSuccess: true, Value: PaymentStatus.Pending })
         {
             // The buyer has not finished. While their units are held they still can.
-            if (!await inventory.HaveHoldsLapsedAsync(order, cancellationToken).ConfigureAwait(false))
+            if (!await holds.HaveLapsedAsync(order, cancellationToken).ConfigureAwait(false))
             {
                 return null;
             }
@@ -165,6 +205,9 @@ public sealed class OrderReconciler(
 
         return status.Value switch
         {
+            PaymentStatus.Succeeded when isSplit => await ApplyToSplitOrderAsync(
+                order, payment, now, cancellationToken).ConfigureAwait(false),
+
             PaymentStatus.Succeeded => await ApplyLatePaymentAsync(order, payment, now, cancellationToken)
                 .ConfigureAwait(false),
 
@@ -173,6 +216,26 @@ public sealed class OrderReconciler(
 
             _ => await ExpireAsync(order, payment, now, cancellationToken).ConfigureAwait(false),
         };
+    }
+
+    /// <summary>Applies a payment the API never heard about to an order that spans databases.</summary>
+    private async Task<OrderStatus?> ApplyToSplitOrderAsync(
+        Order order,
+        Payment payment,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        payment.Succeed(now);
+        splitOrders.Begin(order, now);
+
+        if (!await unitOfWork.TrySaveChangesAsync(cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        await splitOrders.ContinueAsync(order, cancellationToken).ConfigureAwait(false);
+
+        return order.Status == OrderStatus.PartiallyRefunded ? OrderStatus.Confirmed : order.Status;
     }
 
     /// <summary>
@@ -279,8 +342,8 @@ public sealed class OrderReconciler(
         // instead of at the end of their window.
         foreach (var line in order.Lines)
         {
-            await inventory
-                .ReleaseHoldAsync(line.HoldId, order.OrganizationId, cancellationToken)
+            await holds
+                .ReleaseAsync(line.SlotId, line.HoldId, order.OrganizationId, cancellationToken)
                 .ConfigureAwait(false);
         }
 
@@ -311,6 +374,12 @@ public sealed class OrderReconciler(
 
         return await CommitAsync(OrderStatus.Expired, cancellationToken).ConfigureAwait(false);
     }
+
+    [LoggerMessage(
+        EventId = 1511,
+        Level = LogLevel.Warning,
+        Message = "Could not reconcile order {OrderId}, which spans databases. The next pass tries again.")]
+    private static partial void SplitOrderSkipped(ILogger logger, Guid orderId, Exception exception);
 
     private static string OrderEvent(Order order) =>
         $$"""

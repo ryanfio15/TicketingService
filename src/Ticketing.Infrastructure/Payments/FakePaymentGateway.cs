@@ -41,6 +41,7 @@ internal sealed class FakePaymentGateway : IPaymentGateway
 
     private static readonly ConcurrentDictionary<string, Intent> Intents = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<string, string> KeyToRef = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, RefundResult> KeyToRefund = new(StringComparer.Ordinal);
 
     /// <inheritdoc />
     public string Provider => "fake";
@@ -144,6 +145,13 @@ internal sealed class FakePaymentGateway : IPaymentGateway
             return Task.FromResult(Result<RefundResult>.Failure(PaymentErrors.NotFound));
         }
 
+        // Same key, same refund, like a real provider. Callers rely on it to repeat a refund whose
+        // answer was lost.
+        if (KeyToRefund.TryGetValue(idempotencyKey, out var known))
+        {
+            return Task.FromResult(Result<RefundResult>.Success(known));
+        }
+
         if (intent.Refunded + amount.Amount > intent.Amount)
         {
             // A real provider refuses this too. A fake that allowed it would hide a bug in the
@@ -154,9 +162,10 @@ internal sealed class FakePaymentGateway : IPaymentGateway
 
         Intents[providerRef] = intent with { Refunded = intent.Refunded + amount.Amount };
 
-        return Task.FromResult(Result<RefundResult>.Success(new RefundResult(
-            "re_fake_" + Guid.CreateVersion7().ToString("N"),
-            amount)));
+        var refund = new RefundResult("re_fake_" + Guid.CreateVersion7().ToString("N"), amount);
+        KeyToRefund[idempotencyKey] = refund;
+
+        return Task.FromResult(Result<RefundResult>.Success(refund));
     }
 
     /// <inheritdoc />
@@ -352,6 +361,7 @@ internal sealed class FakePaymentGateway : IPaymentGateway
     {
         Intents.Clear();
         KeyToRef.Clear();
+        KeyToRefund.Clear();
         Hidden.Clear();
         RefuseRefunds = false;
         RefuseSettlementListing = false;

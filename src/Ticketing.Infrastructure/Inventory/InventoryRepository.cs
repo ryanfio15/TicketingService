@@ -1,4 +1,6 @@
 using Dapper;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Inventory;
 using Ticketing.Domain.Auditing;
@@ -30,6 +32,7 @@ namespace Ticketing.Infrastructure.Inventory;
 /// </remarks>
 internal sealed class InventoryRepository(
     ISqlConnectionFactory connections,
+    TicketingDbContext context,
     ITenantContext tenantContext) : IInventoryRepository
 {
     /// <summary>
@@ -722,4 +725,44 @@ internal sealed class InventoryRepository(
                 cancellationToken: cancellationToken)).ConfigureAwait(false);
     }
 
+
+    /// <inheritdoc />
+    public async Task<bool> ConvertHoldInTransactionAsync(
+        Guid holdId,
+        Guid organizationId,
+        DateTimeOffset asOf,
+        CancellationToken cancellationToken) =>
+        await RunInTransactionAsync(
+            ConvertHoldSql,
+            new { HoldId = holdId, OrganizationId = organizationId, AsOf = asOf },
+            cancellationToken).ConfigureAwait(false) == 1;
+
+    /// <inheritdoc />
+    public async Task<bool> ReleaseHoldInTransactionAsync(
+        Guid holdId,
+        Guid organizationId,
+        CancellationToken cancellationToken) =>
+        await RunInTransactionAsync(
+            ReleaseHoldSql,
+            new { HoldId = holdId, OrganizationId = organizationId },
+            cancellationToken).ConfigureAwait(false) == 1;
+
+    /// <remarks>
+    /// The statements open a transaction of their own. Inside another one that only counts how deep it
+    /// is: nothing is final until the outer one commits.
+    /// </remarks>
+    private Task<int> RunInTransactionAsync(
+        string sql,
+        object parameters,
+        CancellationToken cancellationToken)
+    {
+        var transaction = context.Database.CurrentTransaction
+            ?? throw new InvalidOperationException("No transaction is open.");
+
+        return context.Database.GetDbConnection().ExecuteScalarAsync<int>(new CommandDefinition(
+            sql,
+            parameters,
+            transaction.GetDbTransaction(),
+            cancellationToken: cancellationToken));
+    }
 }

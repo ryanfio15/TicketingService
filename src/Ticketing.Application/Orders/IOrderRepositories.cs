@@ -39,6 +39,13 @@ public interface IOrderRepository
     /// <param name="order">The order to add.</param>
     void Add(Order order);
 
+    /// <summary>
+    /// Makes the next save fail if another process changed the order since it was read, even when
+    /// nothing on it changed here.
+    /// </summary>
+    /// <param name="order">The order.</param>
+    void MarkChanged(Order order);
+
     /// <summary>Loads an order with its lines, for modification.</summary>
     /// <param name="id">The order id.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>

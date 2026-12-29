@@ -45,6 +45,17 @@ internal sealed class OrderRepository(
     public void Add(Order order) => context.Orders.Add(order);
 
     /// <inheritdoc />
+    public void MarkChanged(Order order)
+    {
+        var entry = context.Entry(order);
+
+        if (entry.State == EntityState.Unchanged)
+        {
+            entry.Property(o => o.Status).IsModified = true;
+        }
+    }
+
+    /// <inheritdoc />
     public Task<Order?> GetAsync(Guid id, CancellationToken cancellationToken) =>
         context.Orders.FirstOrDefaultAsync(o => o.Id == id, cancellationToken);
 

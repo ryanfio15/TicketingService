@@ -331,4 +331,32 @@ public interface IInventoryRepository
         int capacity,
         AuditEntry audit,
         CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Turns a hold into a sale like <see cref="ConvertHoldAsync"/>, inside the transaction the unit of
+    /// work has open, so that it commits with whatever else is in it.
+    /// </summary>
+    /// <param name="holdId">The hold.</param>
+    /// <param name="organizationId">Owning tenant.</param>
+    /// <param name="asOf">The hold must not have expired by then.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>True when the units were sold.</returns>
+    Task<bool> ConvertHoldInTransactionAsync(
+        Guid holdId,
+        Guid organizationId,
+        DateTimeOffset asOf,
+        CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Releases a hold like <see cref="ReleaseHoldAsync"/>, inside the transaction the unit of work has
+    /// open.
+    /// </summary>
+    /// <param name="holdId">The hold.</param>
+    /// <param name="organizationId">Owning tenant.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>True when it was active until now.</returns>
+    Task<bool> ReleaseHoldInTransactionAsync(
+        Guid holdId,
+        Guid organizationId,
+        CancellationToken cancellationToken);
 }

@@ -81,6 +81,12 @@ builder.Services
     .ValidateOnStart();
 
 builder.Services
+    .AddOptions<SplitOrderOptions>()
+    .Bind(builder.Configuration.GetSection(SplitOrderOptions.SectionName))
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+
+builder.Services
     .AddOptions<ReconciliationOptions>()
     .Bind(builder.Configuration.GetSection(ReconciliationOptions.SectionName))
     .ValidateDataAnnotations()
@@ -115,6 +121,7 @@ builder.Services.AddHostedService<IdempotencyPurgeJob>();
 builder.Services.AddHostedService<SlotCancellationJob>();
 builder.Services.AddHostedService<OutboxDispatchJob>();
 builder.Services.AddHostedService<OrderReconcilerJob>();
+builder.Services.AddHostedService<SplitOrderJob>();
 builder.Services.AddHostedService<WebhookDeliveryJob>();
 builder.Services.AddHostedService<ReportRollupJob>();
 builder.Services.AddHostedService<DailyReconciliationJob>();

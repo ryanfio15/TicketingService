@@ -1,4 +1,5 @@
 using Ticketing.Application.Catalog.Slots;
+using Ticketing.Application.Sharding;
 using Ticketing.Domain.Orders;
 using Ticketing.Domain.Tickets;
 
@@ -64,9 +65,33 @@ public sealed class TicketIssuer(ITicketRepository tickets, ISlotRepository slot
             return existing;
         }
 
+        return await IssueLinesAsync(
+            order.OrganizationId,
+            order.Id,
+            [.. order.Lines.Select(l => new SoldLine(l.Id, l.SlotId, l.TicketTypeId, l.HoldId, l.Quantity))],
+            issuedAt,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Issues one ticket per unit on the given lines, without asking whether it already did.</summary>
+    /// <param name="organizationId">Owning tenant.</param>
+    /// <param name="orderId">The order, which may be in another database.</param>
+    /// <param name="lines">Lines whose slots are in this one.</param>
+    /// <param name="issuedAt">The confirmation instant.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The tickets, staged and not yet saved.</returns>
+    public async Task<IReadOnlyList<Ticket>> IssueLinesAsync(
+        Guid organizationId,
+        Guid orderId,
+        IReadOnlyList<SoldLine> lines,
+        DateTimeOffset issuedAt,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(lines);
+
         var issued = new List<Ticket>();
 
-        foreach (var line in order.Lines)
+        foreach (var line in lines)
         {
             var slot = await slots
                 .GetCrossTenantAsync(line.SlotId, cancellationToken)
@@ -86,8 +111,8 @@ public sealed class TicketIssuer(ITicketRepository tickets, ISlotRepository slot
             for (var unit = 0; unit < line.Quantity; unit++)
             {
                 var ticket = Ticket.Issue(
-                    order.OrganizationId,
-                    order.Id,
+                    organizationId,
+                    orderId,
                     line.Id,
                     line.SlotId,
                     line.TicketTypeId,
@@ -100,7 +125,7 @@ public sealed class TicketIssuer(ITicketRepository tickets, ISlotRepository slot
                     // Issue() only fails on inputs this method controls, so a failure here is a
                     // bug in the caller rather than a business outcome worth reporting.
                     throw new InvalidOperationException(
-                        $"Could not issue a ticket for order {order.Id}: {ticket.Error.Code}.");
+                        $"Could not issue a ticket for order {orderId}: {ticket.Error.Code}.");
                 }
 
                 tickets.Add(ticket.Value);

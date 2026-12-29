@@ -14,6 +14,7 @@ using Ticketing.Domain.Payments;
 using Ticketing.Domain.Pricing;
 using Ticketing.Domain.Reconciliation;
 using Ticketing.Domain.Reporting;
+using Ticketing.Domain.Sharding;
 using Ticketing.Domain.Tickets;
 using Ticketing.Domain.Venues;
 using Ticketing.Domain.Webhooks;
@@ -125,6 +126,12 @@ public sealed class TicketingDbContext : DbContext
     /// <summary>Stored responses for replayed idempotent requests.</summary>
     public DbSet<IdempotencyRecord> IdempotencyRecords => Set<IdempotencyRecord>();
 
+    /// <summary>What orders here are still waiting for from other databases.</summary>
+    public DbSet<ShardTask> ShardTasks => Set<ShardTask>();
+
+    /// <summary>What was carried out here for orders in other databases.</summary>
+    public DbSet<ShardTaskReceipt> ShardTaskReceipts => Set<ShardTaskReceipt>();
+
     /// <summary>
     /// The organization scoping every query. Read by the global query filters, which EF Core
     /// evaluates against the live context rather than capturing the value at model build
@@ -219,6 +226,8 @@ public sealed class TicketingDbContext : DbContext
         modelBuilder.Entity<AppUser>().HasQueryFilter(u => u.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<AuditEntry>().HasQueryFilter(a => a.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<OutboxMessage>().HasQueryFilter(m => m.OrganizationId == CurrentOrganizationId);
+        modelBuilder.Entity<ShardTask>().HasQueryFilter(t => t.OrganizationId == CurrentOrganizationId);
+        modelBuilder.Entity<ShardTaskReceipt>().HasQueryFilter(r => r.OrganizationId == CurrentOrganizationId);
         modelBuilder.Entity<IdempotencyRecord>().HasQueryFilter(r => r.OrganizationId == CurrentOrganizationId);
 
         base.OnModelCreating(modelBuilder);

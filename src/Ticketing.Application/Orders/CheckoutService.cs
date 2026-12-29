@@ -2,12 +2,12 @@ using System.Globalization;
 using System.Text.Json;
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Auditing;
-using Ticketing.Application.Catalog.Slots;
 using Ticketing.Application.Common;
 using Ticketing.Application.Inventory;
 using Ticketing.Application.Messaging;
 using Ticketing.Application.Payments;
 using Ticketing.Application.Pricing;
+using Ticketing.Application.Sharding;
 using Ticketing.Application.Tickets;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Inventory;
@@ -23,11 +23,13 @@ namespace Ticketing.Application.Orders;
 /// <param name="carts">Cart persistence.</param>
 /// <param name="orders">Order persistence.</param>
 /// <param name="payments">Payment persistence.</param>
-/// <param name="inventory">Hold verification and extension.</param>
+/// <param name="inventory">Hold conversion, for a free order.</param>
+/// <param name="holds">Hold verification and extension, wherever the event is.</param>
 /// <param name="quotes">Re-pricing at checkout.</param>
-/// <param name="slots">Slot persistence, to resolve the product whose rules applied.</param>
-/// <param name="priceRules">Pricing rules, to find which promo code the quote actually used.</param>
-/// <param name="promoCodes">Promo-code use counts, consumed in the order's transaction.</param>
+/// <param name="promoCodes">Limited promo codes, taken before the order is saved.</param>
+/// <param name="router">Says whether an event is on the order's own shard.</param>
+/// <param name="shards">Reaches the ones that are not.</param>
+/// <param name="splitOrders">Finishes a free order whose events are on several databases.</param>
 /// <param name="gateway">The payment provider.</param>
 /// <param name="outbox">Events published after the commit that produced them.</param>
 /// <param name="unitOfWork">Commit point.</param>
@@ -55,10 +57,12 @@ public sealed class CheckoutService(
     IOrderRepository orders,
     IPaymentRepository payments,
     IInventoryRepository inventory,
+    EventHolds holds,
     QuoteService quotes,
-    ISlotRepository slots,
-    IPriceRuleRepository priceRules,
-    IPromoCodeStore promoCodes,
+    PromoCodeUses promoCodes,
+    IShardRouter router,
+    IShardRunner shards,
+    SplitOrderService splitOrders,
     IPaymentGateway gateway,
     IOutbox outbox,
     IUnitOfWork unitOfWork,
@@ -111,8 +115,8 @@ public sealed class CheckoutService(
         // the buyer must add the items again rather than be sold something nobody is holding.
         foreach (var item in cart.Items)
         {
-            var hold = await inventory
-                .FindHoldAsync(item.HoldId, cart.OrganizationId, cancellationToken)
+            var hold = await holds
+                .FindAsync(item.SlotId, item.HoldId, cart.OrganizationId, cancellationToken)
                 .ConfigureAwait(false);
 
             if (hold is null || hold.Status != HoldStatus.Active)
@@ -152,8 +156,9 @@ public sealed class CheckoutService(
         // must not fail because the first attempt already did this.
         foreach (var item in cart.Items)
         {
-            await inventory
-                .ExtendHoldAsync(
+            await holds
+                .ExtendAsync(
+                    item.SlotId,
                     item.HoldId,
                     now.AddMinutes(Hold.CheckoutHoldMinutes),
                     now,
@@ -216,7 +221,7 @@ public sealed class CheckoutService(
         // Spec section 7: a code's use count is consumed with the same conditional update as
         // inventory. Taken here, keyed by the order, so a retried checkout takes one use and not
         // two -- and refused if the code ran out while the buyer was deciding.
-        var consumed = await TryConsumePromoCodeAsync(cart, order.Value, now, cancellationToken)
+        var consumed = await TryTakePromoCodesAsync(cart, order.Value, cancellationToken)
             .ConfigureAwait(false);
 
         if (!consumed)
@@ -238,8 +243,9 @@ public sealed class CheckoutService(
         // confirms inside this transaction. Asking a payment provider for a zero-amount intent is
         // both pointless and, for most providers, an error.
         var isFree = order.Value.Total == 0m;
+        var isSplit = await splitOrders.IsSplitAsync(order.Value, cancellationToken).ConfigureAwait(false);
 
-        if (isFree)
+        if (isFree && !isSplit)
         {
             var confirmed = order.Value.Confirm(now);
             if (confirmed.IsFailure)
@@ -267,9 +273,24 @@ public sealed class CheckoutService(
                 "order.created",
                 OrderEvent(order.Value),
                 EventAudience.Sale(order.Value.ChannelId));
+
+            if (isFree)
+            {
+                // Its events are in several databases, so they are sold one by one after this commit,
+                // exactly as if the order had just been paid.
+                splitOrders.Begin(order.Value, now);
+            }
         }
 
         await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+        if (isFree && isSplit)
+        {
+            await splitOrders.ContinueAsync(order.Value, cancellationToken).ConfigureAwait(false);
+
+            return Result<CheckoutResponse>.Success(
+                await DescribeAsync(order.Value, null, cancellationToken).ConfigureAwait(false));
+        }
 
         if (isFree)
         {
@@ -320,63 +341,58 @@ public sealed class CheckoutService(
                 .ConfigureAwait(false));
     }
 
-    /// <summary>
-    /// Takes one use of whichever promotional code the quote applied, if any.
-    /// </summary>
+    /// <summary>Takes one use of whichever limited promo codes the order's events have, if any.</summary>
     /// <remarks>
-    /// The code is read from the rules rather than from the request, so a client cannot consume a
-    /// use for a code the pricing engine did not actually apply. A cart with no code, or one whose
-    /// code has no limits, consumes nothing and succeeds.
+    /// All or none: codes live with their event, and each use commits by itself, so when one has run out
+    /// the ones already taken are given back.
     /// </remarks>
-    private async Task<bool> TryConsumePromoCodeAsync(
+    private async Task<bool> TryTakePromoCodesAsync(
         Cart cart,
         Order order,
-        DateTimeOffset now,
         CancellationToken cancellationToken)
     {
-        if (cart.Items.Count == 0)
+        var events = cart.Items
+            .Select(item => item.SlotId)
+            .GroupBy(RoutedId.SliceOf)
+            .Select(slice => slice.ToList())
+            .ToList();
+
+        var asked = new List<Guid>(events.Count);
+
+        foreach (var slotIds in events)
         {
-            return true;
-        }
+            asked.Add(slotIds[0]);
 
-        var slot = await slots.GetAsync(cart.Items.First().SlotId, cancellationToken)
-            .ConfigureAwait(false);
+            var taken = await WithPromoCodesAsync(
+                slotIds[0],
+                (uses, token) => uses.TryTakeAsync(slotIds, order.Id, cart.CustomerReference, token),
+                cancellationToken).ConfigureAwait(false);
 
-        if (slot is null)
-        {
-            return true;
-        }
-
-        var configured = await priceRules
-            .ListActiveAsync(slot.ProductId, cancellationToken)
-            .ConfigureAwait(false);
-
-        foreach (var rule in configured)
-        {
-            if (rule.PromoCode is null
-                || (rule.TotalUseLimit is null && rule.PerCustomerLimit is null))
+            if (taken)
             {
                 continue;
             }
 
-            var taken = await promoCodes
-                .TryConsumeAsync(
-                    rule.Id,
-                    order.Id,
-                    rule.PromoCode,
-                    cart.CustomerReference,
-                    now,
-                    cancellationToken)
-                .ConfigureAwait(false);
-
-            if (!taken)
+            foreach (var slotId in asked)
             {
-                return false;
+                await WithPromoCodesAsync(
+                    slotId, (uses, token) => uses.ReturnAsync(order.Id, token), cancellationToken)
+                    .ConfigureAwait(false);
             }
+
+            return false;
         }
 
         return true;
     }
+
+    private async Task<T> WithPromoCodesAsync<T>(
+        Guid slotId,
+        Func<PromoCodeUses, CancellationToken, Task<T>> work,
+        CancellationToken cancellationToken) =>
+        await router.IsHereAsync(slotId, cancellationToken).ConfigureAwait(false)
+            ? await work(promoCodes, cancellationToken).ConfigureAwait(false)
+            : await shards.RunNearAsync(slotId, work, cancellationToken).ConfigureAwait(false);
 
     /// <summary>Moves an order's held units to sold.</summary>
     /// <param name="order">The confirmed order.</param>

@@ -260,10 +260,11 @@ connection, with the reconciler finishing anything interrupted.
 
 - The cart and order live on the shard of the cart's **first** event.
 - Holds and tickets live with their own event, so stock and scans stay on one shard.
-- After payment, the order's shard sends "convert this hold" through its outbox. The other shard
-  converts it, issues the tickets and answers. Each message is safe to repeat.
-- If a hold has lapsed and the units cannot be taken again, that line is refunded. Phase 1 refunds the
-  whole order; a partial refund is new behaviour to agree on.
+- After payment, the order's shard saves one task per event with the payment. The API, or the worker if the
+  API stopped, asks each event's shard to convert the holds and issue the tickets. The shard does that in one
+  transaction with a receipt, so a task is safe to repeat. The order is confirmed with the last answer
+  ([ADR 0019](adr/0019-orders-across-shards-are-finished-by-tasks.md)).
+- If an event's holds have lapsed, only that event is refunded. Phase 1 refunds the whole order.
 
 An exchange between events on different shards works the same way. An order for one event, which should
 be nearly all of them, still uses one shard and normal transactions.
@@ -361,7 +362,7 @@ as the servers allow.
 | 2 | Which database? | **Agreed:** SQL Server 2022, Developer edition |
 | 3 | How far is one popular event split? | Open. Recommended: at most 8 slices, with a waiting room |
 | 4 | May the controller delete shards by itself? | Open. Recommended: everything automatic except the final deletion, at first |
-| 5 | Refund one line if one event in a mixed cart is lost? | Open. Recommended: yes, and keep the rest of the order |
+| 5 | Refund one event if it is lost from a mixed cart? | **Agreed:** yes, and keep the rest of the order |
 | 6 | Is a minute's delay acceptable when disabling a user? | **Agreed:** yes |
 
 ## 13. Sources
