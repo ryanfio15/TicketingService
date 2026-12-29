@@ -1,5 +1,4 @@
 using Ticketing.Application.Orders;
-using Ticketing.Application.Sharding;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Orders;
 using Ticketing.Domain.Tickets;
@@ -10,14 +9,12 @@ namespace Ticketing.Application.Tickets;
 /// <param name="tickets">Ticket persistence.</param>
 /// <param name="orders">Order lookup, to tell "no such order" from "no tickets yet".</param>
 /// <param name="signer">Barcode signing (ADR 0008).</param>
-/// <param name="router">Says whether an event is on the order's own shard.</param>
-/// <param name="shards">Reaches the tickets that are not.</param>
+/// <param name="orderTickets">Finds an order's tickets, wherever their events are.</param>
 public sealed class TicketService(
     ITicketRepository tickets,
     IOrderRepository orders,
     ITicketSigner signer,
-    IShardRouter router,
-    IShardRunner shards)
+    OrderTickets orderTickets)
 {
     /// <summary>Lists an order's tickets.</summary>
     /// <param name="orderId">The order.</param>
@@ -38,38 +35,10 @@ public sealed class TicketService(
             return Result<IReadOnlyList<TicketResponse>>.Failure(OrderErrors.NotFound);
         }
 
-        var issued = await ListWithEventsElsewhereAsync(order, cancellationToken).ConfigureAwait(false);
+        var issued = await orderTickets.ListAsync(order, cancellationToken).ConfigureAwait(false);
 
         return Result<IReadOnlyList<TicketResponse>>.Success(
             [.. issued.Select(TicketMapping.ToResponse)]);
-    }
-
-    private async Task<IReadOnlyList<Ticket>> ListWithEventsElsewhereAsync(
-        Order order,
-        CancellationToken cancellationToken)
-    {
-        var issued = await tickets.ListByOrderAsync(order.Id, cancellationToken).ConfigureAwait(false);
-        var elsewhere = new List<Ticket>();
-
-        foreach (var slotId in order.Lines
-            .Select(line => line.SlotId)
-            .DistinctBy(RoutedId.SliceOf))
-        {
-            if (!await router.IsHereAsync(slotId, cancellationToken).ConfigureAwait(false))
-            {
-                elsewhere.AddRange(await shards
-                    .RunNearAsync<ITicketRepository, IReadOnlyList<Ticket>>(
-                        slotId,
-                        (there, token) => there.ListByOrderAsync(order.Id, token),
-                        cancellationToken)
-                    .ConfigureAwait(false));
-            }
-        }
-
-        // Two of the events may share a database, which then answered for both.
-        return elsewhere.Count == 0
-            ? issued
-            : [.. issued.Concat(elsewhere).DistinctBy(t => t.Id).OrderBy(t => t.IssuedAt).ThenBy(t => t.Id)];
     }
 
     /// <summary>Builds the signed token a QR carries for one ticket.</summary>

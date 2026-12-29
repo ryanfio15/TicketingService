@@ -23,6 +23,19 @@ public sealed class ShardTaskTests
     }
 
     [Fact]
+    public void Create_ByAnEventForAnOrderElsewhere_LivesInTheEventsSlice()
+    {
+        var orderId = RoutedId.Create(7);
+
+        var task = ShardTask.Create(
+            Guid.CreateVersion7(), orderId, orderId, ShardTaskKind.RefundCancelled, "[]", Now, TimeSpan.Zero,
+            sourceId: RoutedId.Create(9)).Value;
+
+        RoutedId.SliceOf(task.Id).ShouldBe(9);
+        task.TargetId.ShouldBe(orderId);
+    }
+
+    [Fact]
     public void Create_WithoutAPayload_IsRefused() =>
         ShardTask.Create(
                 Guid.CreateVersion7(), Guid.CreateVersion7(), Guid.CreateVersion7(), ShardTaskKind.Sell, " ",

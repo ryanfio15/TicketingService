@@ -265,6 +265,9 @@ connection, with the reconciler finishing anything interrupted.
   transaction with a receipt, so a task is safe to repeat. The order is confirmed with the last answer
   ([ADR 0019](adr/0019-orders-across-shards-are-finished-by-tasks.md)).
 - If an event's holds have lapsed, only that event is refunded. Phase 1 refunds the whole order.
+- A refund takes the tickets back in each event's database first, then pays for those that came back. For a
+  cancelled event it is the event's shard that asks the order's shard to pay
+  ([ADR 0020](adr/0020-refunds-across-shards-take-the-tickets-first.md)).
 
 An exchange between events on different shards works the same way. An order for one event, which should
 be nearly all of them, still uses one shard and normal transactions.

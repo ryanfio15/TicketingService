@@ -7,6 +7,12 @@ public enum ShardTaskKind
 {
     /// <summary>Turn an order's holds for one event into a sale and issue its tickets.</summary>
     Sell = 1,
+
+    /// <summary>Take an order's tickets for one event back, because their buyer is refunded.</summary>
+    TakeBack = 2,
+
+    /// <summary>Refund an order whose tickets were voided because their event was cancelled.</summary>
+    RefundCancelled = 3,
 }
 
 /// <summary>How a task ended.</summary>
@@ -20,11 +26,12 @@ public enum ShardTaskOutcome
 }
 
 /// <summary>
-/// One event's share of an order that spans databases (docs/design/phase2-scale-out.md section 7).
+/// What one database still has to ask of another, for an order that spans databases
+/// (docs/design/phase2-scale-out.md section 7).
 /// </summary>
 /// <remarks>
-/// Saved in the order's database, in the same transaction as the decision that made it necessary, so a
-/// process that stops at any point leaves a record of what is left to do. The event's database keeps a
+/// Saved in the same transaction as the decision that made it necessary, so a process that stops at any
+/// point leaves a record of what is left to do. The database that is asked keeps a
 /// <see cref="ShardTaskReceipt"/>, which is what makes asking twice safe.
 /// </remarks>
 public sealed class ShardTask : Entity
@@ -63,7 +70,7 @@ public sealed class ShardTask : Entity
     /// <summary>The order the task belongs to.</summary>
     public Guid OrderId { get; private set; }
 
-    /// <summary>An id in the event's slice, which says which database to ask.</summary>
+    /// <summary>An id that says which database to ask: a slot, or the order itself.</summary>
     public Guid TargetId { get; private set; }
 
     /// <summary>What to do.</summary>
@@ -84,11 +91,11 @@ public sealed class ShardTask : Entity
     /// <summary>Why the last attempt failed.</summary>
     public string? LastError { get; private set; }
 
-    /// <summary>What the event's database answered, or null while it has not.</summary>
+    /// <summary>What the other database answered, or null while it has not.</summary>
     public ShardTaskOutcome? Outcome { get; private set; }
 
     /// <summary>
-    /// When the order was updated with the answers of all its tasks. Until then the worker keeps
+    /// When the asking database had recorded what follows from the answer. Until then the worker keeps
     /// coming back.
     /// </summary>
     public DateTimeOffset? CompletedAt { get; private set; }
@@ -96,13 +103,14 @@ public sealed class ShardTask : Entity
     /// <summary>Creates a task.</summary>
     /// <param name="organizationId">Owning tenant. Must not be empty.</param>
     /// <param name="orderId">The order. Must not be empty.</param>
-    /// <param name="targetId">An id in the event's slice. Must not be empty.</param>
+    /// <param name="targetId">An id that says which database to ask. Must not be empty.</param>
     /// <param name="kind">What to do.</param>
     /// <param name="payload">What the task needs to know, as JSON.</param>
     /// <param name="createdAt">The current time.</param>
     /// <param name="firstRetryAfter">
     /// How long the worker leaves it to the request that created it, which normally finishes it at once.
     /// </param>
+    /// <param name="sourceId">An id in the slice that asks, when that is not the order's.</param>
     /// <returns>The task, or a validation error.</returns>
     public static Result<ShardTask> Create(
         Guid organizationId,
@@ -111,7 +119,8 @@ public sealed class ShardTask : Entity
         ShardTaskKind kind,
         string? payload,
         DateTimeOffset createdAt,
-        TimeSpan firstRetryAfter)
+        TimeSpan firstRetryAfter,
+        Guid? sourceId = null)
     {
         if (organizationId == Guid.Empty
             || orderId == Guid.Empty
@@ -124,7 +133,7 @@ public sealed class ShardTask : Entity
         var at = createdAt.ToUniversalTime();
 
         return Result<ShardTask>.Success(new ShardTask(
-            RoutedId.CreateBeside(orderId),
+            RoutedId.CreateBeside(sourceId ?? orderId),
             organizationId,
             orderId,
             targetId,
@@ -134,7 +143,7 @@ public sealed class ShardTask : Entity
             at + firstRetryAfter));
     }
 
-    /// <summary>Records what the event's database answered.</summary>
+    /// <summary>Records what the other database answered.</summary>
     /// <param name="outcome">The answer.</param>
     /// <returns>Success, or an error when a different answer was already recorded.</returns>
     public Result Answer(ShardTaskOutcome outcome)

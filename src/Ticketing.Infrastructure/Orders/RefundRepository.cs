@@ -27,6 +27,17 @@ internal sealed class RefundRepository(TicketingDbContext context) : IRefundRepo
             .ConfigureAwait(false);
 
     /// <inheritdoc />
+    public async Task<IReadOnlyList<Refund>> ListByOrderCrossTenantAsync(
+        Guid orderId,
+        CancellationToken cancellationToken) =>
+        await context.Refunds
+            .IgnoreQueryFilters()
+            .Where(r => r.OrderId == orderId)
+            .OrderBy(r => r.CreatedAt)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+    /// <inheritdoc />
     public async Task<IReadOnlyList<Refund>> ListFailedAsync(
         int limit,
         CancellationToken cancellationToken) =>

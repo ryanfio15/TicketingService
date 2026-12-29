@@ -253,6 +253,7 @@ public static class ErrorCatalog
         [RefundErrors.NoTickets.Code] = HttpStatusCode.UnprocessableEntity,
         [RefundErrors.TicketsNotOnOrder.Code] = HttpStatusCode.UnprocessableEntity,
         [RefundErrors.InvalidState.Code] = HttpStatusCode.Conflict,
+        [RefundErrors.InProgress.Code] = HttpStatusCode.Conflict,
         [RefundErrors.NotFound.Code] = HttpStatusCode.NotFound,
 
         // Exchanges (spec section 11).

@@ -1,12 +1,11 @@
 using Microsoft.Extensions.Options;
-using Ticketing.Application.Orders;
 using Ticketing.Application.Sharding;
 using Ticketing.Infrastructure.Sharding;
 
 namespace Ticketing.Worker.Orders;
 
 /// <summary>
-/// Finishes paid orders that span databases when the request that began them could not
+/// Finishes sales and refunds that span databases when the process that began them could not
 /// (docs/design/phase2-scale-out.md section 7).
 /// </summary>
 /// <param name="shards">The databases to work on.</param>
@@ -52,7 +51,7 @@ internal sealed partial class SplitOrderJob(
             try
             {
                 await scope.ServiceProvider
-                    .GetRequiredService<SplitOrderService>()
+                    .GetRequiredService<ShardTaskContinuation>()
                     .ContinueAsync(orderId, cancellationToken)
                     .ConfigureAwait(false);
             }

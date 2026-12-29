@@ -99,6 +99,8 @@ public static class DependencyInjection
         services.AddScoped<IShardRunner, ShardRunner>();
         services.AddScoped<IShardTaskRepository, ShardTaskRepository>();
         services.AddScoped<ShardTaskHandler>();
+        services.AddScoped<ShardTaskSender>();
+        services.AddScoped<ShardTaskContinuation>();
         services.AddScoped<SharedDataCopier>();
 
         // CLAUDE.md forbids DateTime.UtcNow anywhere; everything that needs the clock injects
@@ -388,6 +390,10 @@ public static class DependencyInjection
         services.AddScoped<SplitOrderService>();
         services.AddScoped<IRefundRepository, RefundRepository>();
         services.AddScoped<RefundSettlement>();
+        services.AddScoped<RefundRecorder>();
+        services.AddScoped<RefundPolicy>();
+        services.AddScoped<SplitRefundService>();
+        services.AddScoped<CancelledEventRefunds>();
         services.AddScoped<RefundService>();
         services.AddScoped<IExchangeRepository, ExchangeRepository>();
         services.AddScoped<ExchangeService>();
@@ -397,6 +403,7 @@ public static class DependencyInjection
         // registered alongside the order services rather than behind a consumer.
         services.AddScoped<ITicketRepository, TicketRepository>();
         services.AddScoped<TicketIssuer>();
+        services.AddScoped<OrderTickets>();
         services.AddScoped<TicketService>();
         services.AddScoped<ITicketSigner, TicketSigner>();
         services.AddScoped<ITicketRedemptionRepository, TicketRedemptionRepository>();

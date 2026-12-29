@@ -320,7 +320,12 @@ public static class RefundErrors
         "REFUND_TICKETS_NOT_ON_ORDER",
         "Every ticket in a refund must belong to the order being refunded.");
 
-    /// <summary>No tickets were named.</summary>
+    /// <summary>The tickets are being taken back in other databases.</summary>
+    public static readonly Error InProgress = new(
+        "REFUND_IN_PROGRESS",
+        "A refund of this order is still being finished. Look at the order again in a minute.");
+
+    /// <summary>The request named no tickets.</summary>
     public static readonly Error NoTickets = new(
         "REFUND_NO_TICKETS",
         "A refund must name at least one ticket.");

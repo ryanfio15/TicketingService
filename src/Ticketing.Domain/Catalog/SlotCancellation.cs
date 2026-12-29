@@ -155,6 +155,17 @@ public sealed class SlotCancellation : AggregateRoot
         return Result.Success();
     }
 
+    /// <summary>Counts a refund made in another database.</summary>
+    /// <param name="succeeded">Whether the money went back.</param>
+    /// <remarks>
+    /// Also counts after completion: the tickets are void by then, and that database may have been down.
+    /// </remarks>
+    public void RecordRefund(bool succeeded)
+    {
+        RefundedOrderCount += succeeded ? 1 : 0;
+        FailedRefundCount += succeeded ? 0 : 1;
+    }
+
     /// <summary>Adds tickets issued after the slot was cancelled, and starts again if it had finished.</summary>
     /// <param name="count">How many. Must be greater than zero.</param>
     /// <returns>Success, or a validation error.</returns>

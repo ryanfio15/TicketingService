@@ -47,7 +47,10 @@ public sealed class AfterSaleController(
     /// <response code="401">No token was supplied, or it failed validation.</response>
     /// <response code="403">The caller's role may not approve an amount this large.</response>
     /// <response code="404">No such order in the caller's organization.</response>
-    /// <response code="409">Already redeemed, past the refund cutoff, or more than the order's total.</response>
+    /// <response code="409">
+    /// Already redeemed or refunded, past the refund cutoff, more than the order's total, or
+    /// <c>REFUND_IN_PROGRESS</c>: a refund of this order is saved and still being finished.
+    /// </response>
     /// <response code="422">The request named no tickets, or tickets from another order.</response>
     [HttpPost("{id:guid}/refunds")]
     [Idempotent]

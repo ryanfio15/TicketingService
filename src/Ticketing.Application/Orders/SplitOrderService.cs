@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Text.Json;
-using Microsoft.Extensions.Logging;
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Messaging;
 using Ticketing.Application.Sharding;
@@ -17,16 +16,14 @@ namespace Ticketing.Application.Orders;
 /// </summary>
 /// <param name="orders">Order persistence.</param>
 /// <param name="payments">What was taken for the order.</param>
-/// <param name="refunds">Refund persistence.</param>
 /// <param name="tasks">What each event's database still has to do.</param>
 /// <param name="router">Says whether an event is on the order's own shard.</param>
-/// <param name="shards">Reaches the others.</param>
+/// <param name="sender">Asks the others.</param>
+/// <param name="recorder">Records refunds.</param>
 /// <param name="settlement">Returns the money for events that could not be sold.</param>
 /// <param name="outbox">Events published after the commit that produced them.</param>
-/// <param name="auditLog">Audit trail.</param>
 /// <param name="unitOfWork">Commit point.</param>
 /// <param name="timeProvider">The clock.</param>
-/// <param name="logger">Diagnostics.</param>
 /// <remarks>
 /// <para>
 /// Databases cannot share a transaction, so the sale is a list of tasks, one per event. They are saved
@@ -36,30 +33,19 @@ namespace Ticketing.Application.Orders;
 /// </para>
 /// <para>An order for events on one database never gets here.</para>
 /// </remarks>
-public sealed partial class SplitOrderService(
+public sealed class SplitOrderService(
     IOrderRepository orders,
     IPaymentRepository payments,
-    IRefundRepository refunds,
     IShardTaskRepository tasks,
     IShardRouter router,
-    IShardRunner shards,
+    ShardTaskSender sender,
+    RefundRecorder recorder,
     RefundSettlement settlement,
     IOutbox outbox,
-    IAuditLog auditLog,
     IUnitOfWork unitOfWork,
-    TimeProvider timeProvider,
-    ILogger<SplitOrderService> logger)
+    TimeProvider timeProvider)
 {
     private const string Actor = "split-order";
-
-    /// <summary>How long the worker leaves an order to the request that is already finishing it.</summary>
-    private static readonly TimeSpan FirstRetryAfter = TimeSpan.FromSeconds(10);
-
-    /// <summary>
-    /// How long to wait for one database. A payment provider gives up on a webhook after about as long,
-    /// and the worker continues anyway.
-    /// </summary>
-    private static readonly TimeSpan AnswerTimeout = TimeSpan.FromSeconds(5);
 
     /// <summary>Whether any of an order's events is on another database.</summary>
     /// <param name="order">The order. The current shard must be its own.</param>
@@ -118,20 +104,7 @@ public sealed partial class SplitOrderService(
                 ShardTaskKind.Sell,
                 payload,
                 paidAt,
-                FirstRetryAfter).Value);
-        }
-    }
-
-    /// <summary>Continues an order the worker found waiting.</summary>
-    /// <param name="orderId">The order, on the current shard.</param>
-    /// <param name="cancellationToken">Cancels the operation.</param>
-    public async Task ContinueAsync(Guid orderId, CancellationToken cancellationToken)
-    {
-        var order = await orders.GetCrossTenantAsync(orderId, cancellationToken).ConfigureAwait(false);
-
-        if (order is not null)
-        {
-            await ContinueAsync(order, cancellationToken).ConfigureAwait(false);
+                ShardTaskSender.FirstRetryAfter).Value);
         }
     }
 
@@ -147,7 +120,7 @@ public sealed partial class SplitOrderService(
         ArgumentNullException.ThrowIfNull(order);
 
         var open = (await tasks.ListByOrderAsync(order.Id, cancellationToken).ConfigureAwait(false))
-            .Where(task => task.CompletedAt is null)
+            .Where(task => task.Kind == ShardTaskKind.Sell && task.CompletedAt is null)
             .ToList();
 
         if (open.Count == 0)
@@ -155,43 +128,9 @@ public sealed partial class SplitOrderService(
             return;
         }
 
-        foreach (var task in open.Where(task => task.Outcome is null))
-        {
-            await AskAsync(task, cancellationToken).ConfigureAwait(false);
-            await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-        }
-
-        if (open.TrueForAll(task => task.Outcome is not null))
+        if (await sender.AskAsync(open, cancellationToken).ConfigureAwait(false))
         {
             await FinishAsync(order, open, cancellationToken).ConfigureAwait(false);
-        }
-    }
-
-    private async Task AskAsync(ShardTask task, CancellationToken cancellationToken)
-    {
-        var request = new ShardTaskRequest(
-            task.Id, task.OrganizationId, task.OrderId, task.Kind, task.Payload, task.CreatedAt);
-
-        using var limited = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        limited.CancelAfter(AnswerTimeout);
-
-        try
-        {
-            var outcome = await shards
-                .RunNearAsync<ShardTaskHandler, ShardTaskOutcome>(
-                    task.TargetId,
-                    (handler, token) => handler.HandleAsync(request, token),
-                    limited.Token)
-                .ConfigureAwait(false);
-
-            task.Answer(outcome);
-        }
-#pragma warning disable CA1031 // Whatever stopped this event must not stop the order's other events.
-        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
-#pragma warning restore CA1031
-        {
-            NoAnswer(logger, task.Id, task.OrderId, ex);
-            task.Retry(ex.Message, timeProvider.GetUtcNow());
         }
     }
 
@@ -228,7 +167,7 @@ public sealed partial class SplitOrderService(
             EventAudience.Sale(order.ChannelId));
 
         // What the buyer paid for the events that were gone goes back. The rest of the order stands.
-        var refund = RefundLost(order, lost, now);
+        var refund = RefundLost(order, lost);
 
         var committed = await CommitAsync(answered, now, cancellationToken).ConfigureAwait(false);
 
@@ -239,7 +178,7 @@ public sealed partial class SplitOrderService(
         }
     }
 
-    private Refund? RefundLost(Order order, HashSet<Guid> lost, DateTimeOffset now)
+    private Refund? RefundLost(Order order, HashSet<Guid> lost)
     {
         var amount = order.Lines.Where(line => lost.Contains(line.Id)).Sum(line => line.LineTotal);
 
@@ -248,33 +187,8 @@ public sealed partial class SplitOrderService(
             return null;
         }
 
-        var refund = Refund.Record(
-            order.OrganizationId,
-            order.Id,
-            "Paid after the held tickets were gone.",
-            amount,
-            fee: 0m,
-            order.Currency,
-            Actor,
-            now).Value;
-
-        order.Refund(amount);
-        refunds.Add(refund);
-
-        var refunded = RefundService.RefundEvent(refund, order);
-
-        outbox.Queue(
-            order.OrganizationId, "order.refunded", refunded, EventAudience.Sale(order.ChannelId));
-
-        auditLog.RecordFor(
-            order.OrganizationId,
-            Actor,
-            nameof(Refund),
-            refund.Id.ToString(),
-            "Refunded",
-            after: refunded);
-
-        return refund;
+        return recorder.Record(
+            order, amount, fee: 0m, "Paid after the held tickets were gone.", Actor, ticketIds: []).Value;
     }
 
     /// <summary>Nothing could be sold, so the order ends like any other that was paid too late.</summary>
@@ -344,10 +258,4 @@ public sealed partial class SplitOrderService(
         $$"""
         {"orderId":"{{order.Id}}","organizationId":"{{order.OrganizationId}}","total":{{order.Total.ToString(CultureInfo.InvariantCulture)}},"currency":"{{order.Currency}}","status":"{{order.Status}}"}
         """;
-
-    [LoggerMessage(
-        EventId = 1510,
-        Level = LogLevel.Warning,
-        Message = "No answer to task {TaskId} of order {OrderId}. The worker tries again.")]
-    private static partial void NoAnswer(ILogger logger, Guid taskId, Guid orderId, Exception exception);
 }

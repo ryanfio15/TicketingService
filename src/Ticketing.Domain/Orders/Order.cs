@@ -293,6 +293,23 @@ public sealed class Order : AggregateRoot
     /// </remarks>
     public Result Refund(decimal amount)
     {
+        var refundable = CheckRefundable(amount);
+        if (refundable.IsFailure)
+        {
+            return refundable;
+        }
+
+        RefundedAmount += amount;
+        Status = RefundedAmount == Total ? OrderStatus.Refunded : OrderStatus.PartiallyRefunded;
+
+        return Result.Success();
+    }
+
+    /// <summary>Whether an amount can be returned, without returning it.</summary>
+    /// <param name="amount">What would go back.</param>
+    /// <returns>Success, or what <see cref="Refund"/> would answer.</returns>
+    public Result CheckRefundable(decimal amount)
+    {
         if (amount <= 0m)
         {
             return Result.Failure(OrderErrors.RefundAmountInvalid);
@@ -303,15 +320,9 @@ public sealed class Order : AggregateRoot
             return Result.Failure(OrderErrors.InvalidState);
         }
 
-        if (RefundedAmount + amount > Total)
-        {
-            return Result.Failure(OrderErrors.RefundExceedsTotal);
-        }
-
-        RefundedAmount += amount;
-        Status = RefundedAmount == Total ? OrderStatus.Refunded : OrderStatus.PartiallyRefunded;
-
-        return Result.Success();
+        return RefundedAmount + amount > Total
+            ? Result.Failure(OrderErrors.RefundExceedsTotal)
+            : Result.Success();
     }
 
     /// <summary>Cancels a confirmed order.</summary>
