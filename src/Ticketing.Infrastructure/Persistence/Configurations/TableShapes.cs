@@ -51,6 +51,28 @@ internal static class TableShapes
     }
 
     /// <summary>
+    /// The same shape as <see cref="SequenceClustered{TEntity}"/>, for rows that belong to another
+    /// entity, such as order lines.
+    /// </summary>
+    /// <typeparam name="TOwner">The owning entity type.</typeparam>
+    /// <typeparam name="TEntity">The owned entity type.</typeparam>
+    /// <param name="builder">The owned entity builder.</param>
+    public static void SequenceClustered<TOwner, TEntity>(
+        OwnedNavigationBuilder<TOwner, TEntity> builder)
+        where TOwner : class
+        where TEntity : class
+    {
+        builder.HasKey(nameof(Entity.Id)).IsClustered(false);
+
+        // The id is assigned in the domain, like every other key here. Without this EF treats a Guid
+        // key as store-generated and plans the write accordingly.
+        builder.Property<Guid>(nameof(Entity.Id)).ValueGeneratedNever();
+
+        builder.Property<long>(SequenceColumn).ValueGeneratedOnAdd();
+        builder.HasIndex(SequenceColumn).IsUnique().IsClustered();
+    }
+
+    /// <summary>
     /// Maps the optimistic concurrency token to SQL Server's <c>rowversion</c>. Surfaced to
     /// clients as an <c>ETag</c> and required back in <c>If-Match</c> on admin edits.
     /// </summary>

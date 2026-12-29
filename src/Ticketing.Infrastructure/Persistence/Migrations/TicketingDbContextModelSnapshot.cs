@@ -469,9 +469,9 @@ namespace Ticketing.Infrastructure.Persistence.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("nvarchar(64)");
 
-                    b.Property<string>("ResponseBody")
+                    b.Property<byte[]>("ResponseBody")
                         .HasMaxLength(256)
-                        .HasColumnType("nvarchar(max)");
+                        .HasColumnType("varbinary(max)");
 
                     b.Property<int?>("ResponseCode")
                         .HasColumnType("int");
@@ -489,8 +489,6 @@ namespace Ticketing.Infrastructure.Persistence.Migrations
 
                     SqlServerKeyBuilderExtensions.IsClustered(b.HasKey("Id"), false);
 
-                    b.HasIndex("CreatedAt");
-
                     b.HasIndex("Sequence")
                         .IsUnique();
 
@@ -499,6 +497,10 @@ namespace Ticketing.Infrastructure.Persistence.Migrations
                     b.HasIndex("ClientId", "Key")
                         .IsUnique()
                         .HasDatabaseName("UX_IdempotencyRecords_Client_Key");
+
+                    SqlServerIndexBuilderExtensions.UseDataCompression(b.HasIndex("ClientId", "Key"), DataCompressionType.Page);
+
+                    b.HasIndex("Status", "CreatedAt");
 
                     b.ToTable("IdempotencyRecords", (string)null);
                 });
@@ -1929,6 +1931,12 @@ namespace Ticketing.Infrastructure.Persistence.Migrations
                                 .HasPrecision(19, 4)
                                 .HasColumnType("decimal(19,4)");
 
+                            b1.Property<long>("Sequence")
+                                .ValueGeneratedOnAdd()
+                                .HasColumnType("bigint");
+
+                            SqlServerPropertyBuilderExtensions.UseIdentityColumn(b1.Property<long>("Sequence"));
+
                             b1.Property<Guid>("SlotId")
                                 .HasColumnType("uniqueidentifier");
 
@@ -1937,9 +1945,16 @@ namespace Ticketing.Infrastructure.Persistence.Migrations
 
                             b1.HasKey("Id");
 
+                            SqlServerKeyBuilderExtensions.IsClustered(b1.HasKey("Id"), false);
+
                             b1.HasIndex("CartId");
 
                             b1.HasIndex("HoldId");
+
+                            b1.HasIndex("Sequence")
+                                .IsUnique();
+
+                            SqlServerIndexBuilderExtensions.IsClustered(b1.HasIndex("Sequence"));
 
                             b1.ToTable("CartItems", (string)null);
 
@@ -2005,6 +2020,12 @@ namespace Ticketing.Infrastructure.Persistence.Migrations
                             b1.Property<int>("Quantity")
                                 .HasColumnType("int");
 
+                            b1.Property<long>("Sequence")
+                                .ValueGeneratedOnAdd()
+                                .HasColumnType("bigint");
+
+                            SqlServerPropertyBuilderExtensions.UseIdentityColumn(b1.Property<long>("Sequence"));
+
                             b1.Property<Guid>("SlotId")
                                 .HasColumnType("uniqueidentifier");
 
@@ -2017,7 +2038,14 @@ namespace Ticketing.Infrastructure.Persistence.Migrations
 
                             b1.HasKey("Id");
 
+                            SqlServerKeyBuilderExtensions.IsClustered(b1.HasKey("Id"), false);
+
                             b1.HasIndex("OrderId");
+
+                            b1.HasIndex("Sequence")
+                                .IsUnique();
+
+                            SqlServerIndexBuilderExtensions.IsClustered(b1.HasIndex("Sequence"));
 
                             b1.HasIndex("SlotId");
 

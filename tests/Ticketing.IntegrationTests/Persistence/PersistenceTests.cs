@@ -70,6 +70,40 @@ public sealed class PersistenceTests(DatabaseFixture fixture)
         partitions.ShouldBe(16);
     }
 
+    [Theory]
+    [InlineData("OrderLines")]
+    [InlineData("CartItems")]
+    public async Task BusyTable_IsStoredInTheOrderRowsAreAdded(string table)
+    {
+        // ADR 0001. Stored by its random id, every new row would land on a different page.
+        await using var context = fixture.CreateContext(new TestTenantContext());
+
+        var column = await context.Database
+            .SqlQuery<string>($"""
+                SELECT COL_NAME(object_id, column_id) AS Value
+                FROM sys.index_columns
+                WHERE object_id = OBJECT_ID({table}) AND index_id = 1
+                """)
+            .SingleAsync(TestContext.Current.CancellationToken);
+
+        column.ShouldBe("Sequence");
+    }
+
+    [Fact]
+    public async Task Database_UsesOneCheckpointAMinute()
+    {
+        // ADR 0018. The default writes the same pages again and again once memory is short.
+        await using var context = fixture.CreateContext(new TestTenantContext());
+
+        var seconds = await context.Database
+            .SqlQuery<int>($"""
+                SELECT target_recovery_time_in_seconds AS Value FROM sys.databases WHERE database_id = DB_ID()
+                """)
+            .SingleAsync(TestContext.Current.CancellationToken);
+
+        seconds.ShouldBe(0);
+    }
+
     [Fact]
     public async Task QueryFilter_ScopesRowsToTheCallersOrganization()
     {

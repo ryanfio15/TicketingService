@@ -611,7 +611,7 @@ The API scales by adding identical stateless instances. Correctness under that s
 
 - The same key with the same body returns the stored response.
 - The same key with a different body returns `422`; a request still in progress returns `409`.
-- Records are deleted after 24 hours by an hourly job.
+- Records are deleted after 24 hours by a job that deletes a little every two seconds.
 
 ### Caching (Redis, never the source of truth)
 

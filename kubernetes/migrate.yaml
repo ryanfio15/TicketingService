@@ -15,8 +15,9 @@ spec:
           workingDir: /tmp
           env:
             - { name: SA_PASSWORD, valueFrom: { secretKeyRef: { name: sql-admin, key: password } } }
+            # Rebuilding a large table takes longer than the usual limit of 30 seconds.
             - name: ConnectionStrings__Ticketing
-              value: Server=sql-SHARD.sql,1433;Database=Ticketing;User Id=sa;Password=$(SA_PASSWORD);Encrypt=True;TrustServerCertificate=True
+              value: Server=sql-SHARD.sql,1433;Database=Ticketing;User Id=sa;Password=$(SA_PASSWORD);Encrypt=True;TrustServerCertificate=True;Command Timeout=3600
       containers:
         - name: login
           image: mcr.microsoft.com/mssql/server:2022-latest
@@ -39,3 +40,7 @@ spec:
               IF USER_ID('ticketing_app') IS NULL CREATE USER ticketing_app FOR LOGIN ticketing_app;
               ALTER ROLE db_datareader ADD MEMBER ticketing_app;
               ALTER ROLE db_datawriter ADD MEMBER ticketing_app;
+              -- Without log backups SQL Server writes all changed pages whenever the log is 70% full: every few
+              -- seconds with a small log. 524288 pages are 4 GB (ADR 0018).
+              IF (SELECT size FROM sys.database_files WHERE name = 'Ticketing_log') < 524288
+                ALTER DATABASE Ticketing MODIFY FILE (NAME = Ticketing_log, SIZE = 4GB);

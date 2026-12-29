@@ -43,9 +43,11 @@ orders/s needs. Section 12 lists the decisions still open.
       with its core full. One RabbitMQ carries checkouts, not paid orders too. The control database is fine.
 - [x] **Why orders become slow with 250,000 or more in each database (2026-12-29).** The data no longer fits in
       memory (`tests/load/README.md`, "Slower with fuller databases").
-- [ ] **Before step 4, to agree on:** fix the idempotency cleanup (it stops working and stalls sales), set
-      `TARGET_RECOVERY_TIME = 0`, make idempotency records smaller, and store order lines and cart items in the
-      order they are added. All four change the database.
+- [x] **Databases stay fast for longer (2026-12-29).** Orders stay within the target up to about 600,000 in each
+      database instead of 250,000, also while old idempotency records are deleted
+      ([ADR 0018](design/adr/0018-keep-databases-fast-when-they-outgrow-memory.md)). Stop the API and the worker
+      for the migration.
+- [ ] **Later: move finished events out of the busy databases.** Past 600,000 orders they become slow again.
 - [ ] **Step 4, orders across shards.**
 
 ### M6 progress
