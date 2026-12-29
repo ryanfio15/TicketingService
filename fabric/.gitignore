@@ -1,0 +1,4 @@
+# Personal settings, generated passwords, SSH configuration and logs. Never commit these.
+.env
+.local/
+__pycache__/
