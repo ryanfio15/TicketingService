@@ -43,7 +43,8 @@ ssh -F fabric\.local\servers.cfg lb "cd /opt/ticketing/k8s && sudo k3s kubectl a
 & $py fabric\run.py kubernetes\setup\7-deploy.sh lb TAG 4                           # 4 databases
 ```
 
-`7-deploy.sh` runs `migrate.yaml` for each database, then `config.yaml`, `seed.yaml` and `app.yaml`. It replaces
+`7-deploy.sh` runs `migrate.yaml` for each database and the reporting database, then `config.yaml`,
+`seed.yaml` and `app.yaml`. It replaces
 `TAG` and `SHARD` in them. Run it again to deploy a new version.
 
 For load tests: apply `load-test-limits.yaml` before `7-deploy.sh`. `second-ingress.sh` runs Traefik on `worker`
@@ -52,5 +53,7 @@ too, and `api-pods.sh 4 4` fixes the number of API pods.
 ## Adding a shard
 
 Raise `replicas` of the `sql` StatefulSet, run `migrate.yaml` for the new number, add its connection string
-to the `ticketing-shards` secret as `Shards__shard2` and so on, and restart the API and the worker. New
+to the `ticketing-shards` secret as `Shards__shard2` and so on, and restart the API and the worker. That secret
+also needs `ConnectionStrings__Reporting`, for the reporting database that several shards share
+([ADR 0021](../docs/design/adr/0021-lists-and-reports-read-a-copy-of-every-shard.md)). New
 events then go to it. Never remove or rename one that has events.

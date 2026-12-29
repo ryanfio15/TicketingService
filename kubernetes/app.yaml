@@ -1,7 +1,8 @@
 # The API and the worker. Replace TAG with the image version.
 #
 # Secrets hold the connection strings and keys: "ticketing" for both programs, "ticketing-api" for the
-# API, and "ticketing-shards" with one Shards__<name> for every database after the first.
+# API, and "ticketing-shards" with one Shards__<name> for every database after the first, and
+# ConnectionStrings__Reporting.
 apiVersion: v1
 kind: Service
 metadata: { name: api, namespace: ticketing }

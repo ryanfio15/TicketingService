@@ -1,8 +1,10 @@
-# Brings one shard's schema up to date and gives the application its login. Replace SHARD with the
-# number of the sql pod and TAG with the image version. Safe to repeat.
+# Brings one database's schema up to date and gives the application its login. Replace SHARD with the
+# number of the sql pod, DBNAME with Ticketing for a shard or TicketingReporting for the reporting
+# database, JOBNAME with a name for the job, SHARDS with the number of shards and TAG with the image version.
+# Safe to repeat.
 apiVersion: batch/v1
 kind: Job
-metadata: { name: migrate-SHARD, namespace: ticketing }
+metadata: { name: migrate-JOBNAME, namespace: ticketing }
 spec:
   backoffLimit: 3
   template:
@@ -17,7 +19,7 @@ spec:
             - { name: SA_PASSWORD, valueFrom: { secretKeyRef: { name: sql-admin, key: password } } }
             # Rebuilding a large table takes longer than the usual limit of 30 seconds.
             - name: ConnectionStrings__Ticketing
-              value: Server=sql-SHARD.sql,1433;Database=Ticketing;User Id=sa;Password=$(SA_PASSWORD);Encrypt=True;TrustServerCertificate=True;Command Timeout=3600
+              value: Server=sql-SHARD.sql,1433;Database=DBNAME;User Id=sa;Password=$(SA_PASSWORD);Encrypt=True;TrustServerCertificate=True;Command Timeout=3600
       containers:
         - name: login
           image: mcr.microsoft.com/mssql/server:2022-latest
@@ -33,7 +35,7 @@ spec:
             - -U
             - sa
             - -d
-            - Ticketing
+            - DBNAME
             - -Q
             - |
               IF SUSER_ID('ticketing_app') IS NULL CREATE LOGIN ticketing_app WITH PASSWORD = '$(APP_PASSWORD)';
@@ -42,5 +44,11 @@ spec:
               ALTER ROLE db_datawriter ADD MEMBER ticketing_app;
               -- Without log backups SQL Server writes all changed pages whenever the log is 70% full: every few
               -- seconds with a small log. 524288 pages are 4 GB (ADR 0018).
-              IF (SELECT size FROM sys.database_files WHERE name = 'Ticketing_log') < 524288
-                ALTER DATABASE Ticketing MODIFY FILE (NAME = Ticketing_log, SIZE = 4GB);
+              IF (SELECT size FROM sys.database_files WHERE name = 'DBNAME_log') < 524288
+                ALTER DATABASE [DBNAME] MODIFY FILE (NAME = DBNAME_log, SIZE = 4GB);
+              -- The worker copies each shard's changes to the reporting database (ADR 0021).
+              IF 'DBNAME' = 'Ticketing' AND SHARDS > 1
+              BEGIN
+                EXEC dbo.StartChangeTracking;
+                GRANT VIEW CHANGE TRACKING ON SCHEMA::dbo TO ticketing_app;
+              END
