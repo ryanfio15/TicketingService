@@ -528,16 +528,30 @@ several, add one setting per extra database, the same in the API and the worker:
 ```powershell
 $env:Shards__two   = "<connection string>"
 $env:Shards__three = "<connection string>"
+
+# Order lists and reports read a copy of all of them. Required as soon as there is more than one.
+$env:ConnectionStrings__Reporting = "<connection string>"
 ```
 
-- Migrate every database before starting the API, by running the migration bundle once for each with
-  `ConnectionStrings__Ticketing` pointing at it. Seed only the first.
+- Migrate every database before starting the API, the reporting database too, by running the migration bundle
+  once for each with `ConnectionStrings__Ticketing` pointing at it. Seed only the first.
+- Then run this once on every database **except** the reporting one. It makes SQL Server record which rows
+  change, which is how the worker knows what to copy:
+
+  ```sql
+  EXEC dbo.StartChangeTracking;
+  GRANT VIEW CHANGE TRACKING ON SCHEMA::dbo TO [<application user>];
+  ```
+
+- Lists and reports answer `503 REPORTING_NOT_READY` until the worker has copied every database once. After that
+  they are a few seconds behind. Opening one order is always current.
 - New events go to the database with the fewest. Existing events stay in the first one.
 - **Never rename or remove a shard that has events.** Its name is stored with them, and requests for those
   events fail until it is back.
 - Open carts with the `slotId` they are for. A cart cannot mix events from different databases yet.
 
-See [ADR 0017](docs/design/adr/0017-ids-name-their-slice-and-events-live-on-shards.md).
+See [ADR 0017](docs/design/adr/0017-ids-name-their-slice-and-events-live-on-shards.md) and
+[ADR 0021](docs/design/adr/0021-lists-and-reports-read-a-copy-of-every-shard.md).
 
 ### Deployment order
 

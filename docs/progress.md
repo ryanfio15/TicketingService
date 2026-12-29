@@ -61,7 +61,13 @@ orders/s needs. Section 12 lists the decisions still open.
         - refunds, voids and cancellations returned units before the ticket change was saved.
   - [ ] **3. Exchanges between databases,** then allow such carts. Until then `POST /carts/{id}/items` still
         refuses an event from another database.
-  - [ ] **4. The reporting database.** Sales reports leave out lines whose event is elsewhere until then.
+  - [x] **4. The reporting database (2026-12-29),** built before part 3 so that no report is ever incomplete
+        ([ADR 0021](design/adr/0021-lists-and-reports-read-a-copy-of-every-shard.md)). Order lists and reports read
+        a copy of every database, a few seconds behind. Also fixed: with several databases, the order list left out
+        the payment of orders outside the first one. **Installations with several databases need
+        `ConnectionStrings:Reporting` from now on** (README, "More than one database"). Checked with 369 unit and
+        718 integration tests, and with the real worker on four databases and the application's own login. Not
+        yet run on FABRIC.
 
 ### M6 progress
 

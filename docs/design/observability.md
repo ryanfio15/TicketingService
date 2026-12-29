@@ -66,6 +66,7 @@ that drains a queue can honestly say whether it is keeping up:
 | `ticketing.webhooks.pending` | deliveries | Attempts waiting |
 | `ticketing.webhooks.dead_lettered` | deliveries | Needing an admin |
 | `ticketing.reconciliation.open_findings` | findings | Unresolved discrepancies |
+| `ticketing.reporting.lag` | seconds | How far behind order lists and reports are |
 
 Each gauge answers zero when it cannot read the database rather than throwing. A callback that
 threw would take the whole collection cycle with it and lose the business counters too — and a
@@ -131,6 +132,14 @@ the same findings.
 A finding's `occurrenceCount` climbing day after day is the signal that nobody is dealing with it.
 That is visible in the report rather than in the alert, deliberately: an alert should say
 something is wrong, and the list should say how long it has been wrong.
+
+### Lists and reports falling behind
+
+Threshold on `ticketing.reporting.lag`, greater than 60 seconds for five minutes, for each shard.
+
+The copy runs every two seconds, so a minute means it fails or cannot keep up, and people are looking at old
+lists without knowing it (ADR 0021). A shard that was never copied reports 0 here: then lists and reports
+answer 503, which shows up as server errors.
 
 ### Payment failure spike
 
