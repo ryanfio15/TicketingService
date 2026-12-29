@@ -38,6 +38,9 @@ public enum DataSource
     /// <summary>The application service works it out, because it takes more than reading an id.</summary>
     Service,
 
-    /// <summary>All of them: a list or report that spans events.</summary>
+    /// <summary>All of them: a list that spans events.</summary>
     EveryShard,
+
+    /// <summary>The reporting database, a few seconds behind (ADR 0021).</summary>
+    Reporting,
 }

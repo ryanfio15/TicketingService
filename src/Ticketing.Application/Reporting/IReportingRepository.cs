@@ -58,6 +58,8 @@ public interface IReportingRepository
     /// right without anybody reconciling counters. Replacing a span rather than merging it also
     /// means an order that was refunded away stops being counted, which an incremental update
     /// would have to remember to subtract.
+    ///
+    /// An organization that has no rollups yet gets all its days, whatever the span.
     /// </remarks>
     Task<int> RebuildSalesRollupsAsync(
         Guid organizationId,
@@ -84,7 +86,7 @@ public interface IReportingRepository
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>One row per refund or void.</returns>
     /// <remarks>
-    /// Read from source rather than a rollup, deliberately. Spec section 12.7 wants the reason and
+    /// Read row by row rather than from a rollup, deliberately. Spec section 12.7 wants the reason and
     /// the actor on every row, which are per-event facts a daily total cannot carry, and the
     /// volume is a rounding error next to sales: an organization that refunds as often as it
     /// sells has a bigger problem than a slow report.

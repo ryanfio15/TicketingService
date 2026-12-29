@@ -2,7 +2,6 @@ using System.Data;
 using System.Text.Json;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.Extensions.Logging;
 using Ticketing.Domain.Channels;
 using Ticketing.Domain.Common;
@@ -149,7 +148,7 @@ public sealed partial class SharedDataCopier(
         IReadOnlyList<Guid>? ids,
         CancellationToken cancellationToken)
     {
-        var (table, columns) = Describe(entity);
+        var (table, columns, _) = CopiedTable.For(context.Model, entity);
 
         await StageAsync(
             target, transaction, table, "#Incoming", columns, "Id", ids, cancellationToken)
@@ -165,16 +164,16 @@ public sealed partial class SharedDataCopier(
             MERGE [{table}] WITH (HOLDLOCK) AS t
             USING #Incoming AS s ON s.Id = t.Id
             WHEN MATCHED AND EXISTS (
-                SELECT {List(updates, "s")} EXCEPT SELECT {List(updates, "t")})
+                SELECT {CopiedTable.List(updates, "s")} EXCEPT SELECT {CopiedTable.List(updates, "t")})
                 THEN UPDATE SET {string.Join(", ", updates.Select(c => $"[{c}] = s.[{c}]"))}
             WHEN NOT MATCHED
-                THEN INSERT ({List(columns)}) VALUES ({List(columns, "s")});
+                THEN INSERT ({CopiedTable.List(columns)}) VALUES ({CopiedTable.List(columns, "s")});
             """,
             cancellationToken).ConfigureAwait(false);
 
         if (child is not null)
         {
-            var (childTable, childColumns) = Describe(child);
+            var (childTable, childColumns, _) = CopiedTable.For(context.Model, child);
             var ownerKey = $"{entity.Name}Id";
 
             await StageAsync(
@@ -188,13 +187,13 @@ public sealed partial class SharedDataCopier(
                 $"""
                 DELETE t FROM [{childTable}] t
                 WHERE t.[{ownerKey}] IN (SELECT Id FROM #Incoming)
-                  AND NOT EXISTS (SELECT {List(childColumns, "t")} INTERSECT
-                                  SELECT {List(childColumns)} FROM #Children);
+                  AND NOT EXISTS (SELECT {CopiedTable.List(childColumns, "t")} INTERSECT
+                                  SELECT {CopiedTable.List(childColumns)} FROM #Children);
 
-                INSERT INTO [{childTable}] ({List(childColumns)})
-                SELECT {List(childColumns)} FROM #Children
+                INSERT INTO [{childTable}] ({CopiedTable.List(childColumns)})
+                SELECT {CopiedTable.List(childColumns)} FROM #Children
                 EXCEPT
-                SELECT {List(childColumns)} FROM [{childTable}];
+                SELECT {CopiedTable.List(childColumns)} FROM [{childTable}];
 
                 DROP TABLE #Children;
                 """,
@@ -219,7 +218,7 @@ public sealed partial class SharedDataCopier(
         await ExecuteAsync(
             target,
             transaction,
-            $"SELECT TOP (0) {List(columns)} INTO {staging} FROM [{table}];",
+            $"SELECT TOP (0) {CopiedTable.List(columns)} INTO {staging} FROM [{table}];",
             cancellationToken).ConfigureAwait(false);
 
         await using var source = new SqlConnection(catalog.Control.ConnectionString);
@@ -228,7 +227,7 @@ public sealed partial class SharedDataCopier(
         await using var read = source.CreateCommand();
 #pragma warning disable CA2100 // Every name comes from the EF Core model, never from input.
         read.CommandText = $"""
-            SELECT {List(columns)} FROM [{table}]
+            SELECT {CopiedTable.List(columns)} FROM [{table}]
             WHERE @Ids IS NULL OR [{key}] IN (SELECT CAST(value AS uniqueidentifier) FROM OPENJSON(@Ids));
             """;
 #pragma warning restore CA2100
@@ -249,24 +248,6 @@ public sealed partial class SharedDataCopier(
 
         await bulk.WriteToServerAsync(rows, cancellationToken).ConfigureAwait(false);
     }
-
-    /// <summary>
-    /// A table's name and the columns to copy: all but those SQL Server fills in by itself.
-    /// </summary>
-    private (string Table, IReadOnlyList<string> Columns) Describe(Type type)
-    {
-        var entity = context.Model.GetEntityTypes().Single(candidate => candidate.ClrType == type);
-        var table = StoreObjectIdentifier.Create(entity, StoreObjectType.Table)
-            ?? throw new InvalidOperationException($"{type.Name} is not mapped to a table.");
-
-        return (table.Name, [.. entity.GetProperties()
-            .Where(property => property.ValueGenerated == ValueGenerated.Never || property.IsKey())
-            .Select(property => property.GetColumnName(table)!)]);
-    }
-
-    private static string List(IEnumerable<string> columns, string? alias = null) =>
-        string.Join(", ", columns.Select(column =>
-            alias is null ? $"[{column}]" : $"{alias}.[{column}]"));
 
     private static async Task ExecuteAsync(
         SqlConnection connection,

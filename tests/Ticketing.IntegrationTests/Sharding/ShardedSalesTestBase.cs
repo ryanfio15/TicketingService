@@ -46,6 +46,9 @@ public abstract class ShardedSalesTestBase(DatabaseFixture fixture) : IAsyncLife
     /// <summary>Connection strings, the control database first.</summary>
     protected string[] Shards { get; private set; } = [];
 
+    /// <summary>Connection string of the reporting database.</summary>
+    protected string Reporting { get; private set; } = string.Empty;
+
     /// <summary>Signed in as an administrator.</summary>
     protected HttpClient Admin { get; private set; } = null!;
 
@@ -59,10 +62,13 @@ public abstract class ShardedSalesTestBase(DatabaseFixture fixture) : IAsyncLife
     {
         FakePaymentGateway.Reset();
 
-        Shards = await fixture.GetShardsAsync();
+        var databases = await fixture.GetShardsAsync();
+        Shards = databases[..3];
+        Reporting = databases[3];
         Factory.ConfigurationOverrides["ConnectionStrings:Ticketing"] = Shards[0];
         Factory.ConfigurationOverrides["Shards:two"] = Shards[1];
         Factory.ConfigurationOverrides["Shards:three"] = Shards[2];
+        Factory.ConfigurationOverrides["ConnectionStrings:Reporting"] = Reporting;
 
         Admin = CreateClient(Roles.OrgAdmin);
         VenueId = (await SendAsync<VenueResponse>(

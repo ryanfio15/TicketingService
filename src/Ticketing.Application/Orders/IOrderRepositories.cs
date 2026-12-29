@@ -68,8 +68,11 @@ public interface IOrderRepository
     /// <param name="after">Cursor position from a previous page, or null to start.</param>
     /// <param name="limit">Maximum rows to return.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
-    /// <returns>Up to <paramref name="limit"/> orders.</returns>
-    Task<IReadOnlyList<Order>> ListAsync(
+    /// <returns>
+    /// Up to <paramref name="limit"/> orders, each with the payment it was bought with, if any.
+    /// </returns>
+    /// <remarks>From the reporting database, so a few seconds behind when there is one (ADR 0021).</remarks>
+    Task<IReadOnlyList<(Order Order, Payment? Payment)>> ListAsync(
         OrderStatus? status,
         DateTimeOffset? from,
         (DateTimeOffset CreatedAt, Guid Id)? after,

@@ -7,6 +7,7 @@ using OpenTelemetry.Trace;
 using Ticketing.Application.Abstractions;
 using Ticketing.Domain.Webhooks;
 using Ticketing.Infrastructure.Persistence;
+using Ticketing.Infrastructure.Reporting;
 using Ticketing.Infrastructure.Sharding;
 using Ticketing.Worker.Messaging;
 
@@ -176,6 +177,14 @@ public sealed class WorkerBacklogMetrics : IDisposable
             unit: "{finding}",
             description: "Unresolved reconciliation discrepancies. Section 13 alerts on any "
                 + "inventory drift and on reconciliation exceptions.");
+
+        _meter.CreateObservableGauge(
+            "ticketing.reporting.lag",
+            () => MeasureWith(
+                shards,
+                provider => provider.GetRequiredService<ReportingCopier>().ReadLag().TotalSeconds),
+            unit: "s",
+            description: "How far behind lists and reports are.");
     }
 
     /// <inheritdoc />
@@ -184,17 +193,22 @@ public sealed class WorkerBacklogMetrics : IDisposable
     private static List<Measurement<double>> Measure(
         ShardScopes shards,
         Func<TicketingDbContext, double> read) =>
+        MeasureWith(shards, provider => read(provider.GetRequiredService<TicketingDbContext>()));
+
+    private static List<Measurement<double>> MeasureWith(
+        ShardScopes shards,
+        Func<IServiceProvider, double> read) =>
         [.. shards.All.Select(shard => new Measurement<double>(
             Read(shard, read),
             new KeyValuePair<string, object?>("shard", shard.Name)))];
 
-    private static double Read(ShardScope shard, Func<TicketingDbContext, double> read)
+    private static double Read(ShardScope shard, Func<IServiceProvider, double> read)
     {
         try
         {
             using var scope = shard.CreateAsyncScope();
 
-            return read(scope.ServiceProvider.GetRequiredService<TicketingDbContext>());
+            return read(scope.ServiceProvider);
         }
 #pragma warning disable CA1031 // A metrics callback must not take the collection cycle with it.
         catch (Exception)

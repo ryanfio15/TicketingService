@@ -259,17 +259,6 @@ public sealed class SplitAfterSaleTests(DatabaseFixture fixture) : SplitOrderTes
         TestContext.Current.TestOutputHelper?.WriteLine($"{point - 1} points");
     }
 
-    private async Task<Guid> BuyBothAsync(int quantity)
-    {
-        var orderId = await CheckOutBothAsync(quantity);
-        (await DeliverAsync(await SettleAsync(Home, orderId))).ShouldBe(HttpStatusCode.OK);
-
-        return orderId;
-    }
-
-    private Task<HttpResponseMessage> RefundAsync(Guid orderId, IReadOnlyList<Guid> ticketIds) =>
-        PostAsync($"/api/v1/orders/{orderId}/refunds", new RefundRequest(ticketIds, "changed their mind"));
-
     private async Task CancelAsync(Event sold)
     {
         using var response = await Admin.PostAsJsonAsync(

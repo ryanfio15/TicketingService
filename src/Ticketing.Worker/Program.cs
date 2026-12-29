@@ -1,6 +1,7 @@
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Orders;
 using Ticketing.Infrastructure;
+using Ticketing.Infrastructure.Sharding;
 using Ticketing.Worker;
 using Ticketing.Worker.Catalog;
 using Ticketing.Worker.Idempotency;
@@ -99,6 +100,12 @@ builder.Services
     .ValidateOnStart();
 
 builder.Services
+    .AddOptions<ReportingCopyOptions>()
+    .Bind(builder.Configuration.GetSection(ReportingCopyOptions.SectionName))
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+
+builder.Services
     .AddOptions<WebhookDeliveryOptions>()
     .Bind(builder.Configuration.GetSection(WebhookDeliveryOptions.SectionName))
     .ValidateDataAnnotations()
@@ -124,6 +131,12 @@ builder.Services.AddHostedService<OrderReconcilerJob>();
 builder.Services.AddHostedService<SplitOrderJob>();
 builder.Services.AddHostedService<WebhookDeliveryJob>();
 builder.Services.AddHostedService<ReportRollupJob>();
+
+if (!string.IsNullOrWhiteSpace(builder.Configuration.GetConnectionString(ShardCatalog.ReportingName)))
+{
+    builder.Services.AddHostedService<ReportingCopyJob>();
+}
+
 builder.Services.AddHostedService<DailyReconciliationJob>();
 
 var host = builder.Build();

@@ -72,8 +72,8 @@ waiting for a lock, not for computing power. Shards with more memory and faster 
           ^              worker pods (one lease per job per shard)
           |                    |
    shard controller            v
-   (adds, fills, drains,   RabbitMQ -> webhooks, reporting database
-    removes shards)
+   (adds, fills, drains,   RabbitMQ -> webhooks
+    removes shards)            reporting database (copied from every shard)
 ```
 
 - **Shard:** one database with a standby. It holds everything needed to sell and scan its events.
@@ -99,7 +99,8 @@ An order's idempotency record, outbox events and audit rows stay in the same dat
 keeps invariants 5 and 9 true with ordinary transactions. API pods cache control data, so an outage of
 the control database stops admin changes, not sales.
 
-Order lists and reports come from the reporting database and run a few seconds behind.
+Order lists and reports come from the reporting database and run a few seconds behind. The worker copies the rows
+that changed on each shard ([ADR 0021](adr/0021-lists-and-reports-read-a-copy-of-every-shard.md)).
 `GET /orders/{id}` goes to the shard and is always current.
 
 ## 4. Finding the right shard

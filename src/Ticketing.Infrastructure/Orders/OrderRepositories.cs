@@ -5,7 +5,7 @@ using Ticketing.Domain.Messaging;
 using Ticketing.Domain.Orders;
 using Ticketing.Domain.Payments;
 using Ticketing.Infrastructure.Persistence;
-using Ticketing.Infrastructure.Sharding;
+using Ticketing.Infrastructure.Reporting;
 
 namespace Ticketing.Infrastructure.Orders;
 
@@ -36,10 +36,10 @@ internal sealed class CartRepository(TicketingDbContext context) : ICartReposito
 
 /// <summary>EF Core implementation of <see cref="IOrderRepository"/>.</summary>
 /// <param name="context">The write-side context.</param>
-/// <param name="shards">Asks every shard, for lists that span events.</param>
+/// <param name="reporting">Where lists are read.</param>
 internal sealed class OrderRepository(
     TicketingDbContext context,
-    ShardFanOut shards) : IOrderRepository
+    ReportingDatabase reporting) : IOrderRepository
 {
     /// <inheritdoc />
     public void Add(Order order) => context.Orders.Add(order);
@@ -64,18 +64,18 @@ internal sealed class OrderRepository(
         context.Orders.FirstOrDefaultAsync(o => o.CartId == cartId, cancellationToken);
 
     /// <inheritdoc />
-    public async Task<IReadOnlyList<Order>> ListAsync(
+    public async Task<IReadOnlyList<(Order Order, Payment? Payment)>> ListAsync(
         OrderStatus? status,
         DateTimeOffset? from,
         (DateTimeOffset CreatedAt, Guid Id)? after,
         int limit,
         CancellationToken cancellationToken)
     {
-        var pages = await shards
+        return await reporting
             .QueryAsync(
-                async (shard, token) =>
+                async (database, token) =>
                 {
-                    var query = shard.Orders.AsNoTracking();
+                    var query = database.Orders.AsNoTracking();
 
                     if (status is { } wanted)
                     {
@@ -95,23 +95,27 @@ internal sealed class OrderRepository(
                             || (o.CreatedAt == cursor.CreatedAt && o.Id < cursor.Id));
                     }
 
-                    return await query
+                    var orders = await query
                         .OrderByDescending(o => o.CreatedAt)
                         .ThenByDescending(o => o.Id)
                         .Take(limit)
                         .ToListAsync(token)
                         .ConfigureAwait(false);
+
+                    var ids = orders.Select(order => order.Id).ToList();
+
+                    var payments = await database.Payments
+                        .AsNoTracking()
+                        .Where(p => ids.Contains(p.OrderId) && p.Purpose == PaymentPurpose.OrderCheckout)
+                        .ToListAsync(token)
+                        .ConfigureAwait(false);
+                    var byOrder = payments.ToLookup(payment => payment.OrderId);
+
+                    return (IReadOnlyList<(Order, Payment?)>)
+                        [.. orders.Select(order => (order, byOrder[order.Id].FirstOrDefault()))];
                 },
                 cancellationToken)
             .ConfigureAwait(false);
-
-        // Each shard's page is already in this order, so one page of the merged list is certain to be
-        // among them.
-        return [.. pages
-            .SelectMany(page => page)
-            .OrderByDescending(order => order.CreatedAt)
-            .ThenByDescending(order => order.Id, ShardFanOut.IdOrder)
-            .Take(limit)];
     }
 
     /// <inheritdoc />

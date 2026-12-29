@@ -89,14 +89,20 @@ public sealed class OrdersController(OrderService orders, TicketService tickets)
     /// <param name="limit">Page size, 1 to 200. Defaults to 50.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>A page of orders.</returns>
+    /// <remarks>
+    /// Where orders are spread over several databases, the list can be a few seconds behind. Reading one
+    /// order by its id is always current. An <c>eTag</c> in the list then differs from the order's own.
+    /// </remarks>
     /// <response code="200">A page of orders.</response>
     /// <response code="401">No token was supplied, or it failed validation.</response>
     /// <response code="422">The cursor was not one this API issued.</response>
+    /// <response code="503">The list is being prepared after an installation change. Try again later.</response>
     [HttpGet]
-    [DataOn(DataSource.EveryShard)]
+    [DataOn(DataSource.Reporting)]
     [ProducesResponseType(typeof(Page<OrderResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public async Task<ActionResult<Page<OrderResponse>>> List(
         [FromQuery] OrderStatus? status,
         [FromQuery] DateTimeOffset? from,

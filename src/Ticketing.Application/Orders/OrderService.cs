@@ -1,4 +1,5 @@
 using Ticketing.Application.Common;
+using Ticketing.Application.Reporting;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Orders;
 
@@ -7,7 +8,11 @@ namespace Ticketing.Application.Orders;
 /// <summary>Reading orders (spec section 4).</summary>
 /// <param name="orders">Order persistence.</param>
 /// <param name="payments">Payment persistence, so an order can report its payment's state.</param>
-public sealed class OrderService(IOrderRepository orders, IPaymentRepository payments)
+/// <param name="reporting">Whether lists can be read yet.</param>
+public sealed class OrderService(
+    IOrderRepository orders,
+    IPaymentRepository payments,
+    IReportingStatus reporting)
 {
     /// <summary>Reads one order.</summary>
     /// <param name="id">The order id.</param>
@@ -50,6 +55,12 @@ public sealed class OrderService(IOrderRepository orders, IPaymentRepository pay
             return Result<Page<OrderResponse>>.Failure(after.Error);
         }
 
+        var ready = await reporting.CheckAsync(cancellationToken).ConfigureAwait(false);
+        if (ready.IsFailure)
+        {
+            return Result<Page<OrderResponse>>.Failure(ready.Error);
+        }
+
         var pageSize = PageLimits.Clamp(limit);
 
         var rows = await orders
@@ -59,21 +70,10 @@ public sealed class OrderService(IOrderRepository orders, IPaymentRepository pay
         var hasMore = rows.Count > pageSize;
         var page = (hasMore ? rows.Take(pageSize) : rows).ToList();
 
-        // Payments are read per order rather than joined. The page is at most 200 rows and this
-        // endpoint is an admin read, not a hot path; a join would complicate the mapping for a
-        // saving nobody is waiting on.
-        var items = new List<OrderResponse>(page.Count);
-        foreach (var order in page)
-        {
-            var payment = await payments
-                .GetByOrderAsync(order.Id, cancellationToken)
-                .ConfigureAwait(false);
-
-            items.Add(OrderMapping.ToResponse(order, payment));
-        }
+        var items = page.ConvertAll(row => OrderMapping.ToResponse(row.Order, row.Payment));
 
         var nextCursor = hasMore && page.Count > 0
-            ? Cursor.Encode(page[^1].CreatedAt, page[^1].Id)
+            ? Cursor.Encode(page[^1].Order.CreatedAt, page[^1].Order.Id)
             : null;
 
         return Result<Page<OrderResponse>>.Success(new Page<OrderResponse>(items, nextCursor));

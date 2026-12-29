@@ -26,7 +26,7 @@ for u in realm["users"]:
 for c in realm["clients"]:
     if c.get("secret"): c["secret"]=s["cadmin" if c["clientId"]=="ticketing-admin" else "cpartner"]
 realm["sslRequired"]="external"
-db=lambda i:f"Server=sql-{i}.sql,1433;Database=Ticketing;User Id=ticketing_app;Password={s['app']};Encrypt=True;TrustServerCertificate=True"
+db=lambda i,name="Ticketing":f"Server=sql-{i}.sql,1433;Database={name};User Id=ticketing_app;Password={s['app']};Encrypt=True;TrustServerCertificate=True"
 N="ticketing"
 def sec(n,d): return {"apiVersion":"v1","kind":"Secret","metadata":{"name":n,"namespace":N},"stringData":d}
 items=[{"apiVersion":"v1","kind":"Namespace","metadata":{"name":N}},
@@ -39,7 +39,9 @@ items=[{"apiVersion":"v1","kind":"Namespace","metadata":{"name":N}},
  sec("ticketing",{"ConnectionStrings__Ticketing":db(0),"ConnectionStrings__Redis":f"redis:6379,password={s['redis']}","ConnectionStrings__RabbitMq":f"amqp://ticketing:{s['rabbit']}@rabbitmq:5672","Signing__MasterKey":s["master"]}),
  sec("ticketing-api",{"Keycloak__AdminClientSecret":s["cadmin"]})]
 shards=int(sys.argv[1]) if len(sys.argv)>1 else 1
-items.append(sec("ticketing-shards",{f"Shards__shard{i+1}":db(i) for i in range(1,shards)}))
+more={f"Shards__shard{i+1}":db(i) for i in range(1,shards)}
+if more: more["ConnectionStrings__Reporting"]=db(0,"TicketingReporting")
+items.append(sec("ticketing-shards",more))
 print(ssh("lb","sudo k3s kubectl apply --server-side --force-conflicts -f -",json.dumps({"apiVersion":"v1","kind":"List","items":items}).encode()).decode())
 print(ssh("lb","cd /opt/ticketing/tls; sudo k3s kubectl -n ticketing create secret tls ticketing-tls --cert=server.crt --key=server.key --dry-run=client -o yaml | sudo k3s kubectl apply -f -").decode())
 for h in("load1","load2"):

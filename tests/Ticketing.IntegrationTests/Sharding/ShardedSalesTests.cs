@@ -272,6 +272,8 @@ public sealed class ShardedSalesTests(DatabaseFixture fixture) : ShardedSalesTes
             .Select(product => product.Id).Order()
             .ShouldBe(Events.Select(created => created.ProductId).Order());
 
+        await Factory.CopyToReportingAsync(Token);
+
         // Newest first, whichever database each is in.
         (await PageAllAsync<OrderResponse>("/api/v1/orders"))
             .Select(order => order.Id)
@@ -279,7 +281,7 @@ public sealed class ShardedSalesTests(DatabaseFixture fixture) : ShardedSalesTes
     }
 
     [Fact]
-    public async Task SalesReport_AfterEveryShardIsRolledUp_AddsThemTogether()
+    public async Task SalesReport_WithSalesOnEveryShard_AddsThemTogether()
     {
         foreach (var sold in Events)
         {
@@ -288,9 +290,10 @@ public sealed class ShardedSalesTests(DatabaseFixture fixture) : ShardedSalesTes
 
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
 
-        foreach (var shard in Factory.Services.GetRequiredService<ShardScopes>().All)
+        await Factory.CopyToReportingAsync(Token);
+
+        await using (var scope = Factory.Services.CreateAsyncScope())
         {
-            await using var scope = shard.CreateAsyncScope();
             await scope.ServiceProvider.GetRequiredService<IReportingRepository>()
                 .RebuildSalesRollupsAsync(
                     Tenant.OrganizationId, today.AddDays(-1), today.AddDays(1), DateTimeOffset.UtcNow, Token);
@@ -437,6 +440,7 @@ public sealed class ShardedSalesTests(DatabaseFixture fixture) : ShardedSalesTes
         await using var factory = new TicketingApiFactory();
         factory.ConfigurationOverrides["ConnectionStrings:Ticketing"] = Shards[0];
         factory.ConfigurationOverrides["Shards:two"] = Shards[1];
+        factory.ConfigurationOverrides["ConnectionStrings:Reporting"] = Reporting;
         factory.ConfigurationOverrides["Shards:three"] =
             "Server=127.0.0.1,1;Database=none;User Id=x;Password=x;Connect Timeout=1;TrustServerCertificate=true";
 

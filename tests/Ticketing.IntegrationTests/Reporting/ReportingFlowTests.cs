@@ -206,6 +206,8 @@ public sealed class ReportingFlowTests : IAsyncLifetime
             await context.SaveChangesAsync(Token);
         }
 
+        await _factory.CopyToReportingAsync(Token);
+
         using var finance = CreateClient(Roles.Finance);
 
         var page = await finance.GetTicketingJsonAsync<Page<TaxReviewRow>>(
@@ -352,6 +354,8 @@ public sealed class ReportingFlowTests : IAsyncLifetime
         var target = await AddSlotAsync(_productId);
         await ExchangeAsync(purchase.OrderId, purchase.TicketIds[0], target, _ticketTypeId);
 
+        await _factory.CopyToReportingAsync(Token);
+
         using var finance = CreateClient(Roles.Finance);
         var report = await finance.GetTicketingJsonAsync<ReportResponse<InventoryUtilizationRow>>(
             SlotRangeUri("inventory-utilization"), Token);
@@ -371,6 +375,27 @@ public sealed class ReportingFlowTests : IAsyncLifetime
         var report = await SalesAsync(SalesGrouping.Day, past, past.AddDays(1));
 
         report.Rows.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task Sales_OfAnOrganizationWithoutFigures_CoverItsWholeHistory()
+    {
+        // As in a new reporting database: the orders are there, and older than any pass looks back.
+        await BuyAsync(quantity: 1);
+        var longAgo = DateTimeOffset.UtcNow.AddDays(-200);
+
+        await using (var context = _fixture.CreateContext(Tenant()))
+        {
+            await context.Database.ExecuteSqlAsync(
+                $"UPDATE Orders SET ConfirmedAt = {longAgo} WHERE OrganizationId = {_organizationId}",
+                Token);
+        }
+
+        await RebuildAsync();
+
+        var day = DateOnly.FromDateTime(longAgo.UtcDateTime);
+        (await SalesAsync(SalesGrouping.Day, day.AddDays(-1), day))
+            .Rows.ShouldHaveSingleItem().Units.ShouldBe(1);
     }
 
     [Fact]
@@ -439,6 +464,8 @@ public sealed class ReportingFlowTests : IAsyncLifetime
     public async Task InventoryUtilization_ShowsSoldAgainstLiveTickets()
     {
         await BuyAsync(quantity: 2);
+
+        await _factory.CopyToReportingAsync(Token);
 
         using var finance = CreateClient(Roles.Finance);
 
@@ -762,6 +789,8 @@ public sealed class ReportingFlowTests : IAsyncLifetime
 
     private async Task RebuildAsync()
     {
+        await _factory.CopyToReportingAsync(Token);
+
         await using var scope = _factory.Services.CreateAsyncScope();
         var reporting = scope.ServiceProvider.GetRequiredService<IReportingRepository>();
 
@@ -794,6 +823,8 @@ public sealed class ReportingFlowTests : IAsyncLifetime
 
     private async Task<ReportResponse<RedemptionReportRow>> RedemptionsAsync()
     {
+        await _factory.CopyToReportingAsync(Token);
+
         using var finance = CreateClient(Roles.Finance);
 
         var report = await finance.GetTicketingJsonAsync<ReportResponse<RedemptionReportRow>>(

@@ -219,6 +219,7 @@ public static class ErrorCatalog
         // The provider could not be reached. 503 rather than 500: nothing here is broken, the
         // dependency is, and the caller should retry rather than report a bug.
         [PaymentErrors.ProviderUnavailable.Code] = HttpStatusCode.ServiceUnavailable,
+        [ReportingErrors.NotReady.Code] = HttpStatusCode.ServiceUnavailable,
 
         // A webhook whose signature did not verify. 400 and never retryable.
         [PaymentErrors.WebhookSignatureInvalid.Code] = HttpStatusCode.BadRequest,
