@@ -115,6 +115,9 @@ public sealed class TicketingApiFactory : WebApplicationFactory<Program>
     /// </remarks>
     public TimeProvider? Clock { get; set; }
 
+    /// <summary>Changes the host's services last, before it starts.</summary>
+    public Action<IServiceCollection>? ConfigureServices { get; set; }
+
     private readonly Lock _hostGate = new();
 
     /// <inheritdoc />
@@ -288,6 +291,8 @@ public sealed class TicketingApiFactory : WebApplicationFactory<Program>
             {
                 services.AddSingleton(Clock);
             }
+
+            ConfigureServices?.Invoke(services);
         });
     }
 }
