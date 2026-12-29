@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Ticketing.Application.Orders;
 using Ticketing.Application.Payments;
 using Ticketing.Application.Reconciliation;
 using Ticketing.Application.Sharding;
@@ -40,6 +41,17 @@ public abstract class SplitOrderTestBase : ShardedSalesTestBase
 
     protected async Task<Guid> CheckOutBothAsync(int quantity, decimal price = 25m) =>
         await CheckoutHelper.CheckoutAsync(Admin, await FillCartAsync(quantity, price), Token);
+
+    protected async Task<Guid> BuyBothAsync(int quantity)
+    {
+        var orderId = await CheckOutBothAsync(quantity);
+        (await DeliverAsync(await SettleAsync(Home, orderId))).ShouldBe(HttpStatusCode.OK);
+
+        return orderId;
+    }
+
+    protected Task<HttpResponseMessage> RefundAsync(Guid orderId, IReadOnlyList<Guid> ticketIds) =>
+        PostAsync($"/api/v1/orders/{orderId}/refunds", new RefundRequest(ticketIds, "changed their mind"));
 
     protected async Task<Guid> FillCartAsync(int quantity, decimal price = 25m)
     {

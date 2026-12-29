@@ -198,7 +198,8 @@ public sealed record PartnerStatementRow(
 /// <param name="To">Last venue-local day, inclusive.</param>
 /// <param name="Rows">The rows.</param>
 /// <param name="ComputedAt">
-/// When the underlying rollups were last rebuilt, or null for a report read from source.
+/// How current the figures are: everything older is in them. For sales, the last rollup pass. For the
+/// others, the last copy to the reporting database, or null when they are read from the source.
 /// </param>
 /// <remarks>
 /// <paramref name="ComputedAt"/> is on the response on purpose. A sales report is as fresh as the

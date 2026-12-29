@@ -9,9 +9,11 @@ namespace Ticketing.Application.Reporting;
 /// The reports spec section 12.7 defines. Controllers map a request to one call here.
 /// </summary>
 /// <param name="reporting">Reporting reads.</param>
+/// <param name="status">How current what they read is.</param>
 /// <param name="tenantContext">The organization the caller acts for.</param>
 public sealed class ReportService(
     IReportingRepository reporting,
+    IReportingStatus status,
     ITenantContext tenantContext)
 {
     /// <summary>Units, money and refunds, grouped as asked.</summary>
@@ -24,11 +26,11 @@ public sealed class ReportService(
     {
         ArgumentNullException.ThrowIfNull(query);
 
-        var range = await ValidateAsync(query.From, query.To, query.VenueId, cancellationToken)
+        var source = await CheckAsync(query.From, query.To, query.VenueId, cancellationToken)
             .ConfigureAwait(false);
-        if (range.IsFailure)
+        if (source.IsFailure)
         {
-            return Result<ReportResponse<SalesReportRow>>.Failure(range.Error);
+            return Result<ReportResponse<SalesReportRow>>.Failure(source.Error);
         }
 
         var sales = await reporting
@@ -55,20 +57,19 @@ public sealed class ReportService(
         Guid? venueId,
         CancellationToken cancellationToken)
     {
-        var range = await ValidateAsync(from, to, venueId, cancellationToken)
+        var source = await CheckAsync(from, to, venueId, cancellationToken)
             .ConfigureAwait(false);
-        if (range.IsFailure)
+        if (source.IsFailure)
         {
-            return Result<ReportResponse<RefundReportRow>>.Failure(range.Error);
+            return Result<ReportResponse<RefundReportRow>>.Failure(source.Error);
         }
 
         var rows = await reporting
             .ReadRefundsAsync(tenantContext.OrganizationId, from, to, venueId, cancellationToken)
             .ConfigureAwait(false);
 
-        // Read from source, so there is no rollup pass to date it against.
         return Result<ReportResponse<RefundReportRow>>.Success(
-            new ReportResponse<RefundReportRow>(from, to, rows, ComputedAt: null));
+            new ReportResponse<RefundReportRow>(from, to, rows, source.Value));
     }
 
     /// <summary>Scanned versus sold, with no-shows and duplicates.</summary>
@@ -83,11 +84,11 @@ public sealed class ReportService(
         Guid? venueId,
         CancellationToken cancellationToken)
     {
-        var range = await ValidateAsync(from, to, venueId, cancellationToken)
+        var source = await CheckAsync(from, to, venueId, cancellationToken)
             .ConfigureAwait(false);
-        if (range.IsFailure)
+        if (source.IsFailure)
         {
-            return Result<ReportResponse<RedemptionReportRow>>.Failure(range.Error);
+            return Result<ReportResponse<RedemptionReportRow>>.Failure(source.Error);
         }
 
         var rows = await reporting
@@ -95,7 +96,7 @@ public sealed class ReportService(
             .ConfigureAwait(false);
 
         return Result<ReportResponse<RedemptionReportRow>>.Success(
-            new ReportResponse<RedemptionReportRow>(from, to, rows, ComputedAt: null));
+            new ReportResponse<RedemptionReportRow>(from, to, rows, source.Value));
     }
 
     /// <summary>Capacity, holds and sales per pool, with the drift check.</summary>
@@ -110,11 +111,11 @@ public sealed class ReportService(
         Guid? venueId,
         CancellationToken cancellationToken)
     {
-        var range = await ValidateAsync(from, to, venueId, cancellationToken)
+        var source = await CheckAsync(from, to, venueId, cancellationToken)
             .ConfigureAwait(false);
-        if (range.IsFailure)
+        if (source.IsFailure)
         {
-            return Result<ReportResponse<InventoryUtilizationRow>>.Failure(range.Error);
+            return Result<ReportResponse<InventoryUtilizationRow>>.Failure(source.Error);
         }
 
         var rows = await reporting
@@ -127,7 +128,7 @@ public sealed class ReportService(
             .ConfigureAwait(false);
 
         return Result<ReportResponse<InventoryUtilizationRow>>.Success(
-            new ReportResponse<InventoryUtilizationRow>(from, to, rows, ComputedAt: null));
+            new ReportResponse<InventoryUtilizationRow>(from, to, rows, source.Value));
     }
 
     /// <summary>What each partner sold, and what is owed in which direction.</summary>
@@ -142,10 +143,11 @@ public sealed class ReportService(
         Guid? partnerId,
         CancellationToken cancellationToken)
     {
-        var range = ValidateRange(from, to);
-        if (range.IsFailure)
+        var source = await CheckAsync(from, to, venueId: null, cancellationToken)
+            .ConfigureAwait(false);
+        if (source.IsFailure)
         {
-            return Result<ReportResponse<PartnerStatementRow>>.Failure(range.Error);
+            return Result<ReportResponse<PartnerStatementRow>>.Failure(source.Error);
         }
 
         var rows = await reporting
@@ -158,7 +160,7 @@ public sealed class ReportService(
             .ConfigureAwait(false);
 
         return Result<ReportResponse<PartnerStatementRow>>.Success(
-            new ReportResponse<PartnerStatementRow>(from, to, rows, ComputedAt: null));
+            new ReportResponse<PartnerStatementRow>(from, to, rows, source.Value));
     }
 
     /// <summary>Paid orders whose tax came from a fallback rate, oldest first (ADR 0005).</summary>
@@ -177,6 +179,12 @@ public sealed class ReportService(
             return Result<Page<TaxReviewRow>>.Failure(after.Error);
         }
 
+        var ready = await status.CheckAsync(cancellationToken).ConfigureAwait(false);
+        if (ready.IsFailure)
+        {
+            return Result<Page<TaxReviewRow>>.Failure(ready.Error);
+        }
+
         var pageSize = PageLimits.Clamp(limit);
 
         var rows = await reporting
@@ -191,7 +199,8 @@ public sealed class ReportService(
             rows.Count > pageSize ? Cursor.Encode(page[^1].ConfirmedAt, page[^1].OrderId) : null));
     }
 
-    private async Task<Result> ValidateAsync(
+    /// <summary>Checks what was asked for, and how current the answer will be.</summary>
+    private async Task<Result<DateTimeOffset?>> CheckAsync(
         DateOnly from,
         DateOnly to,
         Guid? venueId,
@@ -199,16 +208,20 @@ public sealed class ReportService(
     {
         var range = ValidateRange(from, to);
 
-        if (range.IsFailure || venueId is not { } id)
+        if (range.IsFailure)
         {
-            return range;
+            return Result<DateTimeOffset?>.Failure(range.Error);
         }
 
-        return await reporting
-            .VenueExistsAsync(tenantContext.OrganizationId, id, cancellationToken)
-            .ConfigureAwait(false)
-                ? Result.Success()
-                : Result.Failure(ReportingErrors.VenueNotFound);
+        if (venueId is { } id
+            && !await reporting
+                .VenueExistsAsync(tenantContext.OrganizationId, id, cancellationToken)
+                .ConfigureAwait(false))
+        {
+            return Result<DateTimeOffset?>.Failure(ReportingErrors.VenueNotFound);
+        }
+
+        return await status.CheckAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private static Result ValidateRange(DateOnly from, DateOnly to)

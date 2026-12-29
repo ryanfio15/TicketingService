@@ -1,4 +1,5 @@
 using Ticketing.Application.Abstractions;
+using Ticketing.Application.Reporting;
 using Ticketing.Application.Sharding;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Reconciliation;
@@ -9,6 +10,7 @@ namespace Ticketing.Application.Reconciliation;
 /// Reading and closing reconciliation findings (spec section 12.7).
 /// </summary>
 /// <param name="reconciliation">Finding persistence.</param>
+/// <param name="reporting">Whether the list can be read yet.</param>
 /// <param name="router">Finds the database holding what is asked for.</param>
 /// <param name="unitOfWork">Commit point.</param>
 /// <param name="auditLog">Audit trail.</param>
@@ -17,6 +19,7 @@ namespace Ticketing.Application.Reconciliation;
 /// <param name="timeProvider">The clock.</param>
 public sealed class ReconciliationReadService(
     IReconciliationRepository reconciliation,
+    IReportingStatus reporting,
     IShardRouter router,
     IUnitOfWork unitOfWork,
     IAuditLog auditLog,
@@ -37,6 +40,12 @@ public sealed class ReconciliationReadService(
         int? limit,
         CancellationToken cancellationToken)
     {
+        var ready = await reporting.CheckAsync(cancellationToken).ConfigureAwait(false);
+        if (ready.IsFailure)
+        {
+            return Result<IReadOnlyList<ReconciliationFindingResponse>>.Failure(ready.Error);
+        }
+
         var rows = await reconciliation
             .ListAsync(
                 tenantContext.OrganizationId,

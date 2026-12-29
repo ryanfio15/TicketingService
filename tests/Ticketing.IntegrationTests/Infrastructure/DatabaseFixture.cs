@@ -55,9 +55,10 @@ public sealed class DatabaseFixture : IAsyncLifetime
 
     /// <summary>Prepares the containers without starting them.</summary>
     public DatabaseFixture() => _shards = new Lazy<Task<string[]>>(() => Task.WhenAll(
-        CreateDatabaseAsync("TicketingShardControl"),
-        CreateDatabaseAsync("TicketingShard2"),
-        CreateDatabaseAsync("TicketingShard3")));
+        CreateDatabaseAsync("TicketingShardControl", isShard: true),
+        CreateDatabaseAsync("TicketingShard2", isShard: true),
+        CreateDatabaseAsync("TicketingShard3", isShard: true),
+        CreateDatabaseAsync("TicketingShardReporting")));
 
     /// <summary>Connection string for the containerised database.</summary>
     public string ConnectionString =>
@@ -82,9 +83,11 @@ public sealed class DatabaseFixture : IAsyncLifetime
         // See TicketingApiFactory.RedisConnectionString for what that cost.
         TicketingApiFactory.RedisConnectionString = RedisConnectionString;
 
-        _connectionString = await CreateDatabaseAsync(DatabaseName);
+        var isSharded = Environment.GetEnvironmentVariable(ShardedRunVariable) == "1";
 
-        if (Environment.GetEnvironmentVariable(ShardedRunVariable) == "1")
+        _connectionString = await CreateDatabaseAsync(DatabaseName, isSharded);
+
+        if (isSharded)
         {
             var shards = await GetShardsAsync();
 
@@ -93,17 +96,22 @@ public sealed class DatabaseFixture : IAsyncLifetime
                 ["two"] = shards[1],
                 ["three"] = shards[2],
             };
+
+            // Not the one of GetShardsAsync: a reporting database has one control database.
+            TicketingApiFactory.ReportingConnectionString =
+                await CreateDatabaseAsync("TicketingTestsReporting");
         }
     }
 
     /// <summary>
-    /// A control database and two more shards, apart from the database the other tests share.
+    /// A control database, two more shards and their reporting database, apart from the database the other
+    /// tests share.
     /// </summary>
-    /// <returns>Their connection strings, the control database's first.</returns>
+    /// <returns>Their connection strings, in that order.</returns>
     /// <remarks>Created the first time a test asks, because most test runs never do.</remarks>
     public Task<string[]> GetShardsAsync() => _shards.Value;
 
-    private async Task<string> CreateDatabaseAsync(string name)
+    private async Task<string> CreateDatabaseAsync(string name, bool isShard = false)
     {
         // The container only ever has master to begin with, so the target database is created
         // before anything points at it.
@@ -142,6 +150,11 @@ public sealed class DatabaseFixture : IAsyncLifetime
         // same DDL that ships. A migration that does not apply is a failing test.
         await using var context = CreateContext(new TestTenantContext(), connectionString);
         await context.Database.MigrateAsync();
+
+        if (isShard)
+        {
+            await context.Database.ExecuteSqlAsync($"EXEC dbo.StartChangeTracking;");
+        }
 
         return connectionString;
     }

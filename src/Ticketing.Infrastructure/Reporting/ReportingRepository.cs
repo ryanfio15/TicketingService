@@ -2,7 +2,6 @@ using System.Text.Json;
 using Dapper;
 using Ticketing.Application.Reporting;
 using Ticketing.Infrastructure.Persistence;
-using Ticketing.Infrastructure.Sharding;
 
 namespace Ticketing.Infrastructure.Reporting;
 
@@ -19,12 +18,15 @@ namespace Ticketing.Infrastructure.Reporting;
 /// organization's venues with their time zones, or only the venue the caller filtered by. Zones go
 /// in as Windows ids because SQL Server on Windows will not accept an IANA name — the one place in
 /// this system where the two naming schemes have to meet.
+///
+/// Everything but <see cref="VenueExistsAsync"/> works on the reporting database (ADR 0021), which has the
+/// same tables as a shard and every shard's rows.
 /// </remarks>
-/// <param name="connections">Opens connections for the hot paths.</param>
-/// <param name="shards">Asks every shard, for reports, which span events.</param>
+/// <param name="connections">Opens connections to the caller's own database.</param>
+/// <param name="reporting">Opens connections to the reporting database.</param>
 internal sealed class ReportingRepository(
     ISqlConnectionFactory connections,
-    ShardFanOut shards) : IReportingRepository
+    ReportingDatabase reporting) : IReportingRepository
 {
     /// <summary>Turns the <c>@VenueZones</c> parameter into rows to join to.</summary>
     private const string VenueZones = """
@@ -102,27 +104,22 @@ internal sealed class ReportingRepository(
             ORDER BY o.ConfirmedAt, o.Id;
             """;
 
-        var answers = await shards
-            .QuerySqlAsync(
-                connection => connection
-                    .QueryAsync<TaxReviewRow>(new CommandDefinition(
-                    sql,
-                    new
-                    {
-                        OrganizationId = organizationId,
-                        AfterAt = after?.ConfirmedAt,
-                        AfterId = after?.OrderId,
-                        Limit = limit,
-                    },
-                    cancellationToken: cancellationToken)),
-                cancellationToken)
+        await using var connection = await reporting.OpenAsync(cancellationToken).ConfigureAwait(false);
+
+        var rows = await connection
+            .QueryAsync<TaxReviewRow>(new CommandDefinition(
+                sql,
+                new
+                {
+                    OrganizationId = organizationId,
+                    AfterAt = after?.ConfirmedAt,
+                    AfterId = after?.OrderId,
+                    Limit = limit,
+                },
+                cancellationToken: cancellationToken))
             .ConfigureAwait(false);
 
-        return [.. answers
-            .SelectMany(rows => rows)
-            .OrderBy(row => row.ConfirmedAt)
-            .ThenBy(row => row.OrderId, ShardFanOut.IdOrder)
-            .Take(limit)];
+        return rows.AsList();
     }
 
     /// <inheritdoc />
@@ -136,9 +133,7 @@ internal sealed class ReportingRepository(
             WHERE o.ConfirmedAt >= @Since;
             """;
 
-        await using var connection = await connections
-            .OpenAsync(cancellationToken)
-            .ConfigureAwait(false);
+        await using var connection = await reporting.OpenAsync(cancellationToken).ConfigureAwait(false);
 
         var rows = await connection
             .QueryAsync<Guid>(new CommandDefinition(
@@ -294,9 +289,27 @@ internal sealed class ReportingRepository(
             WHERE OrganizationId = @OrganizationId AND Day BETWEEN @FromDay AND @ToDay;
             """;
 
-        await using var connection = await connections
-            .OpenAsync(cancellationToken)
+        await using var connection = await reporting.OpenAsync(cancellationToken).ConfigureAwait(false);
+
+        // An organization with no figures at all gets its whole history. A new reporting database starts
+        // like that, with orders older than any pass looks back.
+        var firstSale = await connection
+            .ExecuteScalarAsync<DateTimeOffset?>(new CommandDefinition(
+                """
+                IF NOT EXISTS (SELECT 1 FROM SalesRollups WHERE OrganizationId = @OrganizationId)
+                    SELECT MIN(ConfirmedAt) FROM Orders WHERE OrganizationId = @OrganizationId;
+                """,
+                new { OrganizationId = organizationId },
+                cancellationToken: cancellationToken))
             .ConfigureAwait(false);
+
+        // A day earlier, because it may still be yesterday at the venue.
+        if (firstSale is { } first
+            && DateOnly.FromDateTime(first.UtcDateTime).AddDays(-1) is var firstDay
+            && firstDay < fromDay)
+        {
+            fromDay = firstDay;
+        }
 
         return await connection
             .ExecuteScalarAsync<int>(new CommandDefinition(
@@ -366,35 +379,26 @@ internal sealed class ReportingRepository(
             ORDER BY {groupBy};
             """;
 
-        var answers = await shards
-            .QuerySqlAsync(
-                connection => connection
-                    .QueryAsync<SalesRowWithStaleness>(new CommandDefinition(
-                    sql,
-                    new
-                    {
-                        OrganizationId = organizationId,
-                        From = query.From.ToDateTime(TimeOnly.MinValue),
-                        To = query.To.ToDateTime(TimeOnly.MinValue),
-                        query.ProductId,
-                        query.ChannelId,
-                        query.VenueId,
-                    },
-                    cancellationToken: cancellationToken)),
-                cancellationToken)
-            .ConfigureAwait(false);
+        await using var connection = await reporting.OpenAsync(cancellationToken).ConfigureAwait(false);
 
-        // A channel or a day has sales on many shards. Only days have an order worth keeping.
-        var totals = answers
-            .SelectMany(rows => rows)
-            .GroupBy(row => row.Key, StringComparer.Ordinal)
-            .Select(SalesRowWithStaleness.Total)
-            .OrderBy(row => row.Day)
-            .ToList();
+        var rows = (await connection
+            .QueryAsync<SalesRowWithStaleness>(new CommandDefinition(
+                sql,
+                new
+                {
+                    OrganizationId = organizationId,
+                    From = query.From.ToDateTime(TimeOnly.MinValue),
+                    To = query.To.ToDateTime(TimeOnly.MinValue),
+                    query.ProductId,
+                    query.ChannelId,
+                    query.VenueId,
+                },
+                cancellationToken: cancellationToken))
+            .ConfigureAwait(false)).AsList();
 
         return new SalesReportData(
-            totals.Select(row => row.ToRow()).ToList(),
-            totals.Count == 0 ? null : totals.Min(row => row.ComputedAt));
+            [.. rows.Select(row => row.ToRow())],
+            rows.Count == 0 ? null : rows.Min(row => row.ComputedAt));
     }
 
     /// <inheritdoc />
@@ -480,10 +484,8 @@ internal sealed class ReportingRepository(
             ORDER BY OccurredAt DESC;
             """;
 
-        var rows = await QueryByVenueDayAsync<RefundReportRow>(
+        return await QueryByVenueDayAsync<RefundReportRow>(
             sql, organizationId, from, to, venueId, cancellationToken).ConfigureAwait(false);
-
-        return [.. rows.OrderByDescending(row => row.OccurredAt)];
     }
 
     /// <inheritdoc />
@@ -537,10 +539,8 @@ internal sealed class ReportingRepository(
             ORDER BY s.StartsAt;
             """;
 
-        var rows = await QueryByVenueDayAsync<RedemptionReportRow>(
+        return await QueryByVenueDayAsync<RedemptionReportRow>(
             sql, organizationId, from, to, venueId, cancellationToken).ConfigureAwait(false);
-
-        return [.. rows.OrderBy(row => row.StartsAt)];
     }
 
     /// <inheritdoc />
@@ -583,10 +583,8 @@ internal sealed class ReportingRepository(
             ORDER BY s.StartsAt, p.ChannelId;
             """;
 
-        var rows = await QueryByVenueDayAsync<InventoryUtilizationRow>(
+        return await QueryByVenueDayAsync<InventoryUtilizationRow>(
             sql, organizationId, from, to, venueId, cancellationToken).ConfigureAwait(false);
-
-        return [.. rows.OrderBy(row => row.StartsAt)];
     }
 
     /// <inheritdoc />
@@ -637,36 +635,22 @@ internal sealed class ReportingRepository(
             ORDER BY pt.LegalName;
             """;
 
-        var answers = await shards
-            .QuerySqlAsync(
-                connection => connection
-                    .QueryAsync<PartnerStatementRow>(new CommandDefinition(
-                    sql,
-                    new
-                    {
-                        OrganizationId = organizationId,
-                        From = from.ToDateTime(TimeOnly.MinValue),
-                        To = to.ToDateTime(TimeOnly.MinValue),
-                        PartnerId = partnerId,
-                    },
-                    cancellationToken: cancellationToken)),
-                cancellationToken)
+        await using var connection = await reporting.OpenAsync(cancellationToken).ConfigureAwait(false);
+
+        var rows = await connection
+            .QueryAsync<PartnerStatementRow>(new CommandDefinition(
+                sql,
+                new
+                {
+                    OrganizationId = organizationId,
+                    From = from.ToDateTime(TimeOnly.MinValue),
+                    To = to.ToDateTime(TimeOnly.MinValue),
+                    PartnerId = partnerId,
+                },
+                cancellationToken: cancellationToken))
             .ConfigureAwait(false);
 
-        // Every shard lists the same partners, each with what it sold for them.
-        return [.. answers
-            .SelectMany(rows => rows)
-            .GroupBy(row => row.PartnerId)
-            .Select(rows => rows.First() with
-            {
-                Units = rows.Sum(row => row.Units),
-                GrossSales = rows.Sum(row => row.GrossSales),
-                Refunds = rows.Sum(row => row.Refunds),
-                NetSales = rows.Sum(row => row.NetSales),
-                AmountOwedToOrganization = rows.Sum(row => row.AmountOwedToOrganization),
-                CommissionDueToPartner = rows.Sum(row => row.CommissionDueToPartner),
-                Currency = rows.Max(row => row.Currency) ?? string.Empty,
-            })];
+        return rows.AsList();
     }
 
     private async Task<IReadOnlyList<TRow>> QueryByVenueDayAsync<TRow>(
@@ -677,26 +661,24 @@ internal sealed class ReportingRepository(
         Guid? venueId,
         CancellationToken cancellationToken)
     {
-        var answers = await shards
-            .QuerySqlAsync(
-                async connection => await connection
-                    .QueryAsync<TRow>(new CommandDefinition(
-                        sql,
-                        new
-                        {
-                            OrganizationId = organizationId,
-                            From = from.ToDateTime(TimeOnly.MinValue),
-                            To = to.ToDateTime(TimeOnly.MinValue),
-                            VenueZones = await ListVenueZonesAsync(
-                                connection, organizationId, venueId, cancellationToken)
-                                .ConfigureAwait(false),
-                        },
-                        cancellationToken: cancellationToken))
-                    .ConfigureAwait(false),
-                cancellationToken)
+        await using var connection = await reporting.OpenAsync(cancellationToken).ConfigureAwait(false);
+
+        var rows = await connection
+            .QueryAsync<TRow>(new CommandDefinition(
+                sql,
+                new
+                {
+                    OrganizationId = organizationId,
+                    From = from.ToDateTime(TimeOnly.MinValue),
+                    To = to.ToDateTime(TimeOnly.MinValue),
+                    VenueZones = await ListVenueZonesAsync(
+                        connection, organizationId, venueId, cancellationToken)
+                        .ConfigureAwait(false),
+                },
+                cancellationToken: cancellationToken))
             .ConfigureAwait(false);
 
-        return [.. answers.SelectMany(rows => rows)];
+        return rows.AsList();
     }
 
     /// <summary>The venues a report covers and their time zones, as JSON for OPENJSON.</summary>
@@ -730,6 +712,7 @@ internal sealed class ReportingRepository(
                 : venue.TimeZoneId,
         }));
     }
+
     /// <summary>A sales row as it comes back, carrying the rollup timestamp alongside.</summary>
     private sealed class SalesRowWithStaleness
     {
@@ -764,32 +747,6 @@ internal sealed class ReportingRepository(
         public string Currency { get; init; } = string.Empty;
 
         public DateTimeOffset ComputedAt { get; init; }
-
-        /// <summary>Adds up one report line's rows from every shard.</summary>
-        public static SalesRowWithStaleness Total(IGrouping<string, SalesRowWithStaleness> rows)
-        {
-            var first = rows.First();
-
-            return new SalesRowWithStaleness
-            {
-                Key = first.Key,
-                Day = first.Day,
-                ProductId = first.ProductId,
-                SlotId = first.SlotId,
-                ChannelId = first.ChannelId,
-                TicketTypeId = first.TicketTypeId,
-                Units = rows.Sum(row => row.Units),
-                Gross = rows.Sum(row => row.Gross),
-                Discounts = rows.Sum(row => row.Discounts),
-                Fees = rows.Sum(row => row.Fees),
-                Tax = rows.Sum(row => row.Tax),
-                Net = rows.Sum(row => row.Net),
-                Refunded = rows.Sum(row => row.Refunded),
-                VoidedUnits = rows.Sum(row => row.VoidedUnits),
-                Currency = first.Currency,
-                ComputedAt = rows.Min(row => row.ComputedAt),
-            };
-        }
 
         public SalesReportRow ToRow() => new(
             Key,

@@ -5,6 +5,7 @@ using Ticketing.Domain.Payments;
 using Ticketing.Domain.Reconciliation;
 using Ticketing.Domain.Tickets;
 using Ticketing.Infrastructure.Persistence;
+using Ticketing.Infrastructure.Reporting;
 using Ticketing.Infrastructure.Sharding;
 
 namespace Ticketing.Infrastructure.Reconciliation;
@@ -19,10 +20,12 @@ namespace Ticketing.Infrastructure.Reconciliation;
 /// </remarks>
 /// <param name="context">The write-side context.</param>
 /// <param name="shards">Asks every shard, for what the provider reports as one total.</param>
+/// <param name="reporting">Where the list of findings is read.</param>
 /// <param name="timeProvider">The clock, for the drift check's cutoff.</param>
 internal sealed class ReconciliationRepository(
     TicketingDbContext context,
     ShardFanOut shards,
+    ReportingDatabase reporting,
     TimeProvider timeProvider) : IReconciliationRepository
 {
     /// <inheritdoc />
@@ -257,11 +260,11 @@ internal sealed class ReconciliationRepository(
         int limit,
         CancellationToken cancellationToken)
     {
-        var pages = await shards
+        return await reporting
             .QueryAsync(
-                async (shard, token) =>
+                async (database, token) =>
                 {
-                    var query = shard.ReconciliationFindings
+                    var query = database.ReconciliationFindings
                         .AsNoTracking()
                         .IgnoreQueryFilters()
                         .Where(f => f.OrganizationId == organizationId);
@@ -279,13 +282,6 @@ internal sealed class ReconciliationRepository(
                 },
                 cancellationToken)
             .ConfigureAwait(false);
-
-        // Each shard's page is already in this order, so one page of the merged list is certain to be
-        // among them.
-        return [.. pages
-            .SelectMany(page => page)
-            .OrderByDescending(finding => finding.LastDetectedAt)
-            .Take(limit)];
     }
 
     /// <inheritdoc />

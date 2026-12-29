@@ -7,15 +7,14 @@ using Ticketing.Infrastructure.Persistence;
 namespace Ticketing.Infrastructure.Sharding;
 
 /// <summary>
-/// Asks every shard the same question, for lists and reports that span events.
+/// Asks every shard the same question, for what spans events and has to be current.
 /// </summary>
 /// <param name="catalog">The configured shards.</param>
 /// <param name="context">The scope's own context, used when there is only one database.</param>
 /// <param name="tenantContext">The organization the caller acts for.</param>
 /// <remarks>
-/// Read only. If one shard is down the whole question fails, because a list or report that silently
-/// leaves events out is worse than an error. The reporting database of design section 3 replaces this
-/// once there are too many shards to ask.
+/// Read only. If one shard is down the whole question fails, because a list that silently leaves events
+/// out is worse than an error. Order lists and reports use <c>ReportingDatabase</c> instead (ADR 0021).
 /// </remarks>
 internal sealed class ShardFanOut(
     ShardCatalog catalog,

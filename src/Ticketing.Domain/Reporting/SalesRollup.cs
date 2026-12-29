@@ -180,6 +180,11 @@ public static class ReportingErrors
         "REPORT_RANGE_INVALID",
         "A report range must start on or before it ends and cover at most 366 days.");
 
+    /// <summary>The first copy to the reporting database is not complete (ADR 0021).</summary>
+    public static readonly Error NotReady = new(
+        "REPORTING_NOT_READY",
+        "Lists and reports are being prepared. Try again in a few minutes.");
+
     /// <summary>The report asked for a venue that does not exist in this organization.</summary>
     public static readonly Error VenueNotFound = new(
         "REPORT_VENUE_NOT_FOUND",

@@ -239,6 +239,9 @@ public static class DependencyInjection
         // Reporting (spec section 12.7). Reports read daily rollups rather than the order tables,
         // so no report competes with checkout for the same pages.
         services.AddScoped<IReportingRepository, ReportingRepository>();
+        services.AddScoped<ReportingDatabase>();
+        services.AddScoped<IReportingStatus>(provider => provider.GetRequiredService<ReportingDatabase>());
+        services.AddScoped<ReportingCopier>();
         services.AddScoped<ReportService>();
 
         // Daily reconciliation (spec section 12.7), including the stuck-refund sweep M5 deferred.

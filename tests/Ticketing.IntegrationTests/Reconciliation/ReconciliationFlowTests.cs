@@ -245,6 +245,8 @@ public sealed class ReconciliationFlowTests : IAsyncLifetime
         (await SoldAsync(channelId)).ShouldBe(2);
         (await SoldAsync(null)).ShouldBe(2);
 
+        await _factory.CopyToReportingAsync(Token);
+
         using var finance = CreateClient(Roles.Finance);
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
         var report = await finance.GetTicketingJsonAsync<ReportResponse<InventoryUtilizationRow>>(
@@ -349,6 +351,8 @@ public sealed class ReconciliationFlowTests : IAsyncLifetime
         FakePaymentGateway.HideFromSettlements(purchase.ProviderRef);
         await ReconcilePaymentsAsync();
 
+        await _factory.CopyToReportingAsync(Token);
+
         using var finance = CreateClient(Roles.Finance);
 
         var open = await finance.GetTicketingJsonAsync<List<ReconciliationFindingResponse>>(
@@ -388,6 +392,8 @@ public sealed class ReconciliationFlowTests : IAsyncLifetime
         var purchase = await BuyAsync(quantity: 1);
         FakePaymentGateway.HideFromSettlements(purchase.ProviderRef);
         await ReconcilePaymentsAsync();
+
+        await _factory.CopyToReportingAsync(Token);
 
         using var finance = CreateClient(Roles.Finance);
 
@@ -451,6 +457,13 @@ public sealed class ReconciliationFlowTests : IAsyncLifetime
         await using var context = _fixture.CreateContext(Tenant());
 
         await context.Database.ExecuteSqlRawAsync("DELETE FROM ReconciliationFindings", Token);
+
+        // The system never deletes one, so the copy does not follow.
+        if (TicketingApiFactory.ReportingConnectionString is { } reporting)
+        {
+            await using var copy = DatabaseFixture.CreateContext(Tenant(), reporting);
+            await copy.Database.ExecuteSqlRawAsync("DELETE FROM ReconciliationFindings", Token);
+        }
     }
 
     private async Task<PaymentCheckResult> ReconcilePaymentsAsync()

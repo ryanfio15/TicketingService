@@ -9,6 +9,8 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 using Ticketing.Application.Abstractions;
+using Ticketing.Infrastructure.Reporting;
+using Ticketing.Infrastructure.Sharding;
 
 namespace Ticketing.IntegrationTests.Infrastructure;
 
@@ -71,6 +73,23 @@ public sealed class TicketingApiFactory : WebApplicationFactory<Program>
     /// </summary>
     public static IReadOnlyDictionary<string, string> ExtraShards { get; set; } =
         new Dictionary<string, string>(StringComparer.Ordinal);
+
+    /// <summary>The reporting database of those shards, or null.</summary>
+    public static string? ReportingConnectionString { get; set; }
+
+    /// <summary>
+    /// What the worker does every few seconds: brings lists and reports up to date. Does nothing without a
+    /// reporting database.
+    /// </summary>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    public async Task CopyToReportingAsync(CancellationToken cancellationToken)
+    {
+        foreach (var shard in Services.GetRequiredService<ShardScopes>().All)
+        {
+            await using var scope = shard.CreateAsyncScope();
+            await scope.ServiceProvider.GetRequiredService<ReportingCopier>().CopyAsync(cancellationToken);
+        }
+    }
 
     /// <summary>Signing key used only by this factory. Must be at least 256 bits for HS256.</summary>
     public const string SigningKey = "integration-test-signing-key-which-is-long-enough-for-hs256";
@@ -270,6 +289,11 @@ public sealed class TicketingApiFactory : WebApplicationFactory<Program>
             foreach (var (name, connectionString) in ExtraShards)
             {
                 settings[$"Shards:{name}"] = connectionString;
+            }
+
+            if (ReportingConnectionString is not null)
+            {
+                settings["ConnectionStrings:Reporting"] = ReportingConnectionString;
             }
 
             foreach (var (key, value) in ConfigurationOverrides)

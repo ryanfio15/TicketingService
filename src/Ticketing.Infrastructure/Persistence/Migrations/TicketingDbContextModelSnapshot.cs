@@ -1956,6 +1956,26 @@ namespace Ticketing.Infrastructure.Persistence.Migrations
                     b.ToTable("WebhookDeliveries", (string)null);
                 });
 
+            modelBuilder.Entity("Ticketing.Infrastructure.Reporting.ReportingCopy", b =>
+                {
+                    b.Property<string>("ShardName")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTimeOffset>("CopiedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<long>("PreviousVersion")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("Version")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("ShardName");
+
+                    b.ToTable("ReportingCopies", (string)null);
+                });
+
             modelBuilder.Entity("Ticketing.Infrastructure.Sharding.SliceAssignment", b =>
                 {
                     b.Property<int>("Id")

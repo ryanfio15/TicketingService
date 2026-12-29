@@ -22,12 +22,15 @@ namespace Ticketing.Api.Controllers;
 /// Every range is in the venue's own time zone, as spec section 12.7 requires, while every
 /// timestamp in a response stays UTC. Ranges are capped at a year: anything longer is an export
 /// rather than a report.
+///
+/// Where events are spread over several databases, reports are a few seconds behind, and
+/// <c>computedAt</c> says from when they are.
 /// </remarks>
 /// <param name="reports">Reporting use cases.</param>
 /// <param name="reconciliation">Reconciliation findings.</param>
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/reports")]
-[DataOn(DataSource.EveryShard)]
+[DataOn(DataSource.Reporting)]
 [Authorize(Roles = $"{Roles.OrgAdmin},{Roles.Finance}")]
 [EnableRateLimiting(RateLimitPolicies.Reports)]
 public sealed class ReportsController(
@@ -54,12 +57,14 @@ public sealed class ReportsController(
     /// <response code="403">The caller lacks the Finance or OrgAdmin role.</response>
     /// <response code="404">No such venue in the caller's organization.</response>
     /// <response code="422">The range was backwards or longer than a year.</response>
+    /// <response code="503">Reports are being prepared after an installation change. Try again later.</response>
     [HttpGet("sales")]
     [ProducesResponseType(typeof(ReportResponse<SalesReportRow>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public async Task<ActionResult<ReportResponse<SalesReportRow>>> Sales(
         [FromQuery] DateOnly from,
         [FromQuery] DateOnly to,
@@ -93,7 +98,7 @@ public sealed class ReportsController(
     /// <remarks>
     /// Refunds and voids appear in one list because to a finance reader they are the same
     /// question — what did we give back, and who decided — differing only in whether money moved.
-    /// Read from source rather than a rollup: the reason and the actor are per-event facts a
+    /// Read row by row rather than from a rollup: the reason and the actor are per-event facts a
     /// daily total cannot carry.
     /// </remarks>
     /// <response code="200">The report.</response>
@@ -101,12 +106,14 @@ public sealed class ReportsController(
     /// <response code="403">The caller lacks the Finance or OrgAdmin role.</response>
     /// <response code="404">No such venue in the caller's organization.</response>
     /// <response code="422">The range was backwards or longer than a year.</response>
+    /// <response code="503">Reports are being prepared after an installation change. Try again later.</response>
     [HttpGet("refunds")]
     [ProducesResponseType(typeof(ReportResponse<RefundReportRow>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public async Task<ActionResult<ReportResponse<RefundReportRow>>> Refunds(
         [FromQuery] DateOnly from,
         [FromQuery] DateOnly to,
@@ -134,12 +141,14 @@ public sealed class ReportsController(
     /// <response code="403">The caller lacks the Finance or OrgAdmin role.</response>
     /// <response code="404">No such venue in the caller's organization.</response>
     /// <response code="422">The range was backwards or longer than a year.</response>
+    /// <response code="503">Reports are being prepared after an installation change. Try again later.</response>
     [HttpGet("redemptions")]
     [ProducesResponseType(typeof(ReportResponse<RedemptionReportRow>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public async Task<ActionResult<ReportResponse<RedemptionReportRow>>> Redemptions(
         [FromQuery] DateOnly from,
         [FromQuery] DateOnly to,
@@ -164,18 +173,22 @@ public sealed class ReportsController(
     /// sold counter must equal the admissions that actually exist for it, and any difference
     /// means a bug. The figures are shown rather than asserted, so an operator can see the size
     /// and shape of a discrepancy instead of reading an alert that only says there is one.
+    ///
+    /// With several databases, a difference of a few can appear for some seconds while an event sells.
     /// </remarks>
     /// <response code="200">The report.</response>
     /// <response code="401">No token was supplied, or it failed validation.</response>
     /// <response code="403">The caller lacks the Finance or OrgAdmin role.</response>
     /// <response code="404">No such venue in the caller's organization.</response>
     /// <response code="422">The range was backwards or longer than a year.</response>
+    /// <response code="503">Reports are being prepared after an installation change. Try again later.</response>
     [HttpGet("inventory-utilization")]
     [ProducesResponseType(typeof(ReportResponse<InventoryUtilizationRow>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public async Task<ActionResult<ReportResponse<InventoryUtilizationRow>>> InventoryUtilization(
         [FromQuery] DateOnly from,
         [FromQuery] DateOnly to,
@@ -206,11 +219,13 @@ public sealed class ReportsController(
     /// <response code="401">No token was supplied, or it failed validation.</response>
     /// <response code="403">The caller lacks the Finance or OrgAdmin role.</response>
     /// <response code="422">The range was backwards or longer than a year.</response>
+    /// <response code="503">Reports are being prepared after an installation change. Try again later.</response>
     [HttpGet("partner-statements")]
     [ProducesResponseType(typeof(ReportResponse<PartnerStatementRow>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public async Task<ActionResult<ReportResponse<PartnerStatementRow>>> PartnerStatements(
         [FromQuery] DateOnly from,
         [FromQuery] DateOnly to,
@@ -238,11 +253,13 @@ public sealed class ReportsController(
     /// <response code="401">No token was supplied, or it failed validation.</response>
     /// <response code="403">The caller lacks the Finance or OrgAdmin role.</response>
     /// <response code="422">The cursor was invalid.</response>
+    /// <response code="503">Reports are being prepared after an installation change. Try again later.</response>
     [HttpGet("tax-review")]
     [ProducesResponseType(typeof(Page<TaxReviewRow>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public async Task<ActionResult<Page<TaxReviewRow>>> TaxReview(
         [FromQuery] string? cursor,
         [FromQuery] int? limit,
@@ -274,12 +291,14 @@ public sealed class ReportsController(
     /// <response code="200">The findings.</response>
     /// <response code="401">No token was supplied, or it failed validation.</response>
     /// <response code="403">The caller lacks the Finance or OrgAdmin role.</response>
+    /// <response code="503">Reports are being prepared after an installation change. Try again later.</response>
     [HttpGet("reconciliation")]
     [ProducesResponseType(
         typeof(IReadOnlyList<ReconciliationFindingResponse>),
         StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public async Task<ActionResult<IReadOnlyList<ReconciliationFindingResponse>>> Reconciliation(
         [FromQuery] bool openOnly = true,
         [FromQuery] int? limit = null,

@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using Microsoft.Extensions.Options;
 using Ticketing.Application.Reporting;
 using Ticketing.Infrastructure.Sharding;
@@ -30,7 +29,9 @@ internal sealed partial class ReportRollupJob(
     TimeProvider timeProvider,
     ILogger<ReportRollupJob> logger) : LockedJobService(shards, timeProvider)
 {
-    private readonly ConcurrentDictionary<string, DateOnly> _lastNightlyRebuild = new();
+    private DateOnly? _lastNightlyRebuild;
+
+    private bool _hasRun;
 
     /// <inheritdoc />
     protected override TimeSpan Interval => TimeSpan.FromSeconds(options.Value.IntervalSeconds);
@@ -48,25 +49,45 @@ internal sealed partial class ReportRollupJob(
         ShardScope shard,
         CancellationToken cancellationToken)
     {
+        // The figures are in one database, whichever ones the sales were in.
+        if (!shard.IsControl)
+        {
+            return;
+        }
+
+        await using var scope = shard.CreateAsyncScope();
+
+        var copied = await scope.ServiceProvider
+            .GetRequiredService<IReportingStatus>()
+            .CheckAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        if (copied.IsFailure)
+        {
+            NotReady(logger);
+
+            return;
+        }
+
         var settings = options.Value;
         var now = Clock.GetUtcNow();
         var today = DateOnly.FromDateTime(now.UtcDateTime);
 
         // The nightly pass replaces the short one for that tick rather than running alongside it:
         // it covers the same days and more, so doing both would rebuild the recent span twice.
-        var nightly = now.Hour == settings.NightlyRebuildHourUtc && _lastNightlyRebuild.GetValueOrDefault(shard.Name) != today;
+        var nightly = now.Hour == settings.NightlyRebuildHourUtc && _lastNightlyRebuild != today;
 
         var lookback = nightly ? settings.NightlyRebuildDays : settings.LookbackDays;
 
-        await using var scope = shard.CreateAsyncScope();
         var reporting = scope.ServiceProvider.GetRequiredService<IReportingRepository>();
 
         // Only organizations with recent confirmed orders. Rebuilding a span for a tenant that
         // sold nothing is a delete and an insert of zero rows, and on an installation with many
-        // quiet tenants that is most of the pass.
+        // quiet tenants that is most of the pass. The first pass includes everybody, because a tenant
+        // without any figures gets its whole history.
         var organizations = await reporting
             .ListOrganizationsWithActivityAsync(
-                now.AddDays(-lookback - 1),
+                _hasRun ? now.AddDays(-lookback - 1) : DateTimeOffset.MinValue,
                 cancellationToken)
             .ConfigureAwait(false);
 
@@ -81,14 +102,18 @@ internal sealed partial class ReportRollupJob(
 
                     // It is already tomorrow at a venue far enough east.
                     today.AddDays(1),
-                    now,
+
+                    // The figures are no newer than what they are made from.
+                    copied.Value ?? now,
                     cancellationToken)
                 .ConfigureAwait(false);
         }
 
+        _hasRun = true;
+
         if (nightly)
         {
-            _lastNightlyRebuild[shard.Name] = today;
+            _lastNightlyRebuild = today;
             NightlyRebuildDone(logger, organizations.Count, lookback, rebuilt);
         }
         else if (rebuilt > 0)
@@ -118,6 +143,12 @@ internal sealed partial class ReportRollupJob(
         int organizations,
         int days,
         int rows);
+
+    [LoggerMessage(
+        EventId = 1604,
+        Level = LogLevel.Debug,
+        Message = "The reporting database is not complete yet. Rollups wait for it.")]
+    private static partial void NotReady(ILogger logger);
 
     [LoggerMessage(
         EventId = 1603,
