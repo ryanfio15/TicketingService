@@ -91,7 +91,8 @@ public sealed class VoidFlowTests : IAsyncLifetime
     {
         // The second call must not credit the pool again -- that would invent a seat.
         using var client = CreateClient(Roles.Support);
-        var (_, ticketIds) = await BuyAsync(client, quantity: 1);
+        // Two, because a pool with nothing sold refuses to give back more anyway.
+        var (_, ticketIds) = await BuyAsync(client, quantity: 2);
 
         await VoidAsync(client, ticketIds[0], VoidReasonCode.Fraud);
 
@@ -102,7 +103,7 @@ public sealed class VoidFlowTests : IAsyncLifetime
         var pool = await context.InventoryPools.AsNoTracking()
             .SingleAsync(p => p.SlotId == _slotId, Token);
 
-        pool.Sold.ShouldBe(0, "one ticket bought, one voided, one unit back");
+        pool.Sold.ShouldBe(1, "two tickets bought, one voided, one unit back");
     }
 
     [Fact]

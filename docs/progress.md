@@ -52,8 +52,13 @@ orders/s needs. Section 12 lists the decisions still open.
       in four pull requests:
   - [x] **1. Paying (2026-12-29).** Pricing, checkout, payment and expiry of an order whose events are on several
         databases. `SplitOrderTests` stops the process before and after every command and commit.
-  - [ ] **2. Refunds, voids and cancelled events** for these orders. The daily stock check must also learn to
-        find their tickets: it looks for the order in the event's own database.
+  - [x] **2. Refunds, voids and cancelled events (2026-12-29)** for these orders
+        ([ADR 0020](design/adr/0020-refunds-across-shards-take-the-tickets-first.md)), and the daily stock check.
+        `SplitAfterSaleTests` stops the process at every point here too. Also fixed, for every order:
+        - refunding a ticket twice paid twice, if the order had other tickets;
+        - voiding a ticket twice returned two units, which could oversell the event;
+        - an order paid after its cancelled event was cleaned up kept a valid ticket and was never refunded;
+        - refunds, voids and cancellations returned units before the ticket change was saved.
   - [ ] **3. Exchanges between databases,** then allow such carts. Until then `POST /carts/{id}/items` still
         refuses an event from another database.
   - [ ] **4. The reporting database.** Sales reports leave out lines whose event is elsewhere until then.

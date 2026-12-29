@@ -1,22 +1,18 @@
 using System.Text.Json;
+using Ticketing.Application.Catalog.Slots;
 using Ticketing.Application.Inventory;
+using Ticketing.Application.Orders;
 using Ticketing.Application.Tickets;
+using Ticketing.Domain.Orders;
 using Ticketing.Domain.Sharding;
+using Ticketing.Domain.Tickets;
 
 namespace Ticketing.Application.Sharding;
 
-/// <summary>One order line to sell.</summary>
-/// <param name="Id">The order line.</param>
-/// <param name="SlotId">The slot sold.</param>
-/// <param name="TicketTypeId">The ticket type sold.</param>
-/// <param name="HoldId">The hold protecting the units.</param>
-/// <param name="Quantity">How many.</param>
-public sealed record SoldLine(Guid Id, Guid SlotId, Guid TicketTypeId, Guid HoldId, int Quantity);
-
-/// <summary>A task as the event's database sees it.</summary>
+/// <summary>A task as the database that is asked sees it.</summary>
 /// <param name="Id">The task.</param>
 /// <param name="OrganizationId">Owning tenant.</param>
-/// <param name="OrderId">The order, in another database.</param>
+/// <param name="OrderId">The order.</param>
 /// <param name="Kind">What to do.</param>
 /// <param name="Payload">What it needs to know, as JSON.</param>
 /// <param name="CreatedAt">When it was created.</param>
@@ -29,27 +25,35 @@ public sealed record ShardTaskRequest(
     DateTimeOffset CreatedAt);
 
 /// <summary>
-/// Carries out a task on the event's own database (docs/design/phase2-scale-out.md section 7).
+/// Carries out a task on the database it is meant for (docs/design/phase2-scale-out.md section 7).
 /// </summary>
 /// <param name="tasks">Receipts.</param>
 /// <param name="inventory">Converts and releases holds.</param>
 /// <param name="ticketIssuer">Issues the admissions.</param>
+/// <param name="tickets">Tickets to take back.</param>
+/// <param name="slots">Says whether a unit can still be sold again.</param>
+/// <param name="orders">Orders to refund.</param>
+/// <param name="cancelledEvents">Refunds them.</param>
 /// <param name="timeProvider">The clock.</param>
 /// <remarks>
-/// The units, the tickets and the receipt commit together or not at all, so this can be stopped anywhere
+/// The work and the receipt commit together or not at all, so this can be stopped anywhere
 /// and asked again.
 /// </remarks>
 public sealed class ShardTaskHandler(
     IShardTaskRepository tasks,
     IInventoryRepository inventory,
     TicketIssuer ticketIssuer,
+    ITicketRepository tickets,
+    ISlotRepository slots,
+    IOrderRepository orders,
+    CancelledEventRefunds cancelledEvents,
     TimeProvider timeProvider)
 {
     /// <summary>Carries out a task, or repeats the answer when it already was.</summary>
     /// <param name="request">The task.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
-    /// <returns>The answer.</returns>
-    public async Task<ShardTaskOutcome> HandleAsync(
+    /// <returns>The answer, or null when it is too early for one.</returns>
+    public async Task<ShardTaskOutcome?> HandleAsync(
         ShardTaskRequest request,
         CancellationToken cancellationToken)
     {
@@ -65,6 +69,9 @@ public sealed class ShardTaskHandler(
         return request.Kind switch
         {
             ShardTaskKind.Sell => await SellAsync(request, cancellationToken).ConfigureAwait(false),
+            ShardTaskKind.TakeBack => await TakeBackAsync(request, cancellationToken).ConfigureAwait(false),
+            ShardTaskKind.RefundCancelled =>
+                await RefundCancelledAsync(request, cancellationToken).ConfigureAwait(false),
             _ => throw new InvalidOperationException($"Unknown task kind '{request.Kind}'."),
         };
     }
@@ -140,6 +147,104 @@ public sealed class ShardTaskHandler(
         }
 
         return true;
+    }
+
+    private async Task<ShardTaskOutcome> TakeBackAsync(
+        ShardTaskRequest request,
+        CancellationToken cancellationToken)
+    {
+        var asked = JsonSerializer.Deserialize<TakeBack>(request.Payload)!.Tickets;
+        var ids = asked.Select(ticket => ticket.Id).ToHashSet();
+        var now = timeProvider.GetUtcNow();
+
+        var found = (await tickets
+                .ListByOrderCrossTenantAsync(request.OrderId, cancellationToken)
+                .ConfigureAwait(false))
+            .Where(ticket => ids.Contains(ticket.Id))
+            .ToList();
+
+        // One was used, voided or exchanged since the refund was asked for. All of them stay as they are,
+        // and none of them is paid back.
+        if (found.Count != ids.Count
+            || found.Exists(t => t.Status != TicketStatus.Issued || t.RedemptionCount > 0))
+        {
+            return await CommitAsync(request, ShardTaskOutcome.Refused, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        // A scan at this very moment makes the commit fail, and the next attempt sees it.
+        found.ForEach(ticket => ticket.MarkRefunded(now));
+
+        var receipt = await tasks
+            .CommitAsync(
+                Receipt(request, ShardTaskOutcome.Done),
+                token => ReturnUnitsAsync(request.OrganizationId, asked, now, token),
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        return receipt!.Outcome;
+    }
+
+    private async Task<bool> ReturnUnitsAsync(
+        Guid organizationId,
+        IReadOnlyList<ReturnedTicket> returned,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        foreach (var units in returned.GroupBy(ticket => ticket.HoldId).OrderBy(units => units.Key))
+        {
+            var slot = await slots
+                .GetCrossTenantAsync(units.First().SlotId, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (slot is not null && slot.StartsAt > now)
+            {
+                await inventory
+                    .ReturnSoldUnitsInTransactionAsync(
+                        units.Key, organizationId, units.Count(), cancellationToken)
+                    .ConfigureAwait(false);
+            }
+        }
+
+        return true;
+    }
+
+    private async Task<ShardTaskOutcome?> RefundCancelledAsync(
+        ShardTaskRequest request,
+        CancellationToken cancellationToken)
+    {
+        var order = await orders
+            .GetCrossTenantAsync(request.OrderId, cancellationToken)
+            .ConfigureAwait(false)
+            ?? throw new InvalidOperationException($"Order {request.OrderId} is not here.");
+
+        if (order.Status == OrderStatus.PendingPayment)
+        {
+            // Paid, but another of its events has not answered yet. It can be refunded once it is confirmed.
+            return null;
+        }
+
+        var refund = cancelledEvents.Stage(
+            order, JsonSerializer.Deserialize<VoidedTickets>(request.Payload)!.Tickets);
+
+        // Refused: there is nothing to give back.
+        return await CommitAsync(
+                request,
+                refund is null ? ShardTaskOutcome.Refused : ShardTaskOutcome.Done,
+                cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async Task<ShardTaskOutcome> CommitAsync(
+        ShardTaskRequest request,
+        ShardTaskOutcome outcome,
+        CancellationToken cancellationToken)
+    {
+        var receipt = await tasks
+            .CommitAsync(Receipt(request, outcome), _ => Task.FromResult(true), cancellationToken)
+            .ConfigureAwait(false);
+
+        return receipt!.Outcome;
     }
 
     private ShardTaskReceipt Receipt(ShardTaskRequest request, ShardTaskOutcome outcome) =>

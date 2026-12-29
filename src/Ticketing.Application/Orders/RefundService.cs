@@ -1,13 +1,9 @@
-using System.Globalization;
 using Ticketing.Application.Abstractions;
-using Ticketing.Application.Catalog.Products;
 using Ticketing.Application.Catalog.Slots;
-using Ticketing.Application.Common;
 using Ticketing.Application.Inventory;
-using Ticketing.Application.Messaging;
+using Ticketing.Application.Sharding;
 using Ticketing.Application.Tickets;
 using Ticketing.Domain.Common;
-using Ticketing.Domain.Messaging;
 using Ticketing.Domain.Orders;
 using Ticketing.Domain.Tickets;
 
@@ -15,28 +11,28 @@ namespace Ticketing.Application.Orders;
 
 /// <summary>Refunding named tickets (docs/design/phase1.md section 11).</summary>
 /// <param name="orders">Order lookup.</param>
-/// <param name="tickets">Ticket persistence.</param>
-/// <param name="refunds">Refund persistence.</param>
-/// <param name="products">Product lookup, for the refund policy.</param>
-/// <param name="slots">Slot lookup, for the cutoff.</param>
+/// <param name="tickets">Finds the order's tickets.</param>
+/// <param name="policy">The products' refund policies.</param>
+/// <param name="splitOrders">Says whether the order's events are on several databases.</param>
+/// <param name="splitRefunds">Refunds those.</param>
+/// <param name="slots">Slot lookup, for whether units come back.</param>
 /// <param name="inventory">Returns units to the pool.</param>
+/// <param name="recorder">Records the refund.</param>
 /// <param name="settlement">Sends the recorded refund to the provider.</param>
-/// <param name="outbox">Events, written in the same transaction (invariant 5).</param>
-/// <param name="auditLog">Sensitive actions are audited (invariant 9).</param>
 /// <param name="authority">What the caller's role may approve.</param>
 /// <param name="currentActor">Who is asking.</param>
 /// <param name="unitOfWork">Commits step one.</param>
 /// <param name="timeProvider">Clock.</param>
 public sealed class RefundService(
     IOrderRepository orders,
-    ITicketRepository tickets,
-    IRefundRepository refunds,
-    IProductRepository products,
+    OrderTickets tickets,
+    RefundPolicy policy,
+    SplitOrderService splitOrders,
+    SplitRefundService splitRefunds,
     ISlotRepository slots,
     IInventoryRepository inventory,
+    RefundRecorder recorder,
     RefundSettlement settlement,
-    IOutbox outbox,
-    IAuditLog auditLog,
     IRefundAuthority authority,
     ICurrentActor currentActor,
     IUnitOfWork unitOfWork,
@@ -71,7 +67,7 @@ public sealed class RefundService(
             return Result<RefundResponse>.Failure(OrderErrors.NotFound);
         }
 
-        var issued = await tickets.ListByOrderAsync(orderId, cancellationToken).ConfigureAwait(false);
+        var issued = await tickets.ListAsync(order, cancellationToken).ConfigureAwait(false);
         var requested = request.TicketIds.Distinct().ToList();
 
         var selected = issued.Where(t => requested.Contains(t.Id)).ToList();
@@ -90,34 +86,56 @@ public sealed class RefundService(
             return Result<RefundResponse>.Failure(TicketErrors.AlreadyRedeemed);
         }
 
-        var policy = await ResolvePolicyAsync(order, selected, cancellationToken)
-            .ConfigureAwait(false);
-
-        if (policy.IsFailure)
+        if (selected.Exists(t => t.Status != TicketStatus.Issued))
         {
-            return Result<RefundResponse>.Failure(policy.Error);
+            // Marking a refunded ticket again changes nothing, so without this its money would be
+            // returned a second time out of what was paid for the order's other tickets.
+            return Result<RefundResponse>.Failure(TicketErrors.NotRefundable);
         }
 
-        var (amount, fee) = policy.Value;
+        if (string.IsNullOrWhiteSpace(request.Reason))
+        {
+            return Result<RefundResponse>.Failure(RefundErrors.ReasonRequired);
+        }
+
+        var priced = await PriceAsync(order, selected, cancellationToken).ConfigureAwait(false);
+        if (priced.IsFailure)
+        {
+            return Result<RefundResponse>.Failure(priced.Error);
+        }
+
+        var fee = priced.Value.Sum(ticket => ticket.Fee);
+        var amount = priced.Value.Sum(ticket => ticket.Price) - fee;
+
+        if (amount <= 0m)
+        {
+            return Result<RefundResponse>.Failure(RefundErrors.AmountInvalid);
+        }
 
         if (!authority.MayApprove(amount))
         {
             return Result<RefundResponse>.Failure(RefundErrors.ExceedsAuthority);
         }
 
-        var refund = Refund.Record(
-            order.OrganizationId,
-            order.Id,
-            request.Reason,
-            amount,
-            fee,
-            order.Currency,
-            currentActor.ActorId,
-            timeProvider.GetUtcNow());
-
-        if (refund.IsFailure)
+        if (await splitOrders.IsSplitAsync(order, cancellationToken).ConfigureAwait(false))
         {
-            return Result<RefundResponse>.Failure(refund.Error);
+            // Checked now, because tickets taken back in another database cannot be un-taken.
+            var refundable = order.CheckRefundable(amount);
+            if (refundable.IsFailure)
+            {
+                return Result<RefundResponse>.Failure(refundable.Error);
+            }
+
+            var split = await splitRefunds
+                .RefundAsync(
+                    order,
+                    new TakeBack(request.Reason, currentActor.ActorId, priced.Value),
+                    cancellationToken)
+                .ConfigureAwait(false);
+
+            return split.IsFailure
+                ? Result<RefundResponse>.Failure(split.Error)
+                : Result<RefundResponse>.Success(RefundMapping.ToResponse(split.Value, order.Currency));
         }
 
         var recordedAt = timeProvider.GetUtcNow();
@@ -129,33 +147,22 @@ public sealed class RefundService(
             {
                 return Result<RefundResponse>.Failure(marked.Error);
             }
-
-            refund.Value.Include(ticket.Id);
         }
 
-        var applied = order.Refund(amount);
-        if (applied.IsFailure)
+        var refund = recorder.Record(
+            order, amount, fee, request.Reason, currentActor.ActorId, selected.Select(t => t.Id));
+
+        if (refund.IsFailure)
         {
-            return Result<RefundResponse>.Failure(applied.Error);
+            return Result<RefundResponse>.Failure(refund.Error);
         }
-
-        refunds.Add(refund.Value);
-
-        outbox.Queue(
-            order.OrganizationId,
-            "order.refunded",
-            RefundEvent(refund.Value, order),
-            EventAudience.Sale(order.ChannelId));
-
-        auditLog.Record(
-            nameof(Refund),
-            refund.Value.Id.ToString(),
-            "Refunded",
-            after: RefundEvent(refund.Value, order));
 
         // Step one commits: tickets invalid, inventory returned, refund Pending, event queued.
-        await ReturnInventoryAsync(order, selected, cancellationToken).ConfigureAwait(false);
-        await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await unitOfWork
+            .SaveChangesAsync(
+                token => ReturnInventoryAsync(order, selected, token),
+                cancellationToken)
+            .ConfigureAwait(false);
 
         // Steps two and three. Deliberately after the commit, for the same reason checkout asks
         // for its payment intent after committing the order: a provider call inside the
@@ -166,55 +173,38 @@ public sealed class RefundService(
         return Result<RefundResponse>.Success(RefundMapping.ToResponse(refund.Value, order.Currency));
     }
 
-    /// <summary>Works out what goes back, and what the policy keeps.</summary>
-    private async Task<Result<(decimal Amount, decimal Fee)>> ResolvePolicyAsync(
+    /// <summary>Works out what was paid for each ticket, and what the policy keeps.</summary>
+    private async Task<Result<IReadOnlyList<ReturnedTicket>>> PriceAsync(
         Order order,
-        IReadOnlyList<Ticket> selected,
+        List<Ticket> selected,
         CancellationToken cancellationToken)
     {
-        var now = timeProvider.GetUtcNow();
-        var gross = 0m;
-        var fee = 0m;
+        var priced = new List<ReturnedTicket>();
 
-        foreach (var ticket in selected)
+        foreach (var forSlot in selected.GroupBy(ticket => ticket.SlotId))
         {
-            var line = order.Lines.FirstOrDefault(l => l.Id == ticket.OrderLineId);
-            if (line is null)
+            var fee = await policy.FindFeeAsync(forSlot.Key, cancellationToken).ConfigureAwait(false);
+            if (fee.IsFailure)
             {
-                return Result<(decimal, decimal)>.Failure(RefundErrors.TicketsNotOnOrder);
+                return Result<IReadOnlyList<ReturnedTicket>>.Failure(fee.Error);
             }
 
-            var slot = await slots.GetAsync(ticket.SlotId, cancellationToken).ConfigureAwait(false);
-            if (slot is null)
+            foreach (var ticket in forSlot)
             {
-                return Result<(decimal, decimal)>.Failure(OrderErrors.NotFound);
+                var line = order.Lines.FirstOrDefault(l => l.Id == ticket.OrderLineId);
+                if (line is null)
+                {
+                    return Result<IReadOnlyList<ReturnedTicket>>.Failure(RefundErrors.TicketsNotOnOrder);
+                }
+
+                // The frozen unit price, never a current one (invariant 4). A line of four at 25.00
+                // refunds 25.00 per ticket even if the product now sells at 30.00.
+                priced.Add(new ReturnedTicket(
+                    ticket.Id, ticket.SlotId, line.HoldId, line.UnitPrice, fee.Value));
             }
-
-            var product = await products
-                .GetAsync(slot.ProductId, cancellationToken)
-                .ConfigureAwait(false);
-
-            if (product is null)
-            {
-                return Result<(decimal, decimal)>.Failure(OrderErrors.NotFound);
-            }
-
-            if (!product.IsRefundableAt(slot.StartsAt, now))
-            {
-                return Result<(decimal, decimal)>.Failure(RefundErrors.CutoffPassed);
-            }
-
-            // The frozen unit price, never a current one (invariant 4). A line of four at 25.00
-            // refunds 25.00 per ticket even if the product now sells at 30.00.
-            gross += line.UnitPrice;
-            fee += product.RefundFee;
         }
 
-        var net = gross - fee;
-
-        return net <= 0m
-            ? Result<(decimal, decimal)>.Failure(RefundErrors.AmountInvalid)
-            : Result<(decimal, decimal)>.Success((net, fee));
+        return Result<IReadOnlyList<ReturnedTicket>>.Success(priced);
     }
 
     /// <summary>Returns the refunded units to their pools, when the slot is still ahead.</summary>
@@ -245,7 +235,7 @@ public sealed class RefundService(
             }
 
             await inventory
-                .ReturnSoldUnitsAsync(
+                .ReturnSoldUnitsInTransactionAsync(
                     line.HoldId,
                     order.OrganizationId,
                     units,
@@ -253,9 +243,4 @@ public sealed class RefundService(
                 .ConfigureAwait(false);
         }
     }
-
-    internal static string RefundEvent(Refund refund, Order order) =>
-        $$"""
-        {"refundId":"{{refund.Id}}","orderId":"{{order.Id}}","organizationId":"{{order.OrganizationId}}","amount":{{refund.Amount.ToString(CultureInfo.InvariantCulture)}},"fee":{{refund.Fee.ToString(CultureInfo.InvariantCulture)}},"currency":"{{refund.Currency}}","status":"{{refund.Status}}"}
-        """;
 }

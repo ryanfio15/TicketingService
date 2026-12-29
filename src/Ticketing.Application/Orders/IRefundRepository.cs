@@ -21,6 +21,14 @@ public interface IRefundRepository
     /// <returns>Its refunds, or empty when it has none.</returns>
     Task<IReadOnlyList<Refund>> ListByOrderAsync(Guid orderId, CancellationToken cancellationToken);
 
+    /// <summary>Lists an order's refunds for a caller without a tenant.</summary>
+    /// <param name="orderId">The order.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>Its refunds, or empty when it has none.</returns>
+    Task<IReadOnlyList<Refund>> ListByOrderCrossTenantAsync(
+        Guid orderId,
+        CancellationToken cancellationToken);
+
     /// <summary>Lists refunds the provider refused, for the finance queue.</summary>
     /// <param name="limit">Most rows to return.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>

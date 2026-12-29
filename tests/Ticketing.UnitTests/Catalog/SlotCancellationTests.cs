@@ -111,6 +111,38 @@ public sealed class SlotCancellationTests
         cancellation.FailedRefundCount.ShouldBe(1);
     }
 
+    [Fact]
+    public void AddLateTickets_AfterCompletion_StartsAgain()
+    {
+        var cancellation = Request(ticketCount: 1).Value;
+        cancellation.RecordBatch(1, 1, 0);
+        cancellation.Complete(At.AddMinutes(1));
+
+        cancellation.AddLateTickets(2).IsSuccess.ShouldBeTrue();
+
+        cancellation.TicketCount.ShouldBe(3);
+        cancellation.Status.ShouldBe(SlotCancellationStatus.InProgress);
+        cancellation.CompletedAt.ShouldBeNull();
+        cancellation.RecordBatch(2, 1, 0).IsSuccess.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void RecordRefund_AfterCompletion_StillCounts()
+    {
+        var cancellation = Request(ticketCount: 1).Value;
+        cancellation.Complete(At.AddMinutes(1));
+
+        cancellation.RecordRefund(succeeded: true);
+        cancellation.RecordRefund(succeeded: false);
+
+        (cancellation.RefundedOrderCount, cancellation.FailedRefundCount).ShouldBe((1, 1));
+        cancellation.Status.ShouldBe(SlotCancellationStatus.Completed);
+    }
+
+    [Fact]
+    public void AddLateTickets_OfNone_IsRefused() =>
+        Request(ticketCount: 1).Value.AddLateTickets(0).Error.ShouldBe(SlotErrors.CancellationIncomplete);
+
     private static Ticketing.Domain.Common.Result<SlotCancellation> Request(int ticketCount) =>
         SlotCancellation.Request(Org, SlotId, "Storm damage", "admin@venue", ticketCount, At);
 }

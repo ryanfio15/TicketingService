@@ -5,6 +5,7 @@ using Ticketing.Application.Inventory;
 using Ticketing.Application.Messaging;
 using Ticketing.Application.Orders;
 using Ticketing.Application.Pricing;
+using Ticketing.Application.Sharding;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Messaging;
 using Ticketing.Domain.Orders;
@@ -20,6 +21,8 @@ namespace Ticketing.Application.Tickets;
 /// <param name="promoCodes">Promo-code use accounting.</param>
 /// <param name="outbox">Events, in the same transaction (invariant 5).</param>
 /// <param name="auditLog">Sensitive actions are audited (invariant 9).</param>
+/// <param name="router">Says whether the order is on the ticket's shard.</param>
+/// <param name="shards">Reaches it when it is not.</param>
 /// <param name="unitOfWork">Commits the change.</param>
 /// <param name="timeProvider">Clock.</param>
 public sealed class VoidService(
@@ -30,6 +33,8 @@ public sealed class VoidService(
     IPromoCodeStore promoCodes,
     IOutbox outbox,
     IAuditLog auditLog,
+    IShardRouter router,
+    IShardRunner shards,
     IUnitOfWork unitOfWork,
     TimeProvider timeProvider)
 {
@@ -62,6 +67,12 @@ public sealed class VoidService(
             return Result<TicketResponse>.Failure(TicketErrors.NotFound);
         }
 
+        if (ticket.Status == TicketStatus.Voided)
+        {
+            // Done before. Going on would give its unit back a second time.
+            return Result<TicketResponse>.Success(TicketMapping.ToResponse(ticket));
+        }
+
         var reason = string.IsNullOrWhiteSpace(request.Notes)
             ? reasonCode.ToString()
             : $"{reasonCode}: {request.Notes.Trim()}";
@@ -77,8 +88,7 @@ public sealed class VoidService(
         // Spec section 11: a void returns inventory "only if configured". Returning it while the
         // slot is still ahead is the useful default -- a withdrawn admission that leaves its seat
         // unsellable costs the venue the seat twice.
-        var order = await orders.GetAsync(ticket.OrderId, cancellationToken).ConfigureAwait(false);
-        await ReturnUnitAsync(ticket, order, cancellationToken).ConfigureAwait(false);
+        var order = await FindOrderAsync(ticket.OrderId, cancellationToken).ConfigureAwait(false);
 
         // The maintainer's M4 decision, finally wired up: a void returns the promo-code use, a
         // refund does not. A void means the sale never really happened, so the campaign should
@@ -104,10 +114,25 @@ public sealed class VoidService(
             "Voided",
             after: TicketEvent(ticket, reasonCode, voidedAt));
 
-        await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await unitOfWork
+            .SaveChangesAsync(
+                token => ReturnUnitAsync(ticket, order, token),
+                cancellationToken)
+            .ConfigureAwait(false);
 
         return Result<TicketResponse>.Success(TicketMapping.ToResponse(ticket));
     }
+
+    /// <summary>The order names the pool and the channel. It may be on another shard.</summary>
+    private async Task<Order?> FindOrderAsync(Guid orderId, CancellationToken cancellationToken) =>
+        await router.IsHereAsync(orderId, cancellationToken).ConfigureAwait(false)
+            ? await orders.GetAsync(orderId, cancellationToken).ConfigureAwait(false)
+            : await shards
+                .RunNearAsync<IOrderRepository, Order?>(
+                    orderId,
+                    (there, token) => there.GetAsync(orderId, token),
+                    cancellationToken)
+                .ConfigureAwait(false);
 
     private async Task ReturnUnitAsync(
         Ticket ticket,
@@ -123,7 +148,7 @@ public sealed class VoidService(
         }
 
         await inventory
-            .ReturnSoldUnitsAsync(line.HoldId, ticket.OrganizationId, 1, cancellationToken)
+            .ReturnSoldUnitsInTransactionAsync(line.HoldId, ticket.OrganizationId, 1, cancellationToken)
             .ConfigureAwait(false);
     }
 

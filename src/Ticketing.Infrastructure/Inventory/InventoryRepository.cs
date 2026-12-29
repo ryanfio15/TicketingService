@@ -747,6 +747,18 @@ internal sealed class InventoryRepository(
             new { HoldId = holdId, OrganizationId = organizationId },
             cancellationToken).ConfigureAwait(false) == 1;
 
+    /// <inheritdoc />
+    public async Task<bool> ReturnSoldUnitsInTransactionAsync(
+        Guid holdId,
+        Guid organizationId,
+        int quantity,
+        CancellationToken cancellationToken) =>
+        quantity > 0
+        && await RunInTransactionAsync(
+            ReturnSoldUnitsSql,
+            new { HoldId = holdId, OrganizationId = organizationId, Quantity = quantity },
+            cancellationToken).ConfigureAwait(false) == 1;
+
     /// <remarks>
     /// The statements open a transaction of their own. Inside another one that only counts how deep it
     /// is: nothing is final until the outer one commits.

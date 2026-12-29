@@ -541,7 +541,7 @@ public sealed class ExchangeService(
         outbox.Queue(
             exchange.OrganizationId,
             WebhookEventTypes.OrderRefunded,
-            RefundService.RefundEvent(refund.Value, order),
+            RefundRecorder.RefundEvent(refund.Value, order),
             EventAudience.Sale(order.ChannelId));
 
         return Result<bool>.Success(
@@ -581,7 +581,7 @@ public sealed class ExchangeService(
         outbox.Queue(
             exchange.OrganizationId,
             WebhookEventTypes.OrderRefunded,
-            RefundService.RefundEvent(refund.Value, order),
+            RefundRecorder.RefundEvent(refund.Value, order),
             EventAudience.Sale(order.ChannelId));
 
         auditLog.RecordFor(
@@ -590,7 +590,7 @@ public sealed class ExchangeService(
             nameof(Refund),
             refund.Value.Id.ToString(),
             "Refunded",
-            after: RefundService.RefundEvent(refund.Value, order));
+            after: RefundRecorder.RefundEvent(refund.Value, order));
 
         return Result<Refund?>.Success(refund.Value);
     }

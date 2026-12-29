@@ -3,7 +3,7 @@ using Ticketing.Domain.Common;
 namespace Ticketing.Domain.Sharding;
 
 /// <summary>
-/// Proof, in an event's own database, that a <see cref="ShardTask"/> was carried out.
+/// Proof, in the database that was asked, that a <see cref="ShardTask"/> was carried out.
 /// </summary>
 /// <remarks>
 /// Saved in the same transaction as the work, under the task's id. A repeated task finds the receipt and

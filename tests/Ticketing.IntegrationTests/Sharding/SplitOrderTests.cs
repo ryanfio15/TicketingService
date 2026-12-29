@@ -23,31 +23,10 @@ namespace Ticketing.IntegrationTests.Sharding;
 /// <summary>
 /// Orders whose events are on two databases (docs/design/phase2-scale-out.md section 7).
 /// </summary>
-/// <remarks>
-/// Adding the second event to a cart is still refused by the API, until such orders can also be refunded
-/// and exchanged. These tests put it there themselves.
-/// </remarks>
 [Collection(DatabaseCollection.Name)]
 [Trait("Category", "Integration")]
-public sealed class SplitOrderTests : ShardedSalesTestBase
+public sealed class SplitOrderTests(DatabaseFixture fixture) : SplitOrderTestBase(fixture)
 {
-    private readonly ProcessKiller _killer = new();
-
-    public SplitOrderTests(DatabaseFixture fixture) : base(fixture)
-    {
-        Factory.ConfigureServices = services => services
-            .ConfigureDbContext<TicketingDbContext>(options => options.AddInterceptors(_killer));
-
-        // One buyer here places more orders a minute than any real one may.
-        Factory.ConfigurationOverrides["RateLimiting:Enabled"] = "false";
-    }
-
-    /// <summary>The event the order lives with.</summary>
-    private Event Home => Events[1];
-
-    /// <summary>The other event, on another database.</summary>
-    private Event Away => Events[2];
-
     /// <summary>Which events' tickets are gone when the payment arrives.</summary>
     public enum Gone
     {
@@ -96,10 +75,10 @@ public sealed class SplitOrderTests : ShardedSalesTestBase
             await LoseAsync(orderId, gone);
             var body = await SettleAsync(Home, orderId);
 
-            _killer.KillAt(point);
+            Killer.KillAt(point);
             var answer = await DeliverAsync(body);
-            var killed = _killer.IsDead;
-            _killer.Restart();
+            var killed = Killer.IsDead;
+            Killer.Restart();
 
             // The provider sends the event again only if it was not told it arrived. The worker looks for
             // unfinished orders either way, and either may come first.
@@ -155,16 +134,8 @@ public sealed class SplitOrderTests : ShardedSalesTestBase
         var orderId = await CheckOutBothAsync(quantity: 1);
         var body = await SettleAsync(Home, orderId);
 
-        await using (var broken = new TicketingApiFactory())
+        await using (var broken = CreateCutOffFactory())
         {
-            foreach (var (key, value) in Factory.ConfigurationOverrides)
-            {
-                broken.ConfigurationOverrides[key] = value;
-            }
-
-            broken.ConfigurationOverrides["Shards:three"] =
-                "Server=127.0.0.1,1;Database=none;User Id=x;Password=x;Connect Timeout=1;TrustServerCertificate=true";
-
             (await DeliverAsync(body, broken)).ShouldBe(HttpStatusCode.OK);
         }
 
@@ -293,42 +264,6 @@ public sealed class SplitOrderTests : ShardedSalesTestBase
         (await response.Content.ReadAsStringAsync(Token)).ShouldContain(OrderErrors.HoldLapsed.Code);
     }
 
-    private async Task<Guid> CheckOutBothAsync(int quantity, decimal price = 25m) =>
-        await CheckoutHelper.CheckoutAsync(Admin, await FillCartAsync(quantity, price), Token);
-
-    private async Task<Guid> FillCartAsync(int quantity, decimal price = 25m)
-    {
-        var cartId = await OpenCartAsync(Home);
-        await CheckoutHelper.AddItemAsync(
-            Admin, cartId, Home.SlotId, Home.TicketTypeId, quantity, Token);
-
-        var now = DateTimeOffset.UtcNow;
-        Guid holdId;
-
-        await using (var there = On(Away.Shard))
-        {
-            var pool = await there.InventoryPools.AsNoTracking()
-                .SingleAsync(p => p.SlotId == Away.SlotId, Token);
-            var hold = Hold.Place(
-                Tenant.OrganizationId, pool.Id, Away.SlotId, Away.TicketTypeId, quantity, now,
-                now.AddMinutes(10)).Value;
-
-            there.Holds.Add(hold);
-            await there.SaveChangesAsync(Token);
-            await there.InventoryPools.Where(p => p.Id == pool.Id).ExecuteUpdateAsync(
-                set => set.SetProperty(p => p.Held, p => p.Held + quantity), Token);
-            holdId = hold.Id;
-        }
-
-        await using var here = On(Home.Shard);
-        var cart = await here.Carts.SingleAsync(c => c.Id == cartId, Token);
-        cart.AddItem(Away.SlotId, Away.TicketTypeId, quantity, holdId, price, "USD")
-            .IsSuccess.ShouldBeTrue();
-        await here.SaveChangesAsync(Token);
-
-        return cartId;
-    }
-
     /// <summary>Lets the holds of one or both events lapse, before the sweep has seen them.</summary>
     private async Task LoseAsync(Guid orderId, Gone gone)
     {
@@ -369,64 +304,6 @@ public sealed class SplitOrderTests : ShardedSalesTestBase
         }
     }
 
-    private async Task<HttpStatusCode> DeliverAsync(string body, TicketingApiFactory? to = null)
-    {
-        using var provider = (to ?? Factory).CreateClient();
-        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/webhooks/payments/fake")
-        {
-            Content = new StringContent(body, Encoding.UTF8, "application/json"),
-        };
-        request.Headers.Add(FakePaymentGateway.SignatureHeader, FakePaymentGateway.Sign(body));
-
-        using var response = await provider.SendAsync(request, Token);
-
-        return response.StatusCode;
-    }
-
-    /// <summary>One pass of the worker's job for these orders, an hour later and with no tenant.</summary>
-    private async Task RunWorkerAsync(Guid orderId)
-    {
-        await using var scope = await CreateWorkerScopeAsync();
-        var due = await scope.ServiceProvider.GetRequiredService<IShardTaskRepository>()
-            .ListDueOrdersAsync(DateTimeOffset.UtcNow.AddHours(1), 10_000, Token);
-
-        if (due.Contains(orderId))
-        {
-            await scope.ServiceProvider.GetRequiredService<SplitOrderService>()
-                .ContinueAsync(orderId, Token);
-        }
-    }
-
-    /// <summary>The worker's existing pass over refunds that were saved but never sent.</summary>
-    private async Task SendStuckRefundsAsync(Guid orderId)
-    {
-        await using (var context = On(Home.Shard))
-        {
-            var aged = await context.Refunds
-                .Where(r => r.OrderId == orderId && r.Status == RefundStatus.Pending)
-                .ExecuteUpdateAsync(
-                    set => set.SetProperty(r => r.CreatedAt, DateTimeOffset.UtcNow.AddHours(-1)), Token);
-
-            if (aged == 0)
-            {
-                return;
-            }
-        }
-
-        await using var scope = await CreateWorkerScopeAsync();
-        await scope.ServiceProvider.GetRequiredService<ReconciliationService>()
-            .RetryStuckRefundsAsync(Token);
-    }
-
-    /// <summary>What a background job works with: the order's shard, and no tenant.</summary>
-    private async Task<AsyncServiceScope> CreateWorkerScopeAsync()
-    {
-        var scope = Factory.Services.CreateAsyncScope();
-        await scope.ServiceProvider.GetRequiredService<IShardRouter>().RouteToAsync(Home.SlotId, Token);
-
-        return scope;
-    }
-
     private async Task AgeAsync(Guid orderId)
     {
         await using var context = On(Home.Shard);
@@ -439,14 +316,6 @@ public sealed class SplitOrderTests : ShardedSalesTestBase
         await using var scope = await CreateWorkerScopeAsync();
         await scope.ServiceProvider.GetRequiredService<OrderReconciler>()
             .ReconcileAsync(TimeSpan.FromMinutes(10), batchSize: 50, maxBatches: 100, Token);
-    }
-
-    private async Task<(int Held, int Sold)> StockAsync(Event sold)
-    {
-        await using var context = On(sold.Shard);
-        var pool = await context.InventoryPools.SingleAsync(p => p.SlotId == sold.SlotId, Token);
-
-        return (pool.Held, pool.Sold);
     }
 
     /// <summary>Money, units and tickets agree, on every database the order touched.</summary>
@@ -477,15 +346,7 @@ public sealed class SplitOrderTests : ShardedSalesTestBase
         refunds.Sum(r => r.Amount).ShouldBe(refunded, because);
         refunds.ShouldAllBe(r => r.Status == RefundStatus.Succeeded, because);
 
-        await using (var scope = Factory.Services.CreateAsyncScope())
-        {
-            var ledger = await scope.ServiceProvider.GetRequiredService<IPaymentGateway>()
-                .ListSettlementsAsync(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow, Token);
-            ledger.Value
-                .Where(entry => entry.IsRefund && entry.ProviderRef == payment.ProviderRef)
-                .Sum(entry => entry.Amount.Amount)
-                .ShouldBe(refunded, because);
-        }
+        (await RefundedByProviderAsync(payment.ProviderRef)).ShouldBe(refunded, because);
 
         (await here.ShardTasks.CountAsync(t => t.OrderId == orderId && t.CompletedAt == null, Token))
             .ShouldBe(0, because);

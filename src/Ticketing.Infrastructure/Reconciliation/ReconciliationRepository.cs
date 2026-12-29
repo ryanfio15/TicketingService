@@ -100,6 +100,17 @@ internal sealed class ReconciliationRepository(
         // every popular on-sale, which is exactly when nobody can afford a false alarm.
         var cutoff = timeProvider.GetUtcNow();
 
+        // An order in another database left its lines here on the receipt of the sale.
+        var soldFromElsewhere = context.Database.SqlQuery<SoldElsewhere>($"""
+            SELECT r.OrderId, line.Id AS LineId, line.HoldId
+            FROM   ShardTaskReceipts r
+                   CROSS APPLY OPENJSON(r.Payload)
+                   WITH (Id uniqueidentifier '$.Id', HoldId uniqueidentifier '$.HoldId') line
+            WHERE  r.Kind = 'Sell'
+              AND  r.Outcome = 'Done'
+              AND  NOT EXISTS (SELECT 1 FROM Orders o WHERE o.Id = r.OrderId)
+            """);
+
         var rows = await context.InventoryPools
             .AsNoTracking()
             .IgnoreQueryFilters()
@@ -124,6 +135,17 @@ internal sealed class ReconciliationRepository(
                         from order in context.Orders.IgnoreQueryFilters()
                             .Where(o => o.Id == ticket.OrderId)
                         from line in order.Lines.Where(l => l.Id == ticket.OrderLineId)
+                        join hold in context.Holds.IgnoreQueryFilters() on line.HoldId equals hold.Id
+                        where ticket.SlotId == pool.SlotId
+                            && hold.PoolId == pool.Id
+                            && (ticket.Status == TicketStatus.Issued
+                                || ticket.Status == TicketStatus.Redeemed)
+                        select ticket.Id).Count()
+                        + (
+                        from ticket in context.Tickets.IgnoreQueryFilters()
+                        join line in soldFromElsewhere
+                            on new { ticket.OrderId, LineId = ticket.OrderLineId }
+                            equals new { line.OrderId, line.LineId }
                         join hold in context.Holds.IgnoreQueryFilters() on line.HoldId equals hold.Id
                         where ticket.SlotId == pool.SlotId
                             && hold.PoolId == pool.Id
@@ -276,4 +298,7 @@ internal sealed class ReconciliationRepository(
             .FirstOrDefaultAsync(
                 f => f.OrganizationId == organizationId && f.Id == id,
                 cancellationToken);
+
+    /// <summary>One line of an order in another database, sold here.</summary>
+    private sealed record SoldElsewhere(Guid OrderId, Guid LineId, Guid HoldId);
 }

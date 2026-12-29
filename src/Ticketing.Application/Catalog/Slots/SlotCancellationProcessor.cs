@@ -1,14 +1,17 @@
 using System.Globalization;
+using System.Text.Json;
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Inventory;
 using Ticketing.Application.Messaging;
 using Ticketing.Application.Orders;
 using Ticketing.Application.Pricing;
+using Ticketing.Application.Sharding;
 using Ticketing.Application.Tickets;
 using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Messaging;
 using Ticketing.Domain.Orders;
+using Ticketing.Domain.Sharding;
 using Ticketing.Domain.Tickets;
 
 namespace Ticketing.Application.Catalog.Slots;
@@ -37,12 +40,14 @@ public readonly record struct SlotCancellationBatch(
 /// <param name="tickets">The slot's still-live admissions.</param>
 /// <param name="slots">Slot lookup, for whether units come back.</param>
 /// <param name="orders">Order lookup, for the frozen prices.</param>
-/// <param name="refunds">Refund persistence.</param>
+/// <param name="tasks">Refunds to ask of other databases.</param>
+/// <param name="router">Says whether an order is on the slot's shard.</param>
+/// <param name="shards">Reaches those that are not.</param>
+/// <param name="cancelledRefunds">Records each refund.</param>
 /// <param name="inventory">Returns units to the pool.</param>
 /// <param name="promoCodes">Promo-code use accounting.</param>
 /// <param name="settlement">Sends each recorded refund to the provider.</param>
 /// <param name="outbox">Events, written in the same transaction (invariant 5).</param>
-/// <param name="auditLog">Sensitive actions are audited (invariant 9).</param>
 /// <param name="unitOfWork">Commits each batch.</param>
 /// <param name="timeProvider">Clock.</param>
 /// <remarks>
@@ -69,12 +74,14 @@ public sealed class SlotCancellationProcessor(
     ITicketRepository tickets,
     ISlotRepository slots,
     IOrderRepository orders,
-    IRefundRepository refunds,
+    IShardTaskRepository tasks,
+    IShardRouter router,
+    IShardRunner shards,
+    CancelledEventRefunds cancelledRefunds,
     IInventoryRepository inventory,
     IPromoCodeStore promoCodes,
     RefundSettlement settlement,
     IOutbox outbox,
-    IAuditLog auditLog,
     IUnitOfWork unitOfWork,
     TimeProvider timeProvider)
 {
@@ -163,20 +170,38 @@ public sealed class SlotCancellationProcessor(
                 EventAudience.Sale(ordersById.GetValueOrDefault(ticket.OrderId)?.ChannelId));
         }
 
-        await ReturnUnitsAsync(cancellation, voided, ordersById, cancellationToken).ConfigureAwait(false);
-
-        var prepared = await PrepareRefundsAsync(voided, ordersById, cancellationToken)
+        var (prepared, elsewhere) = await PrepareRefundsAsync(
+                cancellation, voided, ordersById, cancellationToken)
             .ConfigureAwait(false);
 
         // One commit: tickets void, units back, refunds Pending, events queued. The voided count
         // goes in now, because that part is done whatever the provider says next; the refund
         // counts wait until the calls have actually been made.
         cancellation.RecordBatch(voided.Count, refundedOrders: 0, failedRefunds: 0);
-        await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await unitOfWork
+            .SaveChangesAsync(
+                token => ReturnUnitsAsync(cancellation, voided, ordersById, token),
+                cancellationToken)
+            .ConfigureAwait(false);
 
         var failed = await SettleAsync(prepared, cancellationToken).ConfigureAwait(false);
 
-        cancellation.RecordBatch(0, prepared.Count - failed, failed);
+        var refunded = prepared.Count - failed;
+
+        cancellation.RecordBatch(0, refunded, failed);
+        await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+        // These count themselves. The worker finishes any that cannot be finished now, even after the
+        // clean-up is complete, so that one database being down does not hold up the rest.
+        foreach (var task in elsewhere)
+        {
+            var status = await cancelledRefunds
+                .ContinueAsync(task, cancellationToken)
+                .ConfigureAwait(false);
+
+            refunded += status == RefundStatus.Succeeded ? 1 : 0;
+            failed += status == RefundStatus.Failed ? 1 : 0;
+        }
 
         // A short batch means there was nothing more to take, so this was the last one.
         var finished = false;
@@ -192,7 +217,7 @@ public sealed class SlotCancellationProcessor(
         return new SlotCancellationBatch(
             cancellation.SlotId,
             voided.Count,
-            prepared.Count - failed,
+            refunded,
             failed,
             finished);
     }
@@ -205,9 +230,15 @@ public sealed class SlotCancellationProcessor(
 
         foreach (var orderId in batch.Select(t => t.OrderId).Distinct())
         {
-            var order = await orders
-                .GetCrossTenantAsync(orderId, cancellationToken)
-                .ConfigureAwait(false);
+            // An order with events in several databases may be in another one than this slot.
+            var order = await router.IsHereAsync(orderId, cancellationToken).ConfigureAwait(false)
+                ? await orders.GetCrossTenantAsync(orderId, cancellationToken).ConfigureAwait(false)
+                : await shards
+                    .RunNearAsync<IOrderRepository, Order?>(
+                        orderId,
+                        (there, token) => there.GetCrossTenantAsync(orderId, token),
+                        cancellationToken)
+                    .ConfigureAwait(false);
 
             if (order is not null)
             {
@@ -218,13 +249,19 @@ public sealed class SlotCancellationProcessor(
         return found;
     }
 
-    /// <summary>Records a <c>Pending</c> refund per affected order, against the frozen prices.</summary>
-    private async Task<List<Refund>> PrepareRefundsAsync(
+    /// <summary>
+    /// Records a <c>Pending</c> refund per affected order. An order that cannot be refunded in this
+    /// transaction gets a task instead.
+    /// </summary>
+    private async Task<(List<Refund> Refunds, List<ShardTask> Tasks)> PrepareRefundsAsync(
+        SlotCancellation cancellation,
         List<Ticket> voided,
         Dictionary<Guid, Order> ordersById,
         CancellationToken cancellationToken)
     {
         var prepared = new List<Refund>();
+        var elsewhere = new List<ShardTask>();
+        var now = timeProvider.GetUtcNow();
 
         foreach (var group in voided.GroupBy(t => t.OrderId))
         {
@@ -233,78 +270,45 @@ public sealed class SlotCancellationProcessor(
                 continue;
             }
 
-            // Invariant 4: the frozen unit price from the order line, never a current one. A venue
-            // that has since raised its prices refunds what the buyer actually paid.
-            var amount = 0m;
+            var tickets = group.Select(t => new VoidedTicket(t.Id, t.OrderLineId)).ToList();
 
-            foreach (var ticket in group)
+            // Waiting for payment with tickets already issued means another of its events, in another
+            // database, has not answered yet. It cannot be refunded before it is confirmed.
+            if (order.Status == OrderStatus.PendingPayment
+                || !await router.IsHereAsync(order.Id, cancellationToken).ConfigureAwait(false))
             {
-                var line = order.Lines.FirstOrDefault(l => l.Id == ticket.OrderLineId);
-                if (line is not null)
-                {
-                    amount += line.UnitPrice;
-                }
-            }
+                var task = ShardTask.Create(
+                    order.OrganizationId,
+                    order.Id,
+                    order.Id,
+                    ShardTaskKind.RefundCancelled,
+                    JsonSerializer.Serialize(new VoidedTickets(cancellation.SlotId, tickets)),
+                    now,
+                    ShardTaskSender.FirstRetryAfter,
+                    cancellation.SlotId).Value;
 
-            // Spec section 11 charges no fee here: the venue called the event off, so keeping part
-            // of the buyer's money for the privilege would be indefensible.
-            if (amount <= 0m || order.Refund(amount).IsFailure)
+                tasks.Add(task);
+                elsewhere.Add(task);
+            }
+            else if (cancelledRefunds.Stage(order, tickets) is { } refund)
+            {
+                prepared.Add(refund);
+            }
+            else
             {
                 // Nothing to return: a zero-priced comp, or an order already refunded in full by a
                 // support agent before the cancellation reached it. The void above still stands.
                 continue;
             }
 
-            var refund = Refund.Record(
-                order.OrganizationId,
-                order.Id,
-                $"{VoidReasonCode.SlotCancelled}",
-                amount,
-                fee: 0m,
-                order.Currency,
-                "slot-cancellation",
-                timeProvider.GetUtcNow());
-
-            if (refund.IsFailure)
-            {
-                continue;
-            }
-
-            foreach (var ticket in group)
-            {
-                refund.Value.Include(ticket.Id);
-            }
-
-            refunds.Add(refund.Value);
-
             // Same rule as a plain void: the sale never really happened, so the campaign is not
             // charged for it. The statement is guarded by ReturnedAt IS NULL, so it returns once.
             await promoCodes
-                .ReturnForOrderAsync(
-                    order.Id,
-                    order.OrganizationId,
-                    timeProvider.GetUtcNow(),
-                    cancellationToken)
+                .ReturnForOrderAsync(order.Id, order.OrganizationId, now, cancellationToken)
                 .ConfigureAwait(false);
-
-            outbox.Queue(
-                order.OrganizationId,
-                "order.refunded",
-                RefundEvent(refund.Value, order),
-                EventAudience.Sale(order.ChannelId));
-
-            auditLog.RecordFor(
-                order.OrganizationId,
-                "slot-cancellation",
-                nameof(Refund),
-                refund.Value.Id.ToString(),
-                "Refunded",
-                after: RefundEvent(refund.Value, order));
-
-            prepared.Add(refund.Value);
         }
 
-        return prepared;
+        return (prepared, elsewhere);
     }
 
     /// <summary>Calls the provider for each recorded refund, after the commit.</summary>
@@ -361,7 +365,7 @@ public sealed class SlotCancellationProcessor(
             }
 
             await inventory
-                .ReturnSoldUnitsAsync(
+                .ReturnSoldUnitsInTransactionAsync(
                     line.HoldId,
                     cancellation.OrganizationId,
                     group.Count(),
@@ -373,10 +377,5 @@ public sealed class SlotCancellationProcessor(
     private static string TicketEvent(Ticket ticket, DateTimeOffset voidedAt) =>
         $$"""
         {"ticketId":"{{ticket.Id}}","orderId":"{{ticket.OrderId}}","organizationId":"{{ticket.OrganizationId}}","slotId":"{{ticket.SlotId}}","reasonCode":"{{VoidReasonCode.SlotCancelled}}","status":"{{ticket.Status}}","voidedAt":"{{voidedAt.ToString("O", CultureInfo.InvariantCulture)}}"}
-        """;
-
-    private static string RefundEvent(Refund refund, Order order) =>
-        $$"""
-        {"refundId":"{{refund.Id}}","orderId":"{{order.Id}}","organizationId":"{{order.OrganizationId}}","amount":{{refund.Amount.ToString(CultureInfo.InvariantCulture)}},"fee":0,"currency":"{{refund.Currency}}","status":"{{refund.Status}}"}
         """;
 }
