@@ -36,7 +36,9 @@ orders/s needs. Section 12 lists the decisions still open.
 - [x] **Step 3, 1, 2 and 4 shards (2026-12-28).** 200, 400 and 800 orders/s within the target, with databases
       of 4 cores. At full speed four shards do 91% of four times one; the goal was 80%.
 - [x] **User status remembered for up to 60 seconds in each API instance (2026-12-28).** Four shards went from 800
-      to 900 orders/s within the target. The ceiling stayed at about 1,100/s, probably the API servers' CPU.
+      to 900 orders/s within the target. The ceiling stayed at about 1,100/s: the databases' 4-core limit.
+- [x] **What limits four full-size shards (2026-12-28).** The API servers' CPU: 3, 4 and 5 servers did at most about
+      1,090, 1,320 and 1,570 orders/s.
 - [ ] **Step 4, orders across shards.**
 
 ### M6 progress
