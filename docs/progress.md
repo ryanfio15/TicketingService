@@ -31,7 +31,7 @@ orders/s needs. Section 12 lists the decisions still open.
       maintainer. `ShardedSalesTests` runs the sales flow on three databases, and
       `TICKETING_TEST_SHARDED=1` runs every other integration test with three.
 - [x] **Step 2, Kubernetes on FABRIC (2026-12-28).** The Phase 1 load tests give the same results
-      (`deploy/k8s`, `tests/load/README.md`). It took a site with fast disks: at the first one, all four
+      (`kubernetes`, `tests/load/README.md`). It took a site with fast disks: at the first one, all four
       database servers shared a slow one.
 - [x] **Step 3, 1, 2 and 4 shards (2026-12-28).** 200, 400 and 800 orders/s within the target, with databases
       of 4 cores. At full speed four shards do 91% of four times one; the goal was 80%.

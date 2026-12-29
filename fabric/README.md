@@ -1,7 +1,7 @@
 # FABRIC scripts
 
 Python scripts that reserve and manage the test servers on [FABRIC](https://portal.fabric-testbed.net). They use
-FABRIC's own library, FABlib. The Kubernetes files that then run on those servers are in `deploy/k8s`.
+FABRIC's own library, FABlib. The Kubernetes files that then run on those servers are in [`kubernetes`](../kubernetes/README.md).
 
 ## Setup
 
@@ -47,4 +47,4 @@ After Kubernetes is installed on `lb`:
 | `smoke.py` | Copy to `load1`. Buys one ticket through the API |
 | `events.py 20` | Copy to `load1` with `smoke.py`. Makes 20 events for the load tests |
 
-The shell scripts that install Kubernetes on the servers are not here yet.
+The shell scripts that install Kubernetes on the servers are in `kubernetes\setup`.
