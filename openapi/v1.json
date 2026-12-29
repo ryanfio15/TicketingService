@@ -1870,6 +1870,7 @@
           "Orders"
         ],
         "summary": "Lists the organization's orders, newest first.",
+        "description": "Where orders are spread over several databases, the list can be a few seconds behind. Reading one\norder by its id is always current. An `eTag` in the list then differs from the order's own.",
         "parameters": [
           {
             "name": "status",
@@ -1933,6 +1934,16 @@
           },
           "422": {
             "description": "The cursor was not one this API issued.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The list is being prepared after an installation change. Try again later.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3957,6 +3968,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Reports are being prepared after an installation change. Try again later.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
           }
         }
       }
@@ -3967,7 +3988,7 @@
           "Reports"
         ],
         "summary": "Refunds and voids, with the reason and actor on each row.",
-        "description": "Refunds and voids appear in one list because to a finance reader they are the same\nquestion — what did we give back, and who decided — differing only in whether money moved.\nRead from source rather than a rollup: the reason and the actor are per-event facts a\ndaily total cannot carry.",
+        "description": "Refunds and voids appear in one list because to a finance reader they are the same\nquestion — what did we give back, and who decided — differing only in whether money moved.\nRead row by row rather than from a rollup: the reason and the actor are per-event facts a\ndaily total cannot carry.",
         "parameters": [
           {
             "name": "from",
@@ -4040,6 +4061,16 @@
           },
           "422": {
             "description": "The range was backwards or longer than a year.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reports are being prepared after an installation change. Try again later.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4137,6 +4168,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Reports are being prepared after an installation change. Try again later.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
           }
         }
       }
@@ -4147,7 +4188,7 @@
           "Reports"
         ],
         "summary": "Capacity, holds and sales per pool, with the inventory drift check.",
-        "description": "`liveTickets` against `sold` is the check spec section 12.7 calls for: a pool's\nsold counter must equal the admissions that actually exist for it, and any difference\nmeans a bug. The figures are shown rather than asserted, so an operator can see the size\nand shape of a discrepancy instead of reading an alert that only says there is one.",
+        "description": "`liveTickets` against `sold` is the check spec section 12.7 calls for: a pool's\nsold counter must equal the admissions that actually exist for it, and any difference\nmeans a bug. The figures are shown rather than asserted, so an operator can see the size\nand shape of a discrepancy instead of reading an alert that only says there is one.\n\nWith several databases, a difference of a few can appear for some seconds while an event sells.",
         "parameters": [
           {
             "name": "from",
@@ -4220,6 +4261,16 @@
           },
           "422": {
             "description": "The range was backwards or longer than a year.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reports are being prepared after an installation change. Try again later.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4307,6 +4358,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Reports are being prepared after an installation change. Try again later.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
           }
         }
       }
@@ -4381,6 +4442,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Reports are being prepared after an installation change. Try again later.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
           }
         }
       }
@@ -4442,6 +4513,16 @@
           },
           "403": {
             "description": "The caller lacks the Finance or OrgAdmin role.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reports are being prepared after an installation change. Try again later.",
             "content": {
               "application/json": {
                 "schema": {
