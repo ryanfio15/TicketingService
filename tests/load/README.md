@@ -223,7 +223,7 @@ GB to cache data):
 Past that point orders wait for the disk, which also holds the log every order must be written to. **All order rates
 above come from databases that still fitted in memory.**
 
-What makes it worse, each tested under load:
+What makes it worse (the first two tested under load, the third only measured):
 
 - **The checkpoint setting.** SQL Server's default (`TARGET_RECOVERY_TIME = 60`) writes the same pages again and
   again once memory is short: 3,700 to 5,100 writes/s on a database, against about 300 with 0. With 360,000 to
