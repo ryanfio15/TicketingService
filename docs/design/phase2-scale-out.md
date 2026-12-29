@@ -46,7 +46,7 @@ measurement. Step 3 (section 11) tests whether capacity really grows with each d
 | Traffic | 30,000 API calls/s (cart, item, checkout), up to 10,000 payment notifications/s |
 | API | Up to 40 servers with 8 cores: 320 cores |
 | Databases | 30 with 16 cores: 480 cores, or 960 with standbys |
-| Redis and RabbitMQ | 3 to 6 servers each; a guess, never measured |
+| Redis and RabbitMQ | 3 servers each as a start. Measured: one Redis carries 40,000 calls/s with its core full; one RabbitMQ carries 10,000 stored events/s, but not 20,000 |
 | Total | About 1,300 cores |
 
 This is probably high. In one test at 500 orders/s the database's processors were about half idle: it was

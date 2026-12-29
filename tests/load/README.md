@@ -174,6 +174,46 @@ webhooks and ticket issuing are not in it.
 Afterwards, 972,849 orders over the four databases: no unit oversold, no counter off, no order without its payment
 record. The first unpaid holds had passed their 15 minutes and their units were back on sale, as intended.
 
+### Shared services alone, at 10,000 orders/s
+
+Every order uses the same Redis, RabbitMQ and control database, whatever its shard. Each was loaded alone from the
+four API servers for 15 seconds a run, one instance of each, with the client libraries the app uses. The load
+program is not in this repository.
+
+Counted during a normal load test, one checkout costs 4 Redis calls (3 rate-limit checks, 1 cache delete) and 1
+RabbitMQ event, and a paid order sends a second event. So the shares are 40,000 calls/s and 10,000 to 20,000
+events/s.
+
+| Service | Load | p95 | p99 | Busy |
+| --- | --- | --- | --- | --- |
+| Redis | 20,000 calls/s | 0.3 ms | 1.8 ms | 64% of its one core |
+| Redis | **40,000 calls/s** (twice) | 1.4 ms | 3.2 ms | 97 to 99% of its one core |
+| Redis | 60,000 calls/s | 1.6 ms | 10 ms | 100% of its one core |
+| RabbitMQ, no queue (as today) | 20,000 events/s (twice) | 0.5 ms | 3.0 and 7.4 ms | 2.7 of 8 cores |
+| RabbitMQ, classic queues | 10,000 events/s (twice) | 1.6 ms | 22 and 28 ms | 5.4 of 8 cores |
+| RabbitMQ, classic queues | 20,000 events/s (twice) | 34 and 69 ms | 57 and 130 ms | 7.6 of 8 cores |
+| RabbitMQ, quorum queues | 10,000 events/s | 4.3 ms | 18 ms | 4.0 of 8 cores |
+| RabbitMQ, quorum queues | 20,000 asked, **about 15,500 done** (twice) | over 4 s | over 4 s | 5 of 8 cores |
+| Control database, user status | 10,000 reads/s | 1.1 ms | 3.7 ms | 3.9 of 16 cores |
+| Control database, user status | 20,000 reads/s (twice) | 15 and 19 ms | 25 and 34 ms | 7.6 of 16 cores |
+| Control database, user status | 30,000 asked, **about 24,000 done** | over 3 s | over 3 s | 11 of 16 cores |
+
+- **Redis** carries its share on one server, with nothing to spare: it uses one core whatever the server has.
+  Several Redis servers, with the keys spread over them, are needed for any margin.
+- **RabbitMQ** today drops every event, because no queue exists yet. Once something reads them, one server carries
+  checkouts but not paid orders too. Quorum queues were tested on one server; copies on three cost more.
+- **Control database:** each API server asks once a minute for each active user. With 36 API servers, 24,000
+  reads/s is reached at about 40,000 active users a minute if each one's requests reach every server. A few partner
+  accounts cost almost nothing.
+
+### Open problem: slower with fuller databases
+
+After about an hour, with 250,000 to 300,000 orders in each database, 800 orders/s had a p95 between 2.4 and 37 s
+in six runs, with API servers and databases far from busy. Emptied databases did the same rate at 77 and 79 ms, minutes later.
+The waiting was for disk writes and for row locks held meanwhile. Each database had 3.4 GB of data and 1.3 to
+2.4 GB of it in memory (servers with 8 GB). The cause is not proven. **All order rates above come from databases with
+at most about 240,000 orders, so they do not show what a database can keep up for days.**
+
 ## What these scripts deliberately do not do
 
 **They do not run in CI.** A load test on a shared runner measures the runner, and a threshold
