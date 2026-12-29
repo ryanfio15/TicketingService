@@ -102,7 +102,7 @@
             }
           },
           "409": {
-            "description": "Already redeemed, past the refund cutoff, or more than the order's total.",
+            "description": "Already redeemed or refunded, past the refund cutoff, more than the order's total, or\n`REFUND_IN_PROGRESS`: a refund of this order is saved and still being finished.",
             "content": {
               "application/json": {
                 "schema": {
