@@ -337,8 +337,9 @@ Each step ends with a test, and the next one starts only if it passes.
 
 **Step 3 result (2026-12-28).** With databases of 4 cores, 1, 2 and 4 shards sold 200, 400 and 800 orders/s
 within the 300 ms target. At full speed, four did 91% of four times one. Every request asked the
-control database about the user; remembering the answer for a minute raised four shards to 900/s. The ceiling of
-about 1,100/s did not move and is probably the API servers' CPU. Details are in [`tests/load/README.md`](../../tests/load/README.md).
+control database about the user; remembering the answer for a minute raised four shards to 900/s. With all 16
+cores per database, the API servers are the limit: about 280 orders/s for each 8-core server, so about 36 of them
+for 10,000/s (checkout only, extrapolated from five). Details are in [`tests/load/README.md`](../../tests/load/README.md).
 
 **Laptop.** Docker has about 4 GB, enough for one SQL Server holding ten or more small databases. That tests
 the logic. It says nothing about speed, because the shards share one machine.

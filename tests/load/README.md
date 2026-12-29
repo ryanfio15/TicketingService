@@ -149,8 +149,30 @@ So four databases now do 900/s reliably within the target, and 1,000/s is the ed
 databases above was measured before this change.
 
 **The most orders/s at any speed did not change:** 1,062 and about 1,120 when asked for 1,200. The control database
-was therefore not what set that ceiling. During the second of those runs the four API servers were 81 to 84% busy,
-so they are the likely limit. Adding API servers would show whether that is right; it has not been tried.
+was therefore not what set that ceiling. The 4-core limit on the databases was: see below.
+
+### 3, 4 and 5 API servers
+
+Same site and day, four databases, user status remembered, one API pod per 8-core server. The fifth pod shared the
+worker's server with Redis, RabbitMQ, the worker and an ingress. 40-second runs.
+
+With the databases still limited to 4 cores, more API pods did not help: at most 1,170/s with four, 1,137/s with
+six. (The sixth ran on the 4-core ingress server and filled it, so that was not a clean test.) Four times the 298/s
+of one such database is 1,192/s. **With all 16 cores for each database, the API servers became the limit:**
+
+| API servers | Most orders/s at any speed | p95 at lower rates |
+| --- | --- | --- |
+| 3 | 1,088 | 900/s: 103 ms |
+| 4 | 1,340 and 1,292 | 1,100/s: 112 ms. 1,200/s: 411 and 121 ms |
+| 5 | 1,542 and 1,591 | 1,200/s: 108 ms. 1,400/s: 119, 122 and 362 ms. 1,500/s: 164 ms |
+
+At those maximums the API servers were 82 to 93% busy and the databases at most 43%. One 8-core API server
+handles 310 to 360 orders/s flat out, and about 280 with room to spare. At that rate 10,000 orders/s needs about 36
+of them. That is an extrapolation from five servers, and covers checkout only: these orders are never paid, so
+webhooks and ticket issuing are not in it.
+
+Afterwards, 972,849 orders over the four databases: no unit oversold, no counter off, no order without its payment
+record. The first unpaid holds had passed their 15 minutes and their units were back on sale, as intended.
 
 ## What these scripts deliberately do not do
 
