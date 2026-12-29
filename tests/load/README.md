@@ -243,6 +243,24 @@ the order of their ids and not in the order they were added.
 During the longest stalls 301 of about 2 million orders were cut off between saving the order and its payment
 record. That is an expected state: the buyer has no payment details, and the hold expires. No unit was oversold.
 
+**After the changes of ADR 0018** (2026-12-29, the same servers, 900 orders/s):
+
+| Orders in each database | p95 before | p95 after |
+| --- | --- | --- |
+| up to 200,000 | 74 to 100 ms | 71 to 112 ms |
+| 230,000 to 290,000 | 118 ms to 1.8 s | 81 to 130 ms, one round 402 ms |
+| 300,000 to 430,000 | 42 s at 300,000, with the cleanup running | 87 to 113 ms |
+| 440,000 to 600,000 | 0.5 to 43 s from 500,000 | 115 to 456 ms, two rounds 0.9 and 1.3 s |
+| 610,000 to 670,000 | | 0.3 to 6.1 s |
+
+- An order takes about 7 KB instead of 13 KB.
+- **With the cleanup deleting as fast as records come in** (270,000 to 410,000 orders): 97 to 271 ms in 15 rounds of
+  16, and 504 ms in the other. To test this in an hour, records were kept for one hour instead of 24.
+- **The log's size matters.** With 72 MB, the four databases together wrote 5,000 to 10,000 pages/s; with 4 GB,
+  under 1,500.
+- **Turn off Ubuntu's daily updates on test servers.** They kept the database disks busy for half an hour, and orders
+  took seconds. That run was thrown away and repeated.
+
 ## What these scripts deliberately do not do
 
 **They do not run in CI.** A load test on a shared runner measures the runner, and a threshold
