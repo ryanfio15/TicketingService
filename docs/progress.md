@@ -74,7 +74,11 @@ orders/s needs. Section 12 lists the decisions still open.
 - **Phase 2 step 5 (move events, add and remove databases)** is five pull requests.
   - [x] **1. Ownership check (2026-12-29)** ([ADR 0023](design/adr/0023-a-database-checks-that-it-owns-an-event.md)).
         A database refuses to write, and hides, events it does not own. Nothing moves yet.
-  - [ ] **2. Mover.** Copy, catch up, freeze, compare, switch.
+  - [x] **2. Mover (2026-12-29)** ([ADR 0024](design/adr/0024-moving-an-event-between-databases.md)). An event moves to
+        another database while it sells, and a move that is stopped anywhere is finished or undone. So far only
+        tests start one. With 100,000 orders it took 84 seconds on a laptop, 3.1 of them with buyers waiting.
+        Open, and older than this: an exchange within one database that is killed between converting the hold
+        and saving leaves those units counted as sold with no ticket. The stock check reports it.
   - [ ] **3. Adding and emptying databases.**
   - [ ] **4. Controller.**
   - [ ] **5. The same on FABRIC, with the load test.**
