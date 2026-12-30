@@ -35,6 +35,9 @@ public sealed class ShardDirectory(ShardCatalog catalog, TimeProvider timeProvid
         OUTPUT inserted.Id, inserted.ShardName
         SELECT TOP (1) s.value, @CreatedAt
         FROM   OPENJSON(@Shards) s
+        WHERE  NOT EXISTS (
+                   -- Locked, so that a shard cannot stop taking events while one is being placed on it.
+                   SELECT 1 FROM Shards x WITH (HOLDLOCK) WHERE x.Name = s.value AND x.State <> N'Active')
         ORDER BY (SELECT COUNT(*) FROM Slices x WHERE x.ShardName = s.value), CAST(s.[key] AS int);
         """;
 
@@ -122,7 +125,7 @@ public sealed class ShardDirectory(ShardCatalog catalog, TimeProvider timeProvid
             },
             cancellationToken: cancellationToken)).ConfigureAwait(false);
 
-        var shard = catalog.Get(name);
+        var shard = await catalog.GetAsync(name, cancellationToken).ConfigureAwait(false);
 
         // If this fails, a number is used up and the event is not created.
         await using var owner = new SqlConnection(shard.ConnectionString);
@@ -208,7 +211,7 @@ public sealed class ShardDirectory(ShardCatalog catalog, TimeProvider timeProvid
             return null;
         }
 
-        var shard = catalog.Get(name);
+        var shard = await catalog.GetAsync(name, cancellationToken).ConfigureAwait(false);
         _known[slice] = new Known(shard, null);
 
         return shard;

@@ -2011,6 +2011,49 @@ namespace Ticketing.Infrastructure.Persistence.Migrations
                     b.ToTable("ReportingCopies", (string)null);
                 });
 
+            modelBuilder.Entity("Ticketing.Infrastructure.Sharding.ShardEntry", b =>
+                {
+                    b.Property<string>("Name")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("BackupPath")
+                        .HasMaxLength(400)
+                        .HasColumnType("nvarchar(400)");
+
+                    b.Property<DateTimeOffset>("ChangedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<bool>("IsConfigured")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<int>("RatedOrdersPerSecond")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset?>("RemovalApprovedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("RemovalApprovedBy")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.HasKey("Name");
+
+                    b.ToTable("Shards", (string)null);
+                });
+
             modelBuilder.Entity("Ticketing.Infrastructure.Sharding.SliceAssignment", b =>
                 {
                     b.Property<int>("Id")

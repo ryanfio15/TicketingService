@@ -79,9 +79,12 @@ internal sealed class ReportingDatabase(
             .ConfigureAwait(false))
             .ToDictionary(copy => copy.ShardName, copy => copy.CopiedAt, StringComparer.Ordinal);
 
+        // Read once: a shard can be added meanwhile.
+        var shards = catalog.All;
+
         // A report that silently leaves a database out would look like a correct one.
-        return catalog.All.All(shard => copies.ContainsKey(shard.Name))
-            ? Result<DateTimeOffset?>.Success(catalog.All.Min(shard => copies[shard.Name]))
+        return shards.All(shard => copies.ContainsKey(shard.Name))
+            ? Result<DateTimeOffset?>.Success(shards.Min(shard => copies[shard.Name]))
             : Result<DateTimeOffset?>.Failure(ReportingErrors.NotReady);
     }
 }

@@ -46,7 +46,7 @@ public abstract class ShardedSalesTestBase(DatabaseFixture fixture) : IAsyncLife
     protected TestTenantContext Tenant { get; } = new() { OrganizationId = Guid.CreateVersion7() };
 
     /// <summary>Connection strings, the control database first.</summary>
-    protected string[] Shards { get; private set; } = [];
+    protected string[] Shards { get; set; } = [];
 
     /// <summary>Connection string of the reporting database.</summary>
     protected string Reporting { get; private set; } = string.Empty;
@@ -71,6 +71,7 @@ public abstract class ShardedSalesTestBase(DatabaseFixture fixture) : IAsyncLife
         Factory.ConfigurationOverrides["Shards:two"] = Shards[1];
         Factory.ConfigurationOverrides["Shards:three"] = Shards[2];
         Factory.ConfigurationOverrides["ConnectionStrings:Reporting"] = Reporting;
+        await PrepareAsync();
 
         Admin = CreateClient(Roles.OrgAdmin);
         VenueId = (await SendAsync<VenueResponse>(
@@ -89,6 +90,10 @@ public abstract class ShardedSalesTestBase(DatabaseFixture fixture) : IAsyncLife
         Events = [.. events.OrderBy(created => created.Shard)];
         Events.Select(created => created.Shard).ShouldBe([0, 1, 2], "these tests need one event on each shard");
     }
+
+    /// <summary>Runs once the databases are there and before the API starts.</summary>
+    /// <returns>A task that completes when the API may start.</returns>
+    protected virtual Task PrepareAsync() => Task.CompletedTask;
 
     /// <summary>
     /// Gives every shard as many slices as the fullest one, or a new event would go wherever a test that moved
