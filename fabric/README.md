@@ -20,6 +20,7 @@ FABRIC_FOLDER=C:\path\to\your\fabric\folder
 FABRIC_PROJECT_ID=<project id from the portal>
 FABRIC_BASTION_USERNAME=<bastion login from the portal>
 FABRIC_BASTION_KEY=<file name of the bastion key in .ssh>
+FABRIC_BASTION_ADDRESS=<optional: one address of bastion.fabric-testbed.net, if ssh says its host key changed>
 FABRIC_SLICE_KEY=<file name of the server key in .ssh>
 ```
 

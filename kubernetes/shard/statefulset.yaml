@@ -1,0 +1,41 @@
+# One database server, alone on its machine. The controller replaces {name}. The same as in sql.yaml, plus a disk
+# for the backup that stays when the shard is deleted.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: "sql-{name}", labels: { app: sql, shard: "{name}" } }
+spec:
+  serviceName: "sql-{name}"
+  replicas: 1
+  selector: { matchLabels: { app: sql, shard: "{name}" } }
+  template:
+    metadata: { labels: { app: sql, shard: "{name}" } }
+    spec:
+      nodeSelector: { ticketing/role: sql }
+      tolerations: [{ key: ticketing/role, value: sql, effect: NoSchedule }]
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - { labelSelector: { matchLabels: { app: sql } }, topologyKey: kubernetes.io/hostname }
+      terminationGracePeriodSeconds: 60
+      securityContext: { fsGroup: 10001 }
+      containers:
+        - name: sql
+          image: mcr.microsoft.com/mssql/server:2022-latest
+          env:
+            - { name: ACCEPT_EULA, value: "Y" }
+            - { name: MSSQL_PID, value: Developer }
+            - { name: MSSQL_MEMORY_LIMIT_MB, value: "6500" }
+            - { name: MSSQL_BACKUP_DIR, value: /backup }
+            - { name: MSSQL_SA_PASSWORD, valueFrom: { secretKeyRef: { name: sql-admin, key: password } } }
+          ports: [{ containerPort: 1433 }]
+          resources: { requests: { cpu: "12", memory: 5Gi } }
+          readinessProbe:
+            exec: { command: [/bin/bash, -c, '/opt/mssql-tools18/bin/sqlcmd -C -b -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -Q "SELECT 1"'] }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          volumeMounts: [{ name: data, mountPath: /var/opt/mssql }, { name: backup, mountPath: /backup }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 60Gi } } }
+    - metadata: { name: backup }
+      spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 20Gi } } }

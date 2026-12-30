@@ -1,6 +1,7 @@
 """Creates the Kubernetes secrets and puts the load test logins on load1 and load2.
 
-Usage: apply_secrets.py [number of databases]. Passwords are generated once and kept only in
+Usage: apply_secrets.py [number of databases | pool]. With "pool" the shard controller adds the databases after the
+first one by itself. Passwords are generated once and kept only in
 .local/secrets.json and in the cluster.
 """
 import json,secrets,os,subprocess,sys
@@ -26,7 +27,8 @@ for u in realm["users"]:
 for c in realm["clients"]:
     if c.get("secret"): c["secret"]=s["cadmin" if c["clientId"]=="ticketing-admin" else "cpartner"]
 realm["sslRequired"]="external"
-db=lambda i,name="Ticketing":f"Server=sql-{i}.sql,1433;Database={name};User Id=ticketing_app;Password={s['app']};Encrypt=True;TrustServerCertificate=True"
+def at(server,name="Ticketing",admin=False): return f"Server={server},1433;Database={name};User Id={'sa' if admin else 'ticketing_app'};Password={s['sa' if admin else 'app']};Encrypt=True;TrustServerCertificate=True"
+db=lambda i,name="Ticketing",admin=False:at(f"sql-{i}.sql",name,admin)
 N="ticketing"
 def sec(n,d): return {"apiVersion":"v1","kind":"Secret","metadata":{"name":n,"namespace":N},"stringData":d}
 items=[{"apiVersion":"v1","kind":"Namespace","metadata":{"name":N}},
@@ -38,10 +40,17 @@ items=[{"apiVersion":"v1","kind":"Namespace","metadata":{"name":N}},
  sec("keycloak-realm",{"ticketing-realm.json":json.dumps(realm)}),
  sec("ticketing",{"ConnectionStrings__Ticketing":db(0),"ConnectionStrings__Redis":f"redis:6379,password={s['redis']}","ConnectionStrings__RabbitMq":f"amqp://ticketing:{s['rabbit']}@rabbitmq:5672","Signing__MasterKey":s["master"]}),
  sec("ticketing-api",{"Keycloak__AdminClientSecret":s["cadmin"]})]
-shards=int(sys.argv[1]) if len(sys.argv)>1 else 1
+pool=sys.argv[1:]==["pool"]
+shards=int(sys.argv[1]) if len(sys.argv)>1 and not pool else 1
 more={f"Shards__shard{i+1}":db(i) for i in range(1,shards)}
+if pool:
+    # The controller fills in the name. Only it gets the administrator's login.
+    more["ShardPool__ConnectionPattern"]=at("sql-{name}")
+    items.append(sec("ticketing-controller",{"ConnectionStrings__Ticketing":db(0,admin=True),"ConnectionStrings__Reporting":db(0,"TicketingReporting",True),"ShardPool__ConnectionPattern":at("sql-{name}",admin=True),"ShardPool__SellerPattern":at("sql-{name}")}))
 if more: more["ConnectionStrings__Reporting"]=db(0,"TicketingReporting")
 items.append(sec("ticketing-shards",more))
+# Applying adds and changes entries but leaves old ones, and the API would try to sell on a database that is gone.
+ssh("lb","sudo k3s kubectl -n ticketing delete secret ticketing-shards --ignore-not-found")
 print(ssh("lb","sudo k3s kubectl apply --server-side --force-conflicts -f -",json.dumps({"apiVersion":"v1","kind":"List","items":items}).encode()).decode())
 print(ssh("lb","cd /opt/ticketing/tls; sudo k3s kubectl -n ticketing create secret tls ticketing-tls --cert=server.crt --key=server.key --dry-run=client -o yaml | sudo k3s kubectl apply -f -").decode())
 for h in("load1","load2"):

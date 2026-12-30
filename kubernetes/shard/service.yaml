@@ -1,0 +1,5 @@
+# The address of one database server. The controller replaces {name}.
+apiVersion: v1
+kind: Service
+metadata: { name: "sql-{name}", labels: { app: sql, shard: "{name}" } }
+spec: { selector: { shard: "{name}" }, ports: [{ port: 1433 }] }
