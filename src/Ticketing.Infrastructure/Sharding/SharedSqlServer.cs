@@ -1,29 +1,47 @@
 using System.Globalization;
 using Dapper;
 using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.Options;
 
 namespace Ticketing.Infrastructure.Sharding;
 
 /// <summary>Every shard is a database in one SQL Server. For development and tests.</summary>
+/// <param name="options">How big the log of a new database is.</param>
 /// <param name="timeProvider">The clock.</param>
-internal sealed class SharedSqlServer(TimeProvider timeProvider) : IShardServers
+internal sealed class SharedSqlServer(
+    IOptions<ShardPoolOptions> options,
+    TimeProvider timeProvider) : IShardServers
 {
     /// <inheritdoc />
-    public async Task CreateAsync(Shard shard, CancellationToken cancellationToken)
+    public async Task<bool> CreateAsync(Shard shard, CancellationToken cancellationToken)
     {
         await using var master = OpenMaster(shard, out var database);
 
         await RunAsync(
             master,
             """
+            DECLARE @Sql nvarchar(max);
+
             IF DB_ID(@Database) IS NULL
             BEGIN
-                DECLARE @Sql nvarchar(max) = N'CREATE DATABASE ' + QUOTENAME(@Database);
+                SET @Sql = N'CREATE DATABASE ' + QUOTENAME(@Database);
+                EXEC sp_executesql @Sql;
+            END
+
+            DECLARE @Log sysname = (SELECT name FROM sys.master_files
+                                    WHERE  database_id = DB_ID(@Database) AND type = 1 AND size < @Pages);
+
+            IF @Log IS NOT NULL
+            BEGIN
+                SET @Sql = N'ALTER DATABASE ' + QUOTENAME(@Database) + N' MODIFY FILE (NAME = '
+                    + QUOTENAME(@Log) + N', SIZE = ' + CAST(@Pages * 8 AS nvarchar(20)) + N'KB);';
                 EXEC sp_executesql @Sql;
             END
             """,
-            new { Database = database },
+            new { Database = database, Pages = options.Value.LogMegabytes * 128 },
             cancellationToken).ConfigureAwait(false);
+
+        return true;
     }
 
     /// <inheritdoc />

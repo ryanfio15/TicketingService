@@ -7,8 +7,8 @@ public interface IShardServers
     /// <summary>Creates an empty database, unless it exists.</summary>
     /// <param name="shard">The shard.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
-    /// <returns>A task that completes when the database can be connected to.</returns>
-    Task CreateAsync(Shard shard, CancellationToken cancellationToken);
+    /// <returns>True when the database can be connected to, false when its server is still starting.</returns>
+    Task<bool> CreateAsync(Shard shard, CancellationToken cancellationToken);
 
     /// <summary>Makes a full backup, restores it beside the shard and compares the two.</summary>
     /// <param name="shard">The shard.</param>
