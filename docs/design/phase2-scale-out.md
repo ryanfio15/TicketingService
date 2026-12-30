@@ -354,7 +354,8 @@ for 10,000/s (checkout only, extrapolated from five). Details are in [`tests/loa
 
 **Step 5 result (2026-12-30).** On FABRIC the controller started three more SQL Servers and spread 12 events over them
 while they sold. Eleven moves made buyers wait 1.7 to 3.7 s, no order was lost and nothing oversold. An emptied database was
-backed up and then deleted after approval. It only works before a database is overloaded, so the calendar has to act
+backed up and then deleted after approval. **Open:** emptying another one got stuck, because comparing the two copies took
+too long on a first database with 300,000 orders. It only works before a database is overloaded, so the calendar has to act
 early. Orders were within the 300 ms target up to 300/s, and not while events moved at 400 and 500/s.
 
 **Laptop.** Docker has about 4 GB, enough for one SQL Server holding ten or more small databases. That tests

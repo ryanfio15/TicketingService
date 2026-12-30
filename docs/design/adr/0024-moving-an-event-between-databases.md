@@ -46,6 +46,8 @@ program doing it is stopped halfway.
   for new records by their number instead, and looks again at those that were unfinished.
 - **The mover looks rows up one by one, by their key.** Left to itself, SQL Server read whole tables for every batch,
   which no small test showed.
+- **Open: the comparison can be too slow for the pause on a big target database,** so the move never finishes (seen
+  2026-12-30, `tests/load/README.md`). The controller goes on trying, and every attempt makes buyers wait up to 5 s.
 - Messages that are marked as sent during the last moment of a move are sent again by the new database.
 
 ## Alternatives

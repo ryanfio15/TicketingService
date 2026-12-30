@@ -286,9 +286,15 @@ was 9 to 52 s, and moves failed or did not finish until the load stopped.
 
 - **No order was lost.** In four runs, 1,378,743 orders were accepted and exactly as many were in the databases
   afterwards, also after the databases were emptied again. Nothing was oversold and every counter was right.
-- **Buyers waited 1.7 to 4.4 s** in every move that finished. One that would take over 5 s is undone and tried again.
+- **Buyers waited 1.7 to 4.4 s** in every move that finished during the runs. One that would take over 5 s is undone and
+  tried again.
 - **The whole life of a database worked:** started, filled, emptied, backed up and restored as a test, then deleted once
   it was approved. Old copies stay for 7 days; for the test they were made to look 8 days old.
+- **Emptying a second database got stuck,** without any load. After the last run, with about 300,000 orders in the first
+  database, moves back to it took more and more attempts, up to 5 s each. One finished after 5.05 s, just over the limit.
+  The next event failed 11 times in 80 minutes, and then the controller was stopped. Every time, the comparison
+  of the two copies ran out of time. The source did its half in 0.9 s from memory. The first database had only 1 GB of
+  its 2.9 GB of data in memory, although it may use 6.5. That is probably why it is slow, but it is not proven.
 - **Not measured:** how fast four databases are once the events are spread and nothing moves any more.
 
 What the test found, none of it visible in small tests:

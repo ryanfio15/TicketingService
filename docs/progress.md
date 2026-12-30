@@ -3,6 +3,37 @@
 Current state of Phase 1. Updated at the end of every work session (CLAUDE.md).
 Spec: `docs/design/phase1.md`.
 
+## Resume here
+
+Stopped on 2026-12-30. Phase 2 step 5 is built and merged (PRs #30 to #34), with one defect open. Nothing is half-built.
+
+**Next, in this order:**
+
+1. **Fix: emptying a database can get stuck.** With about 300,000 orders in the target database, moves to it run out of
+   time while the two copies are compared, and the controller tries forever (`tests/load/README.md`, "Moving events while
+   they sell"). Two parts:
+   - Find out why SQL Server keeps only about 1 GB of data in memory there, although it may use 6.5. The same thing may
+     explain why orders are slow in a database with 370,000 of them.
+   - Make the comparison cheaper inside the pause (`SliceMover.CompareAsync`), for example by comparing what no longer
+     changes before the pause. And let the controller wait longer after each failed move, and say that it needs help.
+2. **Measure again:** 300,000 or more orders in one database, with the worker running, and four databases once
+   all events have moved.
+3. **Step 6, splitting a very popular event** (`docs/design/phase2-scale-out.md` section 6). Write the plan first.
+   **To decide before it:** at most 8 parts per event, with a waiting room? That is the recommendation.
+
+**Also open:** an exchange that is killed at the wrong moment leaves units counted as sold without a ticket (step 5,
+part 2 below). For step 5, parts 3 and 4 were not tested with `TICKETING_TEST_SHARDED=1`, and part 5 only with a sample.
+
+**Test servers.** The FABRIC reservation at CERN ends 2026-12-31 06:49 UTC, and the one in Michigan ended on 2026-12-30.
+Both are left to expire, so load tests need new servers: `fabric/README.md`, then `kubernetes/README.md` with `pool`.
+Set in the ConfigMap `ticketing-controller` for the tests: `Controller__IntervalSeconds` 10, `Controller__MeasureMinutes`
+1, `Controller__MoveAgainAfterMinutes` 5 and `Controller__QuietMinutes` 3. If ssh says that the FABRIC gateway's
+host key changed, do not accept it; `fabric/README.md` explains `FABRIC_BASTION_ADDRESS`.
+
+**Only on the maintainer's computer,** in `fabric/.local` (ignored by git): `step5-evidence` has the controller's log and
+the database's figures from the stuck move, and `step5-tools` the helper scripts of the load test. Their paths point to
+a temporary folder and have to be changed.
+
 ## Current milestone
 
 **M6 Channels and readiness** — **complete 2026-12-28.** All eight slices are built and tested. The load
@@ -92,7 +123,8 @@ orders/s needs. Section 12 lists the decisions still open.
         no order lost, nothing oversold and at most 4.4 s of waiting. Fixed on the way: moves slowed all orders down;
         the worker's sweep of lapsed holds locked many events at once and stopped their sale for seconds; the controller
         counted almost no orders on an overloaded database.
-        Open: a move rarely finishes on a database that is already overloaded, and the sweep fix was not measured again on
+        **Open: emptying a database can get stuck** (see "Resume here").
+        Also open: a move rarely finishes on a database that is already overloaded, and the sweep fix was not measured again on
         a database with 370,000 orders, where orders were also slow without the worker.
 
 ### M6 progress
