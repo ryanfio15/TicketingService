@@ -27,7 +27,7 @@ $cluster = "api1,api2,api3,api4,worker,sql1,sql2,sql3,sql4"
 & $py fabric\run.py kubernetes\setup\4-labels.sh lb
 & $py fabric\apply_secrets.py 4                                                     # passwords, certificate
 
-# Images are not in a registry. Use one tag for all three, in place of TAG.
+# Images are not in a registry. Use one tag for all of them, in place of TAG.
 docker build -f src/Ticketing.Api/Dockerfile -t ticketing-api:TAG .
 docker build -f src/Ticketing.Worker/Dockerfile -t ticketing-worker:TAG .
 docker build -f kubernetes/migrate.Dockerfile -t ticketing-migrate:TAG .
@@ -52,7 +52,19 @@ too, and `api-pods.sh 4 4` fixes the number of API pods.
 
 ## Adding a shard
 
-Raise `replicas` of the `sql` StatefulSet, run `migrate.yaml` for the new number, add its connection string
+**By itself:** use `pool` instead of the number of databases, for `apply_secrets.py` and for `7-deploy.sh`, and add the
+image `ticketing-controller:TAG` (`src/Ticketing.Controller/Dockerfile`). Copy the folder too:
+`scp -r -F fabric\.local\servers.cfg kubernetes\shard lb:/opt/ticketing/k8s/`. The shard controller then starts a SQL Server
+on a free `sql` machine when one is needed, and empties it when it is not
+([ADR 0027](../docs/design/adr/0027-one-sql-server-per-shard-on-kubernetes.md)). Change from one way
+to the other only with empty databases. To see the shards, and to allow one to be deleted:
+
+```powershell
+ssh -F fabric\.local\servers.cfg lb "sudo k3s kubectl -n ticketing exec deploy/controller -- dotnet Ticketing.Controller.dll list"
+ssh -F fabric\.local\servers.cfg lb "sudo k3s kubectl -n ticketing exec deploy/controller -- dotnet Ticketing.Controller.dll approve-removal pool1 --by '<your name>'"
+```
+
+**By hand:** raise `replicas` of the `sql` StatefulSet, run `migrate.yaml` for the new number, add its connection string
 to the `ticketing-shards` secret as `Shards__shard2` and so on, and restart the API and the worker. That secret
 also needs `ConnectionStrings__Reporting`, for the reporting database that several shards share
 ([ADR 0021](../docs/design/adr/0021-lists-and-reports-read-a-copy-of-every-shard.md)). New

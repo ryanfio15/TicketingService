@@ -232,39 +232,58 @@ internal sealed class InventoryRepository(
     /// buyer waits. TOP with the (Status, ExpiresAt) index seeks straight to the oldest lapsed
     /// rows, so repeated passes make progress without rescanning the terminal ones.
     ///
-    /// Several pools may be touched in one pass, so the counter update aggregates by pool first:
-    /// without the GROUP BY, a join with two holds against the same pool would apply only one of
-    /// them and silently strand the other's units.
+    /// One transaction for each pool. Every buyer needs the pool's row, so in a rush there is a queue for
+    /// it. A single transaction for all of them stood in one queue after another and kept the rows it already
+    /// had, which stopped the sale of every event in the batch for seconds.
+    ///
+    /// The holds are picked without locks, so each is checked again when it is changed.
     /// </remarks>
     private const string ExpireHoldsSql = $"""
         SET NOCOUNT ON;
         SET XACT_ABORT ON;
 
-        DECLARE @Expired TABLE (PoolId uniqueidentifier NOT NULL, Quantity int NOT NULL);
+        DECLARE @Lapsed TABLE (Id uniqueidentifier PRIMARY KEY, PoolId uniqueidentifier NOT NULL,
+                               ExpiresAt datetimeoffset NOT NULL);
+        DECLARE @Expired TABLE (Quantity int NOT NULL);
+        DECLARE @Total int = 0, @PoolId uniqueidentifier;
 
-        BEGIN TRANSACTION;
-
-        {SliceGuard.SkipWhileFrozen}
-
-        UPDATE TOP (@BatchSize) Holds
-        SET    Status = 'Expired'
-        OUTPUT inserted.PoolId, inserted.Quantity INTO @Expired (PoolId, Quantity)
+        INSERT INTO @Lapsed (Id, PoolId, ExpiresAt)
+        SELECT TOP (@BatchSize) Id, PoolId, ExpiresAt
+        FROM   Holds
         WHERE  Status = 'Active'
-          AND  ExpiresAt <= @AsOf;
+          AND  ExpiresAt <= @AsOf
+        ORDER BY ExpiresAt;
 
-        IF EXISTS (SELECT 1 FROM @Expired)
+        WHILE EXISTS (SELECT 1 FROM @Lapsed)
         BEGIN
-            UPDATE p
-            SET    Held = p.Held - e.Quantity
-            FROM   InventoryPools p
-                   INNER JOIN (SELECT PoolId, SUM(Quantity) AS Quantity
-                               FROM   @Expired
-                               GROUP BY PoolId) e ON e.PoolId = p.Id;
+            SELECT TOP (1) @PoolId = PoolId FROM @Lapsed ORDER BY ExpiresAt;
+
+            BEGIN TRANSACTION;
+
+            {SliceGuard.SkipWhileFrozen}
+
+            UPDATE h
+            SET    Status = 'Expired'
+            OUTPUT inserted.Quantity INTO @Expired (Quantity)
+            FROM   @Lapsed l
+                   INNER JOIN Holds h ON h.Id = l.Id
+            WHERE  l.PoolId = @PoolId
+              AND  h.Status = 'Active'
+              AND  h.ExpiresAt <= @AsOf;
+
+            UPDATE InventoryPools
+            SET    Held = Held - (SELECT SUM(Quantity) FROM @Expired)
+            WHERE  Id = @PoolId
+              AND  EXISTS (SELECT 1 FROM @Expired);
+
+            COMMIT TRANSACTION;
+
+            SET @Total += (SELECT COUNT(*) FROM @Expired);
+            DELETE FROM @Expired;
+            DELETE FROM @Lapsed WHERE PoolId = @PoolId;
         END
 
-        COMMIT TRANSACTION;
-
-        SELECT COUNT(*) FROM @Expired;
+        SELECT @Total;
         """;
 
     /// <summary>

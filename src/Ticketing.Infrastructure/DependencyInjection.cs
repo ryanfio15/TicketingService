@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography.X509Certificates;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -262,7 +263,32 @@ public static class DependencyInjection
             .ValidateDataAnnotations()
             .ValidateOnStart();
         services.AddHostedService<ShardListRefresher>();
-        services.AddSingleton<IShardServers, SharedSqlServer>();
+        services.AddOptions<KubernetesOptions>().Configure<IConfiguration>((kubernetes, config) =>
+            config.GetSection(KubernetesOptions.SectionName).Bind(kubernetes));
+        services.AddSingleton<SharedSqlServer>();
+        services.AddHttpClient<KubernetesSqlServers>().ConfigurePrimaryHttpMessageHandler(provider =>
+        {
+            // The cluster signs its own certificate, and gives every pod what is needed to check it.
+            var authority = Path.Combine(
+                provider.GetRequiredService<IOptions<KubernetesOptions>>().Value.ServiceAccount, "ca.crt");
+
+            return new SocketsHttpHandler
+            {
+                SslOptions =
+                {
+                    CertificateChainPolicy = new X509ChainPolicy
+                    {
+                        TrustMode = X509ChainTrustMode.CustomRootTrust,
+                        RevocationMode = X509RevocationMode.NoCheck,
+                        CustomTrustStore = { X509CertificateLoader.LoadCertificateFromFile(authority) },
+                    },
+                },
+            };
+        });
+        services.AddTransient<IShardServers>(provider =>
+            string.IsNullOrWhiteSpace(provider.GetRequiredService<IOptions<KubernetesOptions>>().Value.Manifests)
+                ? provider.GetRequiredService<SharedSqlServer>()
+                : provider.GetRequiredService<KubernetesSqlServers>());
         services.AddScoped<ShardLifecycle>();
         services.AddOptions<PlannerOptions>()
             .Configure<IConfiguration>((planner, config) =>

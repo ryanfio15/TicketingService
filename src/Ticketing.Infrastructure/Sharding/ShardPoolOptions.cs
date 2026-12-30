@@ -31,4 +31,11 @@ public sealed class ShardPoolOptions
     /// <summary>How many orders per second a new shard can carry.</summary>
     [Range(1, 100_000)]
     public int RatedOrdersPerSecond { get; set; } = 400;
+
+    /// <summary>
+    /// Size of a new database's log in MB, or 0 for SQL Server's own. A small one makes SQL Server write all changed
+    /// pages every few seconds under load (ADR 0018).
+    /// </summary>
+    [Range(0, 1_000_000)]
+    public int LogMegabytes { get; set; }
 }

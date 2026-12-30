@@ -70,14 +70,15 @@ internal static class RowCopier
         var values = table.Columns.Except(table.Key).ToList();
         var sameRow = Same(table.Key);
 
-        // Rows that did not change are left alone: a pass reads some of them a second time.
+        // Rows that did not change are left alone: a pass reads some of them a second time. Each one is looked up
+        // by its key. Left to itself, SQL Server reads the whole table for every batch.
         var update = values.Count == 0
             ? string.Empty
             : $"""
                 UPDATE t
                 SET    {string.Join(", ", values.Select(column => $"[{column}] = s.[{column}]"))}
-                FROM   [{table.Name}] t
-                       INNER JOIN {incoming} s ON {sameRow}
+                FROM   {incoming} s
+                       INNER LOOP JOIN [{table.Name}] t WITH (FORCESEEK) ON {sameRow}
                 WHERE  EXISTS (SELECT {CopiedTable.List(values, "s")}
                                EXCEPT SELECT {CopiedTable.List(values, "t")});
                 """;
@@ -98,7 +99,7 @@ internal static class RowCopier
             INSERT INTO [{table.Name}] ({CopiedTable.List(table.Columns)})
             SELECT {CopiedTable.List(table.Columns, "s")}
             FROM   {incoming} s
-            WHERE  NOT EXISTS (SELECT 1 FROM [{table.Name}] t WHERE {sameRow})
+            WHERE  NOT EXISTS (SELECT 1 FROM [{table.Name}] t WITH (FORCESEEK) WHERE {sameRow})
             {alsoSame};
 
             {around.Last}

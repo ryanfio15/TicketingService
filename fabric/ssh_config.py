@@ -20,8 +20,11 @@ def entry(name, address, user, key, *more):
 
 
 nodes = manager().get_slice(name=sys.argv[1]).get_nodes()
-entries = [entry("bastion", "bastion.fabric-testbed.net", values["FABRIC_BASTION_USERNAME"],
-                 values["FABRIC_BASTION_KEY"])]
+# The gateway's name stands for several machines, each with its own host key. With one address, ssh can
+# go on checking that the key is the same as last time.
+address = values.get("FABRIC_BASTION_ADDRESS", "bastion.fabric-testbed.net")
+entries = [entry("bastion", address, values["FABRIC_BASTION_USERNAME"], values["FABRIC_BASTION_KEY"],
+                 "HostKeyAlias bastion.fabric-testbed.net")]
 entries += [entry(n.get_name(), n.get_management_ip(), n.get_username(), values["FABRIC_SLICE_KEY"],
                   "ProxyJump bastion") for n in nodes]
 with open(SERVERS, "w", newline="\n") as file:

@@ -107,7 +107,7 @@ public sealed partial class ShardLifecycle(
     /// <summary>Creates a new shard's database and makes it ready.</summary>
     /// <param name="name">The shard.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
-    /// <returns>True when it is ready now, false when it was not waiting for this.</returns>
+    /// <returns>True when it is ready now, false when it was not waiting for this or its server still starts.</returns>
     public async Task<bool> ProvisionAsync(string name, CancellationToken cancellationToken)
     {
         if (await ReadStateAsync(name, cancellationToken).ConfigureAwait(false) != ShardState.Provisioning)
@@ -116,7 +116,14 @@ public sealed partial class ShardLifecycle(
         }
 
         var shard = catalog.Describe(name);
-        await servers.CreateAsync(shard, cancellationToken).ConfigureAwait(false);
+
+        if (!await servers.CreateAsync(shard, cancellationToken).ConfigureAwait(false))
+        {
+            await NoteAsync(name, "Its server is starting, or waiting for a free machine.", cancellationToken)
+                .ConfigureAwait(false);
+
+            return false;
+        }
 
         var database = new DbContextOptionsBuilder<TicketingDbContext>();
         TicketingDbOptions.Configure(database, shard.ConnectionString);

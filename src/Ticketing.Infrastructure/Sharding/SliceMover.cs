@@ -4,6 +4,7 @@ using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Ticketing.Domain.Common;
+using Ticketing.Domain.Idempotency;
 using Ticketing.Infrastructure.Persistence;
 using Ticketing.Infrastructure.Reporting;
 
@@ -38,6 +39,12 @@ public sealed partial class SliceMover(
     private const int BatchSize = 2_000;
 
     private const int MaxCatchUps = 50;
+
+    /// <summary>Longer than an insert can take before it is given up, in seconds.</summary>
+    private const int LongestInsert = 60;
+
+    /// <summary>Leaves the other processors to those who are selling.</summary>
+    private const string FewProcessors = "OPTION (MAXDOP 4);";
 
     private static readonly TimeSpan BetweenAttempts = TimeSpan.FromMilliseconds(250);
 
@@ -307,14 +314,16 @@ public sealed partial class SliceMover(
         await ListMissingAsync(from, slice, cancellationToken).ConfigureAwait(false);
         Reach(SliceMoveStep.Copied);
 
-        // Two more of them and the comparison have to fit into the pause.
+        // One more of them and the comparison have to fit into the pause.
         var limit = TimeSpan.FromMilliseconds(options.Value.LongestPauseMilliseconds);
 
         var last = TimeSpan.MaxValue;
+        var before = previous;
 
         for (var pass = 0; ; pass++)
         {
             var watch = Stopwatch.StartNew();
+            before = previous;
             (previous, current) = await CatchUpAsync(from, to, slice, previous, current, cancellationToken)
                 .ConfigureAwait(false);
 
@@ -349,14 +358,14 @@ public sealed partial class SliceMover(
         try
         {
             await Task.Delay(options.Value.GraceMilliseconds, pause.Token).ConfigureAwait(false);
-            (previous, current) = await CatchUpAsync(from, to, slice, previous, current, pause.Token)
-                .ConfigureAwait(false);
 
             // Waits for the writes that hold the shared lock.
             await SetStateAsync(source, slice, SliceState.Frozen, epoch, pause.Token).ConfigureAwait(false);
             Reach(SliceMoveStep.Frozen);
 
-            await CatchUpAsync(from, to, slice, previous, current, pause.Token).ConfigureAwait(false);
+            // Goes back one round further than the others, as nothing comes after it. That costs hardly
+            // anything: a round takes about as long for a few changes as for none.
+            await CatchUpAsync(from, to, slice, before, current, pause.Token).ConfigureAwait(false);
             await CompareAsync(from, to, slice, pause.Token).ConfigureAwait(false);
             Reach(SliceMoveStep.Compared);
 
@@ -586,6 +595,9 @@ public sealed partial class SliceMover(
                     SELECT TOP (0) {key} INTO #All{i} FROM [{name}];
                     CREATE UNIQUE CLUSTERED INDEX IX ON #All{i} ({key});
                     SELECT TOP (0) {key} INTO #Missing{i} FROM [{name}];
+                    SELECT TOP (0) {key}, CAST(0 AS bit) AS IsDeleted INTO #Changes{i} FROM [{name}];
+                    SELECT TOP (0) {key} INTO #Open{i} FROM [{name}];
+                    CREATE TABLE #Passes{i} (StartedAt datetimeoffset NOT NULL);
                     SELECT TOP (0) IDENTITY(bigint, 1, 1) AS N, {key}, CAST(0 AS bit) AS IsDeleted
                     INTO   #Keys{i} FROM [{name}];
                     CREATE UNIQUE CLUSTERED INDEX IX ON #Keys{i} (N);
@@ -610,7 +622,7 @@ public sealed partial class SliceMover(
                         $"SELECT {i} AS N, COUNT_BIG(*) AS R, COUNT_BIG(NULLIF(IsDeleted, 0)) AS D FROM #Keys{i}"))}
                 ) counts;
                 """,
-            new { Slice = slice, Since = since },
+            new { Slice = slice, Since = since, Now = timeProvider.GetUtcNow() },
             commandTimeout: 0,
             cancellationToken: cancellationToken)).ConfigureAwait(false))
             .OrderBy(row => row.Table)
@@ -659,6 +671,11 @@ public sealed partial class SliceMover(
     /// <summary>SQL that puts the keys of a table's changed rows into its temporary table.</summary>
     private string ListChanges(int index, long? since)
     {
+        if (!_tables[index].IsTracked)
+        {
+            return ListNewRecords(index, isFirst: since is null);
+        }
+
         var (table, sliceOf, _, _) = _tables[index];
         var keys = CopiedTable.List(table.Key);
         var onKey = string.Join(" AND ", table.Key.Select(column => $"t.[{column}] = c.[{column}]"));
@@ -668,22 +685,84 @@ public sealed partial class SliceMover(
             ? $"SELECT {CopiedTable.List(table.Key, "t")}, 0 FROM [{table.Name}] t WHERE {sliceOf} = @Slice"
             : $"""
                 SELECT {CopiedTable.List(table.Key, "c")}, 0
-                FROM   CHANGETABLE(CHANGES [{table.Name}], @Since) c
-                       INNER LOOP JOIN [{table.Name}] t ON {onKey}
-                WHERE  c.SYS_CHANGE_OPERATION <> 'D' AND {sliceOf} = @Slice
+                FROM   #Changes{index} c INNER LOOP JOIN [{table.Name}] t WITH (FORCESEEK) ON {onKey}
+                WHERE  c.IsDeleted = 0 AND {sliceOf} = @Slice
                 UNION ALL
-                SELECT {CopiedTable.List(table.Key, "c")}, 1
+                SELECT {CopiedTable.List(table.Key, "c")}, 1 FROM #Changes{index} c WHERE c.IsDeleted = 1
+                """;
+
+        // Listed on their own first. In one statement with the table, a join hint also applies to what is
+        // inside CHANGETABLE, which then goes through the changes of the last days and not only the new ones.
+        // And one row at a time by its key: otherwise SQL Server, which cannot tell how many rows a slice has,
+        // looks through all of the slice's rows again for every change.
+        var changes = since is null
+            ? string.Empty
+            : $"""
+                TRUNCATE TABLE #Changes{index};
+
+                INSERT INTO #Changes{index} ({keys}, IsDeleted)
+                SELECT {CopiedTable.List(table.Key, "c")}, CASE c.SYS_CHANGE_OPERATION WHEN 'D' THEN 1 ELSE 0 END
                 FROM   CHANGETABLE(CHANGES [{table.Name}], @Since) c
-                WHERE  c.SYS_CHANGE_OPERATION = 'D'
+                {FewProcessors}
                 """;
 
         return $"""
+            {changes}
+
             TRUNCATE TABLE #Keys{index};
 
             INSERT INTO #Keys{index} ({keys}, IsDeleted)
-            {rows};
+            {rows}
+            {FewProcessors}
 
             {AddToList(table, index, $"#Keys{index}", "s.IsDeleted = 0 AND")}
+            """;
+    }
+
+    /// <summary>The same for idempotency records, which are not tracked.</summary>
+    /// <remarks>
+    /// One is written when a request begins, and changed or deleted once when it ends. So those that are new
+    /// are enough, and those that were not finished the last time. New ones are found by their number. One that
+    /// was being inserted during the last pass may have a lower number than others that pass saw, so this goes
+    /// back further.
+    /// </remarks>
+    private string ListNewRecords(int index, bool isFirst)
+    {
+        var name = _tables[index].Table.Name;
+        var rows = isFirst
+            ? $"SELECT t.[Id], 0 FROM [{name}] t WHERE t.[SliceId] = @Slice"
+            : $"""
+                SELECT t.[Id], 0
+                FROM   [{name}] t
+                WHERE  t.[Sequence] >= @First AND t.[SliceId] = @Slice
+                  AND  NOT EXISTS (SELECT 1 FROM #All{index} a WHERE a.[Id] = t.[Id])
+                UNION ALL
+                SELECT o.[Id], CASE WHEN EXISTS (SELECT 1 FROM [{name}] t WHERE t.[Id] = o.[Id]) THEN 0 ELSE 1 END
+                FROM   #Open{index} o
+                """;
+
+        return $"""
+            DECLARE @First bigint = (
+                SELECT MIN(t.[Sequence]) FROM [{name}] t
+                WHERE  t.[Status] IN ({(int)IdempotencyStatus.InProgress}, {(int)IdempotencyStatus.Completed})
+                  AND  t.[CreatedAt] >= DATEADD(second, -{LongestInsert}, (SELECT MAX(StartedAt) FROM #Passes{index})));
+
+            INSERT INTO #Passes{index} VALUES (@Now);
+            TRUNCATE TABLE #Keys{index};
+
+            INSERT INTO #Keys{index} ([Id], IsDeleted)
+            {rows}
+            {FewProcessors}
+
+            {AddToList(_tables[index].Table, index, $"#Keys{index}", "s.IsDeleted = 0 AND")}
+
+            TRUNCATE TABLE #Open{index};
+
+            INSERT INTO #Open{index}
+            SELECT t.[Id] FROM [{name}] t
+            WHERE  t.[Status] = {(int)IdempotencyStatus.InProgress} AND t.[SliceId] = @Slice
+              AND  EXISTS (SELECT 1 FROM #All{index} a WHERE a.[Id] = t.[Id])
+            {FewProcessors}
             """;
     }
 
@@ -723,7 +802,8 @@ public sealed partial class SliceMover(
             SET XACT_ABORT ON;
             BEGIN TRANSACTION;
             {ShowHidden}
-            DELETE t FROM [{table.Name}] t INNER JOIN #Deleted d ON {onKey} WHERE {sliceOf} = @Slice;
+            DELETE t FROM #Deleted d INNER LOOP JOIN [{table.Name}] t WITH (FORCESEEK) ON {onKey}
+            WHERE  {sliceOf} = @Slice;
             {HideAgain}
             COMMIT TRANSACTION;
             """,
@@ -762,7 +842,8 @@ public sealed partial class SliceMover(
     private static string AddToList(CopiedTable table, int index, string from, string condition = "") => $"""
         INSERT INTO #All{index} ({CopiedTable.List(table.Key)})
         SELECT DISTINCT {CopiedTable.List(table.Key, "s")} FROM {from} s
-        WHERE  {condition} NOT EXISTS (SELECT 1 FROM #All{index} t WHERE {RowCopier.Same(table.Key)});
+        WHERE  {condition} NOT EXISTS (SELECT 1 FROM #All{index} t WHERE {RowCopier.Same(table.Key)})
+        {FewProcessors}
         """;
 
     /// <summary>Looks through the whole tables once for rows that are not on the lists.</summary>
@@ -828,7 +909,9 @@ public sealed partial class SliceMover(
                        {(table.Check == SliceCheck.Everything
                             ? $"CHECKSUM_AGG(BINARY_CHECKSUM({CopiedTable.List(table.Table.Columns, "t")}))"
                             : "0")} AS Total
-                FROM   #All{i} s INNER JOIN [{table.Table.Name}] t ON {RowCopier.Same(table.Table.Key)}
+                FROM   #All{i} s
+                       INNER LOOP JOIN [{table.Table.Name}] t WITH (FORCESEEK)
+                       ON {RowCopier.Same(table.Table.Key)}
                 """;
             }));
 
@@ -965,6 +1048,7 @@ public sealed partial class SliceMover(
             cancellationToken: cancellationToken)).ConfigureAwait(false)).ToHashSet(StringComparer.Ordinal);
 
         foreach (var name in _tables
+            .Where(table => table.IsTracked || !isOn)
             .Select(table => table.Table.Name)
             .Where(name => !always.Contains(name) || isOn)
             .Where(name => recorded.Contains(name) != isOn))

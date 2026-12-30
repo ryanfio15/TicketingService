@@ -155,6 +155,14 @@ public sealed class ShardControllerTests(DatabaseFixture fixture) : SplitOrderTe
         await BuyAsync(Away, quantity: 1);
         _clock.Advance(TimeSpan.FromMinutes(5));
 
+        // One that was begun long ago, as all are when the shard has too much to do.
+        await using (var shard = new SqlConnection(source.ConnectionString))
+        {
+            await shard.ExecuteAsync(
+                "UPDATE TOP (1) Orders SET CreatedAt = DATEADD(hour, -1, CreatedAt) WHERE dbo.SliceOf(Id) = @slice;",
+                new { slice });
+        }
+
         (await reader.ReadAsync(source, Token))[slice].OrdersPerSecond.ShouldBe(3 / 300.0, 0.0001);
         await reader.ReadAsync(target, Token);
 

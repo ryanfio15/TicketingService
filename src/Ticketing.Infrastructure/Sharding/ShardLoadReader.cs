@@ -72,7 +72,6 @@ public sealed class ShardLoadReader(IOptions<PlannerOptions> options, TimeProvid
         var history = _histories.GetOrAdd(shard, _ => new History());
 
         // Change tracking already lists the new orders, so nothing else has to be indexed or scanned.
-        // An event that was moved here brings old orders along, which are not new.
         var version = await connection.ExecuteScalarAsync<long?>(new CommandDefinition(
             "SELECT CHANGE_TRACKING_CURRENT_VERSION();",
             cancellationToken: cancellationToken)).ConfigureAwait(false)
@@ -82,12 +81,20 @@ public sealed class ShardLoadReader(IOptions<PlannerOptions> options, TimeProvid
         if (history.Last is { } last)
         {
             var counts = await connection.QueryAsync<(int Slice, int Orders)>(new CommandDefinition(
+                // An event that has just moved here brought old orders along. They cannot be told by their age:
+                // on a shard with too much to do, new ones are old too by the time they are saved.
                 """
-                SELECT   dbo.SliceOf(o.Id), COUNT(*)
-                FROM     CHANGETABLE(CHANGES dbo.Orders, @Since) c
-                         INNER JOIN Orders o ON o.Id = c.Id
-                WHERE    c.SYS_CHANGE_OPERATION = 'I' AND o.CreatedAt > @From
-                GROUP BY dbo.SliceOf(o.Id);
+                SELECT c.Id INTO #New
+                FROM   CHANGETABLE(CHANGES dbo.Orders, @Since) c WHERE c.SYS_CHANGE_OPERATION = 'I'
+                OPTION (MAXDOP 4);
+
+                SELECT n.Slice, COUNT(*)
+                FROM   (SELECT dbo.SliceOf(Id) AS Slice FROM #New) n
+                WHERE  NOT EXISTS (
+                           SELECT 1 FROM SliceOwnership o
+                           WHERE  o.SliceId = n.Slice
+                             AND  (o.State IN (N'Arriving', N'Moved') OR (o.Epoch > 1 AND o.ChangedAt >= @From)))
+                GROUP BY n.Slice;
                 """,
                 new { Since = last.Version, From = last.At },
                 commandTimeout: 60,

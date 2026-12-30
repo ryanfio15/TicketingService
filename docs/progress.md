@@ -86,7 +86,14 @@ orders/s needs. Section 12 lists the decisions still open.
         `Ticketing.Controller` adds databases before big sales open, evens them out, and empties quiet ones. Publishing
         a product can say how many orders per second to expect. Not built: adding databases because commits are slow
         or the data outgrows the memory.
-  - [ ] **5. The same on FABRIC, with the load test.**
+  - [x] **5. The same on FABRIC, with the load test (2026-12-30)**
+        ([ADR 0027](design/adr/0027-one-sql-server-per-shard-on-kubernetes.md), `tests/load/README.md`). Every
+        database is a SQL Server of its own that the controller starts on Kubernetes. Events moved while they sold, with
+        no order lost, nothing oversold and at most 4.4 s of waiting. Fixed on the way: moves slowed all orders down;
+        the worker's sweep of lapsed holds locked many events at once and stopped their sale for seconds; the controller
+        counted almost no orders on an overloaded database.
+        Open: a move rarely finishes on a database that is already overloaded, and the sweep fix was not measured again on
+        a database with 370,000 orders, where orders were also slow without the worker.
 
 ### M6 progress
 

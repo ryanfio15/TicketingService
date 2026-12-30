@@ -15,6 +15,7 @@ hold statement, the idempotency index) exist precisely to survive being run twic
 | `order-commit.js` | Order commit latency | p95 < 300 ms, excluding the provider |
 | `redemption-scan.js` | Validation scan latency | p95 < 100 ms |
 | `oversell.js` | Oversold units | exactly 0 |
+| `order-move.js` | Orders while events move between databases | p95 < 300 ms, none failed |
 
 ## Running them
 
@@ -260,6 +261,43 @@ record. That is an expected state: the buyer has no payment details, and the hol
   under 1,500.
 - **Turn off Ubuntu's daily updates on test servers.** They kept the database disks busy for half an hour, and orders
   took seconds. That run was thrown away and repeated.
+
+### Moving events while they sell
+
+CERN site, 2026-12-30, `order-move.js`. 12 events start in one database, and the shard controller does the rest. Four API
+servers, up to four databases, all 16 cores each. The first database's server also holds the reporting database.
+The controller's waiting times were shortened: it looked every 10 seconds, measured over 1 minute, let an event move
+again after 5 minutes, and emptied a database after 3 quiet minutes.
+
+**Each database rated at 250 orders/s,** which makes the controller act at 175:
+
+| Orders/s | p95 | Databases at the end | Moves finished | Longest wait for buyers |
+| --- | --- | --- | --- | --- |
+| 200 for 4 min | 77 ms | 2 | 2 | 1.8 s |
+| 300 for 4 min | 105 ms | 2 | 4 | 2.6 s |
+| 400 for 5 min | 1.0 s | 3 | 2 | 3.7 s |
+| 500 for 4 min | 9.9 s | 4 | 2 of 3 | 3.4 s |
+
+Ten of these eleven moves succeeded the first time. The other one, away from the busiest database at 500/s, took four
+attempts and finished after the load had stopped.
+
+**Rated at 400,** it acted at 280. That was too late: at 400/s p95 was 0.2, 4.1 and 5.3 s in three runs, from 450/s on it
+was 9 to 52 s, and moves failed or did not finish until the load stopped.
+
+- **No order was lost.** In four runs, 1,378,743 orders were accepted and exactly as many were in the databases
+  afterwards, also after the databases were emptied again. Nothing was oversold and every counter was right.
+- **Buyers waited 1.7 to 4.4 s** in every move that finished. One that would take over 5 s is undone and tried again.
+- **The whole life of a database worked:** started, filled, emptied, backed up and restored as a test, then deleted once
+  it was approved. Old copies stay for 7 days; for the test they were made to look 8 days old.
+- **Not measured:** how fast four databases are once the events are spread and nothing moves any more.
+
+What the test found, none of it visible in small tests:
+
+- Change tracking on idempotency records made all orders wait for one page: p95 10 s during a move. Without: 124 ms.
+- The worker's sweep of lapsed holds changed up to 500 of them in one transaction, and kept every event's stock
+  locked until the last was done. Orders waited 12 s behind it. It now does one stock pool at a time.
+- With about 370,000 orders in the first database, 300 orders/s had a p95 of 61 s with the worker and 7.4 s without
+  it. The sweep was part of that. What the rest is, and how it is since the fix, is not known.
 
 ## What these scripts deliberately do not do
 

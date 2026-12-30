@@ -41,6 +41,11 @@ program doing it is stopped halfway.
 - Measured on a laptop: an event with 100,000 orders moved in 84 seconds, and buyers waited 3.1 of them. The comparison
   took 1.9, and grows with the event. An event too big to compare in time does not move; it is split instead
   (design section 6).
+- **Idempotency records are not recorded by change tracking** (changed 2026-12-30, after the load test). Every request
+  writes them, and the list of changes puts them all on one page: orders took 10 seconds during a move. The mover looks
+  for new records by their number instead, and looks again at those that were unfinished.
+- **The mover looks rows up one by one, by their key.** Left to itself, SQL Server read whole tables for every batch,
+  which no small test showed.
 - Messages that are marked as sent during the last moment of a move are sent again by the new database.
 
 ## Alternatives
