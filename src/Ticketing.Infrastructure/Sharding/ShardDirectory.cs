@@ -26,8 +26,6 @@ public sealed class ShardDirectory(ShardCatalog catalog, TimeProvider timeProvid
     /// <summary>How long a request waits for a move before it is refused.</summary>
     private static readonly TimeSpan LongestWait = TimeSpan.FromSeconds(10);
 
-    private static readonly TimeSpan RememberedFor = TimeSpan.FromSeconds(5);
-
     private static readonly TimeSpan BetweenLooks = TimeSpan.FromMilliseconds(50);
 
     // Picks the shard with the fewest slices. Two events created at the same moment may count the same
@@ -43,6 +41,8 @@ public sealed class ShardDirectory(ShardCatalog catalog, TimeProvider timeProvid
     private readonly ConcurrentDictionary<int, Known> _known = new();
 
     private readonly ConcurrentDictionary<int, Lazy<Task<Shard?>>> _looking = new();
+
+    private readonly ConcurrentDictionary<(int Slice, string Shard), (bool IsHere, long At)> _here = new();
 
     /// <summary>
     /// Finds the shard that may sell a slice, and waits while the slice is moving.
@@ -71,36 +71,39 @@ public sealed class ShardDirectory(ShardCatalog catalog, TimeProvider timeProvid
             .ConfigureAwait(false);
     }
 
-    /// <summary>Finds where a slice is, without waiting for a move or asking the shard.</summary>
+    /// <summary>Whether a shard has a slice, asking only that shard.</summary>
+    /// <param name="shard">The shard.</param>
     /// <param name="slice">The slice number.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
-    /// <returns>
-    /// The shard, or <see langword="null"/> when no such slice was ever created. It may be a few seconds
-    /// old; <see cref="SliceGuard"/> stops a write based on an old answer.
-    /// </returns>
-    public async Task<Shard?> FindAsync(int slice, CancellationToken cancellationToken)
+    /// <returns>True when its rows are there. They cannot be written while the slice is frozen.</returns>
+    public async Task<bool> IsOnAsync(Shard shard, int slice, CancellationToken cancellationToken)
     {
         if (slice == RoutedId.First || !catalog.IsSharded)
         {
-            return catalog.Control;
+            return shard.IsControl;
         }
 
-        var isKnown = _known.TryGetValue(slice, out var known);
-
-        if (isKnown && !HasPassed(RememberedFor, known!.ReadAt))
+        if (_here.TryGetValue((slice, shard.Name), out var last) && !HasPassed(ConfirmedFor, last.At))
         {
-            return known.Shard;
+            return last.IsHere;
         }
 
-        try
+        await using var connection = new SqlConnection(shard.ConnectionString);
+
+        var state = await connection.ExecuteScalarAsync<string?>(new CommandDefinition(
+            "SELECT State FROM SliceOwnership WHERE SliceId = @Slice;",
+            new { Slice = slice },
+            cancellationToken: cancellationToken)).ConfigureAwait(false);
+
+        var isHere = state is nameof(SliceState.Owned) or nameof(SliceState.Closing) or nameof(SliceState.Frozen);
+
+        // As with the directory, made-up slices are not remembered.
+        if (state is not null || _known.ContainsKey(slice))
         {
-            return await ReadAsync(slice, cancellationToken).ConfigureAwait(false);
+            _here[(slice, shard.Name)] = (isHere, Now());
         }
-        catch (SqlException) when (isKnown)
-        {
-            // The control database is down. Sales go on with what is remembered.
-            return known!.Shard;
-        }
+
+        return isHere;
     }
 
     /// <summary>Creates a slice for a new event on the shard with the fewest.</summary>
@@ -206,7 +209,7 @@ public sealed class ShardDirectory(ShardCatalog catalog, TimeProvider timeProvid
         }
 
         var shard = catalog.Get(name);
-        _known[slice] = new Known(shard, Now(), null);
+        _known[slice] = new Known(shard, null);
 
         return shard;
     }
@@ -232,7 +235,7 @@ public sealed class ShardDirectory(ShardCatalog catalog, TimeProvider timeProvid
         }
     }
 
-    private void Confirm(int slice, Shard shard) => _known[slice] = new Known(shard, Now(), Now());
+    private void Confirm(int slice, Shard shard) => _known[slice] = new Known(shard, Now());
 
     // Real time, not the injected clock: this is about how fast other processes find out, and a test that
     // stops the clock must not stop that.
@@ -241,5 +244,5 @@ public sealed class ShardDirectory(ShardCatalog catalog, TimeProvider timeProvid
     private static bool HasPassed(TimeSpan time, long? since) =>
         since is not { } at || TimeProvider.System.GetElapsedTime(at) > time;
 
-    private sealed record Known(Shard Shard, long ReadAt, long? ConfirmedAt);
+    private sealed record Known(Shard Shard, long? ConfirmedAt);
 }

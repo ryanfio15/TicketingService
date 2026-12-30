@@ -75,19 +75,11 @@ internal sealed class ShardRouter(
     }
 
     /// <inheritdoc />
-    public async Task<bool> IsHereAsync(Guid id, CancellationToken cancellationToken)
-    {
-        if (!catalog.IsSharded)
-        {
-            return true;
-        }
-
-        var shard = await directory
-            .FindAsync(RoutedId.SliceOf(id), cancellationToken)
+    public async Task<bool> IsHereAsync(Guid id, CancellationToken cancellationToken) =>
+        !catalog.IsSharded
+        || await directory
+            .IsOnAsync(session.Current, RoutedId.SliceOf(id), cancellationToken)
             .ConfigureAwait(false);
-
-        return (shard ?? catalog.Control) == session.Current;
-    }
 
     /// <inheritdoc />
     public async Task<int> PlaceNewSliceAsync(CancellationToken cancellationToken)
