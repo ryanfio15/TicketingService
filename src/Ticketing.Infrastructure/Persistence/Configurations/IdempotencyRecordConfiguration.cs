@@ -9,6 +9,7 @@ internal sealed class IdempotencyRecordConfiguration : IEntityTypeConfiguration<
     public void Configure(EntityTypeBuilder<IdempotencyRecord> builder)
     {
         builder.ToTable("IdempotencyRecords");
+        TableShapes.SliceColumn(builder);
 
         // The database splits this table into 16 partitions, which this model cannot express. A
         // migration that rebuilds its clustered index has to keep them (ADR 0016).

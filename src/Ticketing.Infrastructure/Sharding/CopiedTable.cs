@@ -25,7 +25,9 @@ internal sealed record CopiedTable(
         return new CopiedTable(
             table.Name,
             [.. entity.GetProperties()
-                .Where(property => property.ValueGenerated == ValueGenerated.Never || property.IsKey())
+                .Where(property => property.ValueGenerated == ValueGenerated.Never
+                    || property.IsKey()
+                    || property.Name == SliceMap.Column)
                 .Select(property => property.GetColumnName(table)!)],
             [.. entity.FindPrimaryKey()!.Properties.Select(property => property.GetColumnName(table)!)]);
     }

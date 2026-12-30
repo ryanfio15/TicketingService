@@ -1,5 +1,7 @@
 using Microsoft.AspNetCore.Diagnostics;
+using Ticketing.Domain.Sharding;
 using Ticketing.Infrastructure.Persistence;
+using Ticketing.Infrastructure.Sharding;
 
 namespace Ticketing.Api.Errors;
 
@@ -41,6 +43,25 @@ internal sealed partial class GlobalExceptionHandler(ILogger<GlobalExceptionHand
             await httpContext.Response
                 .WriteAsJsonAsync(
                     conflict,
+                    options: null,
+                    contentType: "application/problem+json",
+                    cancellationToken)
+                .ConfigureAwait(false);
+
+            return true;
+        }
+
+        // Only for a request that was already running when the event's move began. New ones wait for it.
+        if (SliceMovingException.IsCauseOf(exception))
+        {
+            var moving = ProblemDetailsBuilder.FromError(SliceErrors.Moving, httpContext);
+
+            httpContext.Response.StatusCode = moving.Status!.Value;
+            httpContext.Response.Headers.RetryAfter = "5";
+
+            await httpContext.Response
+                .WriteAsJsonAsync(
+                    moving,
                     options: null,
                     contentType: "application/problem+json",
                     cancellationToken)

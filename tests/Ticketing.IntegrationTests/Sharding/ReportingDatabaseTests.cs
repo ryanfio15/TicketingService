@@ -258,7 +258,7 @@ public sealed class ReportingDatabaseTests(DatabaseFixture fixture) : SplitOrder
             await using var connection = new SqlConnection(Shards[Home.Shard]);
             await connection.OpenAsync(Token);
 
-            for (var i = 0; i < 250; i++)
+            for (var i = 0; i < 500; i++)
             {
                 await connection.ExecuteAsync(
                     """
@@ -281,7 +281,7 @@ public sealed class ReportingDatabaseTests(DatabaseFixture fixture) : SplitOrder
         await using var reporting = new SqlConnection(Reporting);
         (await reporting.ExecuteScalarAsync<int>(
             "SELECT COUNT(*) FROM Redemptions WHERE OrganizationId = @OrganizationId AND Gate = 'done';",
-            new { Tenant.OrganizationId })).ShouldBe(4_000);
+            new { Tenant.OrganizationId })).ShouldBe(8_000);
     }
 
     [Fact]

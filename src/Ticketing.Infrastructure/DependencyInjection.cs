@@ -83,8 +83,11 @@ public static class DependencyInjection
 
             if (shards.IsSharded)
             {
-                options.AddInterceptors(new ShardConnectionInterceptor(
-                    serviceProvider.GetRequiredService<ShardSession>()));
+                var session = serviceProvider.GetRequiredService<ShardSession>();
+
+                options.AddInterceptors(
+                    new ShardConnectionInterceptor(session),
+                    new SliceGuardInterceptor(session));
             }
         });
 

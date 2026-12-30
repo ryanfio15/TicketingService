@@ -11,6 +11,7 @@ internal sealed class WebhookDeliveryConfiguration : IEntityTypeConfiguration<We
         ArgumentNullException.ThrowIfNull(builder);
 
         builder.ToTable("WebhookDeliveries");
+        TableShapes.SliceColumn(builder);
 
         // Insert-heavy: one row per subscriber per event, so ADR 0001's second shape — a
         // nonclustered GUID key with a BIGINT IDENTITY carrying the clustered index.

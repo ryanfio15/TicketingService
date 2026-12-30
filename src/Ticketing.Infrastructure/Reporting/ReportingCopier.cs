@@ -263,6 +263,17 @@ public sealed partial class ReportingCopier(
         var root = CopiedTable.For(context.Model, table.Entity);
         var where = table.Filter is null ? string.Empty : $"WHERE {table.Filter}";
 
+        // Without a condition the ids are enough. Reading the rows here as well, only to see that they are
+        // still there, made the copy wait for every transaction that was writing.
+        var changes = table.Filter is null
+            ? $"SELECT c.Id FROM CHANGETABLE(CHANGES [{root.Name}], @Since) c WHERE c.SYS_CHANGE_OPERATION <> 'D'"
+            : $"""
+                SELECT t.Id
+                FROM   CHANGETABLE(CHANGES [{root.Name}], @Since) c
+                       INNER JOIN [{root.Name}] t ON t.Id = c.Id
+                {where}
+                """;
+
         await source.ExecuteAsync(new CommandDefinition(
             """
             DROP TABLE IF EXISTS #Changed;
@@ -279,10 +290,7 @@ public sealed partial class ReportingCopier(
                         """
                     : $"""
                         INSERT INTO #Changed (Id)
-                        SELECT t.Id
-                        FROM   CHANGETABLE(CHANGES [{root.Name}], @Since) c
-                               INNER JOIN [{root.Name}] t ON t.Id = c.Id
-                        {where}
+                        {changes}
                         {(table.AlsoChanged is null ? string.Empty : $"UNION {table.AlsoChanged}")};
                         SELECT COUNT_BIG(*) FROM #Changed;
                         """,
@@ -334,8 +342,13 @@ public sealed partial class ReportingCopier(
         await using (var read = source.CreateCommand())
         {
 #pragma warning disable CA2100 // Every name comes from the EF Core model or this file, never from input.
-            read.CommandText =
-                $"SELECT {CopiedTable.List(table.Columns, "t")} FROM [{table.Name}] t WHERE {condition};";
+            // FORCESEEK, because every condition is on an index. With the row filter for moved slices the
+            // server otherwise prefers to read the whole table, and waits for whoever is writing to it.
+            read.CommandText = $"""
+                SELECT {CopiedTable.List(table.Columns, "t")}
+                FROM   [{table.Name}] t WITH (FORCESEEK)
+                WHERE  {condition};
+                """;
 #pragma warning restore CA2100
             read.CommandTimeout = 0;
             read.Parameters.Add("@From", SqlDbType.BigInt).Value = from;

@@ -72,6 +72,13 @@ public sealed class SplitExchangeTests(DatabaseFixture fixture) : SplitOrderTest
     [Fact]
     public async Task Exchange_IntoACheaperTicketKilledAtEveryPoint_StillEndsCorrect()
     {
+        // One is sold for every point, and there are more than a hundred.
+        await using (var there = On(Away.Shard))
+        {
+            await there.InventoryPools.Where(p => p.SlotId == Away.SlotId).ExecuteUpdateAsync(
+                set => set.SetProperty(p => p.Capacity, 1_000), Token);
+        }
+
         await SetAwayPriceAsync(10m);
 
         await AtEveryPointAsync(async (point, because) =>

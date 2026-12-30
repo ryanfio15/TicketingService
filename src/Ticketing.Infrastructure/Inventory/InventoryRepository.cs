@@ -6,6 +6,7 @@ using Ticketing.Application.Inventory;
 using Ticketing.Domain.Auditing;
 using Ticketing.Domain.Inventory;
 using Ticketing.Infrastructure.Persistence;
+using Ticketing.Infrastructure.Sharding;
 
 namespace Ticketing.Infrastructure.Inventory;
 
@@ -49,13 +50,15 @@ internal sealed class InventoryRepository(
     /// of holds a second they queued there. The columns on the right of <c>SET</c> are the values
     /// from before the update, so the new quantity is subtracted.
     /// </remarks>
-    private const string PlaceHoldSql = """
+    private const string PlaceHoldSql = $"""
         SET NOCOUNT ON;
         SET XACT_ABORT ON;
 
         DECLARE @Remaining int;
 
         BEGIN TRANSACTION;
+
+        {SliceGuard.Require}
 
         UPDATE InventoryPools
         SET    Held = Held + @Quantity,
@@ -99,8 +102,15 @@ internal sealed class InventoryRepository(
     /// through the hold the units were sold from. Matching on the slot would credit every pool
     /// the slot has, the shared one and each channel's allotment, for a single ticket.
     /// </remarks>
-    private const string ReturnSoldUnitsSql = """
+    private const string ReturnSoldUnitsSql = $"""
         SET NOCOUNT ON;
+        SET XACT_ABORT ON;
+
+        DECLARE @Changed int;
+
+        BEGIN TRANSACTION;
+
+        {SliceGuard.Require}
 
         UPDATE p
         SET    Sold = p.Sold - @Quantity
@@ -110,16 +120,22 @@ internal sealed class InventoryRepository(
           AND  p.OrganizationId = @OrganizationId
           AND  p.Sold >= @Quantity;
 
-        SELECT @@ROWCOUNT;
+        SET @Changed = @@ROWCOUNT;
+
+        COMMIT TRANSACTION;
+
+        SELECT @Changed;
         """;
 
-    private const string ReleaseHoldSql = """
+    private const string ReleaseHoldSql = $"""
         SET NOCOUNT ON;
         SET XACT_ABORT ON;
 
         DECLARE @Ended TABLE (PoolId uniqueidentifier NOT NULL, Quantity int NOT NULL);
 
         BEGIN TRANSACTION;
+
+        {SliceGuard.Require}
 
         UPDATE Holds
         SET    Status = 'Released'
@@ -147,7 +163,7 @@ internal sealed class InventoryRepository(
     /// cannot convert (spec section 6). Held and Sold move in the same statement: doing them
     /// separately would briefly double-count the units and could trip CK_Inventory_Bounds.
     /// </remarks>
-    private const string ConvertHoldSql = """
+    private const string ConvertHoldSql = $"""
         SET NOCOUNT ON;
         SET XACT_ABORT ON;
 
@@ -155,6 +171,8 @@ internal sealed class InventoryRepository(
         DECLARE @Quantity int;
 
         BEGIN TRANSACTION;
+
+        {SliceGuard.Require}
 
         UPDATE Holds
         SET    Status = 'Converted',
@@ -179,8 +197,15 @@ internal sealed class InventoryRepository(
         """;
 
     /// <summary>Extends a hold once. Touches no counters: the units were already held.</summary>
-    private const string ExtendHoldSql = """
+    private const string ExtendHoldSql = $"""
         SET NOCOUNT ON;
+        SET XACT_ABORT ON;
+
+        DECLARE @Changed int;
+
+        BEGIN TRANSACTION;
+
+        {SliceGuard.Require}
 
         UPDATE Holds
         SET    ExpiresAt = @ExpiresAt,
@@ -191,7 +216,11 @@ internal sealed class InventoryRepository(
           AND  ExpiresAt > @AsOf
           AND  ExtendedAt IS NULL;
 
-        SELECT @@ROWCOUNT;
+        SET @Changed = @@ROWCOUNT;
+
+        COMMIT TRANSACTION;
+
+        SELECT @Changed;
         """;
 
     /// <summary>
@@ -207,13 +236,15 @@ internal sealed class InventoryRepository(
     /// without the GROUP BY, a join with two holds against the same pool would apply only one of
     /// them and silently strand the other's units.
     /// </remarks>
-    private const string ExpireHoldsSql = """
+    private const string ExpireHoldsSql = $"""
         SET NOCOUNT ON;
         SET XACT_ABORT ON;
 
         DECLARE @Expired TABLE (PoolId uniqueidentifier NOT NULL, Quantity int NOT NULL);
 
         BEGIN TRANSACTION;
+
+        {SliceGuard.SkipWhileFrozen}
 
         UPDATE TOP (@BatchSize) Holds
         SET    Status = 'Expired'
@@ -253,13 +284,15 @@ internal sealed class InventoryRepository(
     /// When the update is refused, the second SELECT reports the current counters instead, so the
     /// caller can tell the admin how many units are already committed rather than just "no".
     /// </remarks>
-    private const string SetCapacitySql = """
+    private const string SetCapacitySql = $"""
         SET NOCOUNT ON;
         SET XACT_ABORT ON;
 
         DECLARE @Updated TABLE (Capacity int NOT NULL, Held int NOT NULL, Sold int NOT NULL);
 
         BEGIN TRANSACTION;
+
+        {SliceGuard.Require}
 
         UPDATE InventoryPools
         SET    Capacity = @Capacity
@@ -272,10 +305,11 @@ internal sealed class InventoryRepository(
         IF EXISTS (SELECT 1 FROM @Updated)
         BEGIN
             INSERT INTO AuditEntries
-                (Id, OrganizationId, ActorId, EntityName, EntityId, Action, Before, After, At)
+                (Id, OrganizationId, ActorId, EntityName, EntityId, Action, Before, After, At,
+                 SliceId)
             VALUES
                 (@AuditId, @OrganizationId, @ActorId, @EntityName, @EntityId, @Action,
-                 @Before, @After, @At);
+                 @Before, @After, @At, @Slice);
         END
 
         COMMIT TRANSACTION;
@@ -311,7 +345,7 @@ internal sealed class InventoryRepository(
     /// If either side fails its condition, nothing is written and the result reports which.
     /// </para>
     /// </remarks>
-    private const string SetAllotmentSql = """
+    private const string SetAllotmentSql = $"""
         SET NOCOUNT ON;
         SET XACT_ABORT ON;
 
@@ -319,6 +353,8 @@ internal sealed class InventoryRepository(
         DECLARE @AllotmentOk bit = 0;
 
         BEGIN TRANSACTION;
+
+        {SliceGuard.Require}
 
         -- The current size is read *inside* the transaction, under UPDLOCK and HOLDLOCK, and the
         -- delta is computed from it here rather than by the client.
@@ -405,7 +441,7 @@ internal sealed class InventoryRepository(
     /// Cross-tenant, like the expiry sweep, and for the same reason: a release time is not
     /// anybody's request.
     /// </remarks>
-    private const string ReleaseAllotmentsSql = """
+    private const string ReleaseAllotmentsSql = $"""
         SET NOCOUNT ON;
         SET XACT_ABORT ON;
 
@@ -415,6 +451,8 @@ internal sealed class InventoryRepository(
             Units int NOT NULL);
 
         BEGIN TRANSACTION;
+
+        {SliceGuard.SkipWhileFrozen}
 
         UPDATE TOP (@BatchSize) InventoryPools
         SET    Capacity = Held + Sold,
@@ -473,6 +511,7 @@ internal sealed class InventoryRepository(
                 PlaceHoldSql,
                 new
                 {
+                    Slice = SliceGuard.SliceOf(hold.Id),
                     HoldId = hold.Id,
                     OrganizationId = tenantContext.OrganizationId,
                     PoolId = hold.PoolId,
@@ -507,6 +546,7 @@ internal sealed class InventoryRepository(
                 ReleaseHoldSql,
                 new
                 {
+                    Slice = SliceGuard.SliceOf(holdId),
                     HoldId = holdId,
                     OrganizationId = organizationId,
                 },
@@ -530,6 +570,7 @@ internal sealed class InventoryRepository(
                 ConvertHoldSql,
                 new
                 {
+                    Slice = SliceGuard.SliceOf(holdId),
                     HoldId = holdId,
                     OrganizationId = organizationId,
                     AsOf = asOf,
@@ -554,6 +595,7 @@ internal sealed class InventoryRepository(
                 ExtendHoldSql,
                 new
                 {
+                    Slice = SliceGuard.SliceOf(holdId),
                     HoldId = holdId,
                     OrganizationId = tenantContext.OrganizationId,
                     ExpiresAt = expiresAt,
@@ -598,6 +640,7 @@ internal sealed class InventoryRepository(
                 SetAllotmentSql,
                 new
                 {
+                    Slice = SliceGuard.SliceOf(slotId),
                     PoolId = poolId,
                     OrganizationId = tenantContext.OrganizationId,
                     SlotId = slotId,
@@ -647,6 +690,7 @@ internal sealed class InventoryRepository(
                 ReturnSoldUnitsSql,
                 new
                 {
+                    Slice = SliceGuard.SliceOf(holdId),
                     HoldId = holdId,
                     OrganizationId = organizationId,
                     Quantity = quantity,
@@ -689,6 +733,7 @@ internal sealed class InventoryRepository(
                 SetCapacitySql,
                 new
                 {
+                    Slice = SliceGuard.SliceOf(poolId),
                     PoolId = poolId,
                     OrganizationId = tenantContext.OrganizationId,
                     Capacity = capacity,
@@ -734,7 +779,13 @@ internal sealed class InventoryRepository(
         CancellationToken cancellationToken) =>
         await RunInTransactionAsync(
             ConvertHoldSql,
-            new { HoldId = holdId, OrganizationId = organizationId, AsOf = asOf },
+            new
+            {
+                Slice = SliceGuard.SliceOf(holdId),
+                HoldId = holdId,
+                OrganizationId = organizationId,
+                AsOf = asOf,
+            },
             cancellationToken).ConfigureAwait(false) == 1;
 
     /// <inheritdoc />
@@ -744,7 +795,12 @@ internal sealed class InventoryRepository(
         CancellationToken cancellationToken) =>
         await RunInTransactionAsync(
             ReleaseHoldSql,
-            new { HoldId = holdId, OrganizationId = organizationId },
+            new
+            {
+                Slice = SliceGuard.SliceOf(holdId),
+                HoldId = holdId,
+                OrganizationId = organizationId,
+            },
             cancellationToken).ConfigureAwait(false) == 1;
 
     /// <inheritdoc />
@@ -756,7 +812,13 @@ internal sealed class InventoryRepository(
         quantity > 0
         && await RunInTransactionAsync(
             ReturnSoldUnitsSql,
-            new { HoldId = holdId, OrganizationId = organizationId, Quantity = quantity },
+            new
+            {
+                Slice = SliceGuard.SliceOf(holdId),
+                HoldId = holdId,
+                OrganizationId = organizationId,
+                Quantity = quantity,
+            },
             cancellationToken).ConfigureAwait(false) == 1;
 
     /// <remarks>

@@ -26,10 +26,11 @@ internal sealed class ShardRouter(
         }
 
         var shard = await directory
-            .FindAsync(RoutedId.SliceOf(id), cancellationToken)
+            .FindOwnerAsync(RoutedId.SliceOf(id), cancellationToken)
             .ConfigureAwait(false);
 
-        MoveTo(shard ?? catalog.Control);
+        // An id nobody issued has no slice. The control database answers that it does not exist.
+        MoveTo(shard ?? catalog.Control, shard is null ? null : RoutedId.SliceOf(id));
     }
 
     /// <inheritdoc />
@@ -93,15 +94,17 @@ internal sealed class ShardRouter(
     {
         var (slice, shard) = await directory.PlaceAsync(cancellationToken).ConfigureAwait(false);
 
-        MoveTo(shard);
+        MoveTo(shard, slice);
 
         return slice;
     }
 
-    private void MoveTo(Shard shard)
+    private void MoveTo(Shard shard, int? slice = null)
     {
         if (shard == session.Current)
         {
+            session.Use(shard, slice);
+
             return;
         }
 
@@ -112,6 +115,6 @@ internal sealed class ShardRouter(
                 $"Cannot move from shard '{session.Current}' to '{shard}' with unsaved changes.");
         }
 
-        session.Use(shard);
+        session.Use(shard, slice);
     }
 }
