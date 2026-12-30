@@ -342,7 +342,7 @@ Each step ends with a test, and the next one starts only if it passes.
 | 2. Kubernetes (**done**) | API, worker and one shard, with API pods scaling | FABRIC | Phase 1 load tests give the same results |
 | 3. Measure (**done**) | 1, 2 and 4 shards, **each on its own server** | FABRIC | Each added shard gives at least 80% of the first one's rate, or we know what stops it |
 | 4. Orders across shards | Section 7 and the reporting database | Laptop | A process killed at any point of a two-shard order still ends correct |
-| 5. Mover and controller | Section 5 | Laptop, then FABRIC | A slice moves during a load test with 0 lost orders, 0 oversold and under 5 s pause. A shard is added, filled, drained and archived without help |
+| 5. Mover and controller (**done**) | Section 5 | Laptop, then FABRIC | A slice moves during a load test with 0 lost orders, 0 oversold and under 5 s pause. A shard is added, filled, drained and archived without help |
 | 6. Popular events | Section 6 | Laptop, then FABRIC | A sold-out event under a rush sells exactly its stock |
 | 7. Write-up | What 10,000 orders/s needs at each layer, from the measurements | | Every figure in section 2 is measured or marked as an estimate |
 
@@ -351,6 +351,11 @@ within the 300 ms target. At full speed, four did 91% of four times one. Every r
 control database about the user; remembering the answer for a minute raised four shards to 900/s. With all 16
 cores per database, the API servers are the limit: about 280 orders/s for each 8-core server, so about 36 of them
 for 10,000/s (checkout only, extrapolated from five). Details are in [`tests/load/README.md`](../../tests/load/README.md).
+
+**Step 5 result (2026-12-30).** On FABRIC the controller started three more SQL Servers and spread 12 events over them
+while they sold. Eleven moves made buyers wait 1.7 to 3.7 s, no order was lost and nothing oversold. An emptied database was
+backed up and then deleted after approval. It only works before a database is overloaded, so the calendar has to act
+early. Orders were within the 300 ms target up to 300/s, and not while events moved at 400 and 500/s.
 
 **Laptop.** Docker has about 4 GB, enough for one SQL Server holding ten or more small databases. That tests
 the logic. It says nothing about speed, because the shards share one machine.
@@ -371,7 +376,7 @@ as the servers allow.
 | 1 | What is 10,000/s for? | **Agreed:** a learning target, measured with 1, 2 and 4 shards |
 | 2 | Which database? | **Agreed:** SQL Server 2022, Developer edition |
 | 3 | How far is one popular event split? | Open. Recommended: at most 8 slices, with a waiting room |
-| 4 | May the controller delete shards by itself? | Open. Recommended: everything automatic except the final deletion, at first |
+| 4 | May the controller delete shards by itself? | **Agreed:** everything automatic except the final deletion, at first |
 | 5 | Refund one event if it is lost from a mixed cart? | **Agreed:** yes, and keep the rest of the order |
 | 6 | Is a minute's delay acceptable when disabling a user? | **Agreed:** yes |
 
