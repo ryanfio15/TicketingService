@@ -11,15 +11,20 @@ Stopped on 2026-12-30. Phase 2 step 5 is built and merged (PRs #30 to #34), with
 
 1. **Fix: emptying a database can get stuck.** With about 300,000 orders in the target database, moves to it run out of
    time while the two copies are compared, and the controller tries forever (`tests/load/README.md`, "Moving events while
-   they sell"). Two parts:
-   - Find out why SQL Server keeps only about 1 GB of data in memory there, although it may use 6.5. The same thing may
-     explain why orders are slow in a database with 370,000 of them.
-   - Make the comparison cheaper inside the pause (`SliceMover.CompareAsync`), for example by comparing what no longer
-     changes before the pause. And let the controller wait longer after each failed move, and say that it needs help.
+   they sell"). Two parts, **one of them done 2026-12-30** (branch `fix/stuck-drain`):
+   - [x] **The comparison no longer runs whole inside the pause.** It runs once before it, where it may take as long as
+         it likes, and the pause compares only what was copied after that. A failed move also waits twice as long before
+         each further attempt. ADR 0024 records both, and the window the pause can no longer see: a target row damaged
+         after the first comparison that then never changes. **Not measured on a server** — only the suite proves it,
+         which is what the M4 Stripe run and the step 5 load test both showed is not the same thing.
+   - [ ] Find out why SQL Server keeps only about 1 GB of data in memory there, although it may use 6.5. The same thing may
+         explain why orders are slow in a database with 370,000 of them. **Needs a server**, which is why it is still open.
 2. **Measure again:** 300,000 or more orders in one database, with the worker running, and four databases once
-   all events have moved.
+   all events have moved. **This is now also what proves the fix above**: a move back into a database of that size has to
+   finish, and the pause has to stay under 5 s.
 3. **Step 6, splitting a very popular event** (`docs/design/phase2-scale-out.md` section 6). Write the plan first.
    **To decide before it:** at most 8 parts per event, with a waiting room? That is the recommendation.
+
 
 **Also open:** an exchange that is killed at the wrong moment leaves units counted as sold without a ticket (step 5,
 part 2 below). For step 5, parts 3 and 4 were not tested with `TICKETING_TEST_SHARDED=1`, and part 5 only with a sample.
@@ -123,7 +128,7 @@ orders/s needs. Section 12 lists the decisions still open.
         no order lost, nothing oversold and at most 4.4 s of waiting. Fixed on the way: moves slowed all orders down;
         the worker's sweep of lapsed holds locked many events at once and stopped their sale for seconds; the controller
         counted almost no orders on an overloaded database.
-        **Open: emptying a database can get stuck** (see "Resume here").
+        **Emptying a database could get stuck; fixed in code 2026-12-30, not yet measured** (see "Resume here").
         Also open: a move rarely finishes on a database that is already overloaded, and the sweep fix was not measured again on
         a database with 370,000 orders, where orders were also slow without the worker.
 
