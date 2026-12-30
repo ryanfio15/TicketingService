@@ -553,6 +553,16 @@ $env:ConnectionStrings__Reporting = "<connection string>"
   exchanging its tickets then takes a few steps, which the worker finishes if one is interrupted.
 - A refund or exchange that is still being finished answers `409 REFUND_IN_PROGRESS` or `409 EXCHANGE_IN_PROGRESS`.
 
+Databases can also come and go while everything runs. For that, set one pattern in the API and the worker instead
+of a setting per database, and `ConnectionStrings:Reporting`:
+
+```powershell
+$env:ShardPool__ConnectionPattern = "Server=localhost,1433;Database=Ticketing_{name};User Id=<user>;Password=<password>;TrustServerCertificate=True"
+```
+
+The names are in the `Shards` table of the first database
+([ADR 0025](docs/design/adr/0025-databases-come-and-go.md)). Nothing fills that table by itself yet.
+
 See [ADR 0017](docs/design/adr/0017-ids-name-their-slice-and-events-live-on-shards.md) and
 [ADR 0021](docs/design/adr/0021-lists-and-reports-read-a-copy-of-every-shard.md).
 
