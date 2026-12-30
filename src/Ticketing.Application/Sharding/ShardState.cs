@@ -1,4 +1,4 @@
-namespace Ticketing.Infrastructure.Sharding;
+namespace Ticketing.Application.Sharding;
 
 /// <summary>Where a shard is in its life (docs/design/phase2-scale-out.md section 5).</summary>
 public enum ShardState

@@ -97,13 +97,15 @@ public abstract class ShardedSalesTestBase(DatabaseFixture fixture) : IAsyncLife
 
     /// <summary>
     /// Gives every shard as many slices as the fullest one, or a new event would go wherever a test that moved
-    /// slices left the fewest.
+    /// slices left the fewest. What the controller planned for in another test is forgotten for the same reason.
     /// </summary>
     private async Task EvenOutAsync()
     {
         await using var control = new SqlConnection(Shards[0]);
         await control.ExecuteAsync(
             """
+            UPDATE Shards SET PlannedOrdersPerSecond = 0, QuietSince = NULL;
+
             WITH Counted AS (
                 SELECT n.Name, (SELECT COUNT(*) FROM Slices s WHERE s.ShardName = n.Name) AS Number
                 FROM   (VALUES (N'control'), (N'two'), (N'three')) n (Name))

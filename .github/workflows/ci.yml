@@ -288,6 +288,16 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Build the controller image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: src/Ticketing.Controller/Dockerfile
+          push: false
+          tags: ticketing-controller:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
       # Building proves the image compiles, not that it runs: this one once shipped on a base
       # image missing a framework it needs, and exited before Main with every check green. No
       # database is provided, because the worker is meant to stay up and retry without one.

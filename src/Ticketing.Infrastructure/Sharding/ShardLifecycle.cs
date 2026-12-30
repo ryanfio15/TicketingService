@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Ticketing.Application.Sharding;
 using Ticketing.Domain.Common;
 using Ticketing.Infrastructure.Persistence;
 using Ticketing.Infrastructure.Reporting;
@@ -425,7 +426,8 @@ public sealed partial class ShardLifecycle(
         {
             var changed = await control.ExecuteAsync(new CommandDefinition(
                 """
-                UPDATE Shards SET State = @To, ChangedAt = @Now, Note = NULL WHERE Name = @Name AND State = @From;
+                UPDATE Shards SET State = @To, ChangedAt = @Now, QuietSince = NULL, Note = NULL
+                WHERE  Name = @Name AND State = @From;
                 """,
                 new { Name = name, From = from.ToString(), To = to.ToString(), Now = timeProvider.GetUtcNow() },
                 cancellationToken: cancellationToken)).ConfigureAwait(false);

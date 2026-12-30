@@ -1,3 +1,5 @@
+using Ticketing.Application.Sharding;
+
 namespace Ticketing.Infrastructure.Sharding;
 
 /// <summary>A shard on the list, for those who decide about it.</summary>

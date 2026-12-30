@@ -173,18 +173,40 @@ public sealed class ProductService(
     /// Publishes a product after checking it is sellable (spec section 12.6).
     /// </summary>
     /// <param name="id">The product id.</param>
+    /// <param name="request">Optional details.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>The published product, or the first unmet publish rule.</returns>
     /// <remarks>
+    /// The expected number of orders can also be changed by publishing again. Leaving it out then changes nothing.
     /// No <c>If-Match</c>: publishing is a state transition, not a field edit, and it is
     /// idempotent. A retry after a dropped response must succeed rather than report a conflict.
     /// </remarks>
-    public async Task<Result<ProductResponse>> PublishAsync(Guid id, CancellationToken cancellationToken)
+    public async Task<Result<ProductResponse>> PublishAsync(
+        Guid id,
+        PublishProductRequest? request,
+        CancellationToken cancellationToken)
     {
         var product = await products.GetAsync(id, cancellationToken).ConfigureAwait(false);
         if (product is null)
         {
             return Result<ProductResponse>.Failure(ProductErrors.NotFound);
+        }
+
+        var before = Snapshot(product);
+
+        if (request?.ExpectedOrdersPerSecond is { } expected && expected != product.ExpectedOrdersPerSecond)
+        {
+            var expect = product.Expect(expected);
+            if (expect.IsFailure)
+            {
+                return Result<ProductResponse>.Failure(expect.Error);
+            }
+
+            if (product.Status == ProductStatus.Published)
+            {
+                auditLog.Record(nameof(Product), product.Id.ToString(), "Updated", before, Snapshot(product));
+                await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            }
         }
 
         if (product.Status == ProductStatus.Published)
@@ -250,11 +272,12 @@ public sealed class ProductService(
         product.DefaultSlotCapacity,
         product.HoldMinutes,
         product.Status,
-        ETag.Format(product.RowVersion));
+        ETag.Format(product.RowVersion),
+        product.ExpectedOrdersPerSecond);
 
     private static string Snapshot(Product product) =>
         $$"""
-        {"name":{{Json(product.Name)}},"kind":"{{product.Kind}}","status":"{{product.Status}}","defaultSlotCapacity":{{product.DefaultSlotCapacity}}}
+        {"name":{{Json(product.Name)}},"kind":"{{product.Kind}}","status":"{{product.Status}}","defaultSlotCapacity":{{product.DefaultSlotCapacity}},"expectedOrdersPerSecond":{{product.ExpectedOrdersPerSecond?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "null"}}}
         """;
 
     private static string Json(string value) => System.Text.Json.JsonSerializer.Serialize(value);

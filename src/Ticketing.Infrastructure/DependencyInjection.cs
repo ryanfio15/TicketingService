@@ -26,6 +26,7 @@ using Ticketing.Application.Pricing;
 using Ticketing.Application.Reconciliation;
 using Ticketing.Application.Reporting;
 using Ticketing.Application.Sharding;
+using Ticketing.Application.Sharding.Planning;
 using Ticketing.Application.Tickets;
 using Ticketing.Application.Webhooks;
 using Ticketing.Domain.Pricing;
@@ -263,6 +264,13 @@ public static class DependencyInjection
         services.AddHostedService<ShardListRefresher>();
         services.AddSingleton<IShardServers, SharedSqlServer>();
         services.AddScoped<ShardLifecycle>();
+        services.AddOptions<PlannerOptions>()
+            .Configure<IConfiguration>((planner, config) =>
+                config.GetSection(PlannerOptions.SectionName).Bind(planner))
+            .ValidateDataAnnotations()
+            .ValidateOnStart();
+        services.AddSingleton<ShardLoadReader>();
+        services.AddScoped<ShardController>();
         services.AddScoped<ReportService>();
 
         // Daily reconciliation (spec section 12.7), including the stuck-refund sweep M5 deferred.

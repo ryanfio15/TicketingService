@@ -28,8 +28,9 @@ public sealed class ShardDirectory(ShardCatalog catalog, TimeProvider timeProvid
 
     private static readonly TimeSpan BetweenLooks = TimeSpan.FromMilliseconds(50);
 
-    // Picks the shard with the fewest slices. Two events created at the same moment may count the same
-    // numbers and land together, which only makes the balance slightly less even.
+    // Picks the shard with the most room in the next day, in steps of a tenth, and among equals the one with the
+    // fewest slices. Nobody knows yet when this event goes on sale: when it is published, the controller may move
+    // it. Two events created at the same moment may land together, which only makes the balance slightly less even.
     private const string PlaceSql = """
         INSERT INTO Slices (ShardName, CreatedAt)
         OUTPUT inserted.Id, inserted.ShardName
@@ -38,7 +39,9 @@ public sealed class ShardDirectory(ShardCatalog catalog, TimeProvider timeProvid
         WHERE  NOT EXISTS (
                    -- Locked, so that a shard cannot stop taking events while one is being placed on it.
                    SELECT 1 FROM Shards x WITH (HOLDLOCK) WHERE x.Name = s.value AND x.State <> N'Active')
-        ORDER BY (SELECT COUNT(*) FROM Slices x WHERE x.ShardName = s.value), CAST(s.[key] AS int);
+        ORDER BY (SELECT ISNULL(MAX(10 * x.PlannedOrdersPerSecond / NULLIF(x.RatedOrdersPerSecond, 0)), 0)
+                  FROM Shards x WHERE x.Name = s.value),
+                 (SELECT COUNT(*) FROM Slices x WHERE x.ShardName = s.value), CAST(s.[key] AS int);
         """;
 
     private readonly ConcurrentDictionary<int, Known> _known = new();

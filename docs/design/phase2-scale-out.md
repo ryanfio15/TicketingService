@@ -177,14 +177,16 @@ have something better: every slot already has a `SalesOpenAt`.
 4. The same calendar raises the number of API pods before sales open.
 
 Measured load is the second trigger, for slow growth: over 70% of a shard's rated orders/s for 10
-minutes, commit p95 over 200 ms, or data in daily use over 70% of its memory. The last one matters
+minutes, commit p95 over 200 ms, or data in daily use over 70% of its memory. Only the first of the three is
+built so far. The last one matters
 because Phase 1 failed at only 200 orders/s once its data outgrew memory. An unexpected rush is
 handled by the waiting room, not by new databases.
 
 ### Where events go: the load balancing
 
-- A new event goes to the active shard with the **most unreserved capacity** at that event's opening
-  time. Two big events opening together therefore land on different shards.
+- A new event goes to the active shard with the **most room** in the next day. Its own opening time is only
+  known once it is published. If two big events then open together on one shard, one of them moves
+  ([ADR 0026](adr/0026-the-controller-decides-from-the-sales-calendar.md)).
 - A very popular event is split into slices on different shards (section 6).
 - If a shard is still overloaded, the controller moves its smaller, quieter slices away. Moving the
   busy one would add load to the shard that is already struggling.

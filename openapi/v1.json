@@ -3504,7 +3504,7 @@
           "Products"
         ],
         "summary": "Publishes a product, making it sellable.",
-        "description": "Checks the product is sellable first: at least one ticket type, every ticket type priced,\nat least one future slot, and capacity above zero. Idempotent, so a retry after a dropped\nresponse succeeds rather than conflicting.",
+        "description": "Checks the product is sellable first: at least one ticket type, every ticket type priced,\nat least one future slot, and capacity above zero. Idempotent, so a retry after a dropped\nresponse succeeds rather than conflicting.\n\nFor a popular event, send `expectedOrdersPerSecond` at least a day before its sales open, so that there\nis room for the rush. Publish again to change it.",
         "parameters": [
           {
             "name": "id",
@@ -3517,6 +3517,46 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PublishProductRequest"
+                  }
+                ]
+              }
+            },
+            "text/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PublishProductRequest"
+                  }
+                ]
+              }
+            },
+            "application/*+json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PublishProductRequest"
+                  }
+                ]
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "The product is published, or already was.",
@@ -3560,6 +3600,16 @@
           },
           "409": {
             "description": "The product is not sellable yet, or is archived. The code says which rule failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The expected number of orders is out of range.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8959,11 +9009,34 @@
           },
           "eTag": {
             "type": "string"
+          },
+          "expectedOrdersPerSecond": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
           }
         }
       },
       "ProductStatus": {
         "type": "integer"
+      },
+      "PublishProductRequest": {
+        "type": "object",
+        "properties": {
+          "expectedOrdersPerSecond": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          }
+        }
       },
       "QuoteLineRequest": {
         "required": [

@@ -15,6 +15,7 @@ internal sealed class ShardEntryConfiguration : IEntityTypeConfiguration<ShardEn
         builder.Property(s => s.Name).IsRequired().HasMaxLength(ShardEntry.MaxNameLength);
         builder.Property(s => s.State).IsRequired().HasConversion<string>().HasMaxLength(16);
         builder.Property(s => s.RatedOrdersPerSecond).IsRequired();
+        builder.Property(s => s.PlannedOrdersPerSecond).IsRequired().HasDefaultValue(0);
         builder.Property(s => s.IsConfigured).IsRequired();
         builder.Property(s => s.CreatedAt).IsRequired();
         builder.Property(s => s.ChangedAt).IsRequired();

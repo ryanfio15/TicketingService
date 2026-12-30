@@ -9,6 +9,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using Ticketing.Application.Orders;
+using Ticketing.Application.Sharding;
 using Ticketing.Domain.Common;
 using Ticketing.Infrastructure.Persistence;
 using Ticketing.Infrastructure.Sharding;
