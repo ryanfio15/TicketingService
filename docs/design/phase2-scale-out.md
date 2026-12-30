@@ -131,9 +131,9 @@ keeps its own `SliceOwnership (SliceId, Epoch, State)` table:
 - Moving a slice takes the exclusive lock, so it waits for running writes and stops new ones.
 - A pod that asks the wrong shard is told so, reloads the directory and retries once.
 
-The locks are SQL Server application locks (`sp_getapplock`), which the worker jobs already use, taken by
-the transaction and in shared mode for sales. The shard decides, not the cache. This costs one cheap check
-per transaction, to be measured in step 3.
+The lock is a shared lock on the slice's row in that table. The shard decides, not the cache. The check costs at most
+10% of the sales rate on a laptop. Rows of slices that a shard does not own are hidden from every query by a row filter
+([ADR 0023](adr/0023-a-database-checks-that-it-owns-an-event.md)).
 
 ## 5. Adding and removing shards automatically
 

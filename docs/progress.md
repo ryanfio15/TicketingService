@@ -71,6 +71,13 @@ orders/s needs. Section 12 lists the decisions still open.
         `ConnectionStrings:Reporting` from now on** (README, "More than one database"). Checked with 369 unit and
         718 integration tests, and with the real worker on four databases and the application's own login. Not
         yet run on FABRIC.
+- **Phase 2 step 5 (move events, add and remove databases)** is five pull requests.
+  - [x] **1. Ownership check (2026-12-29)** ([ADR 0023](design/adr/0023-a-database-checks-that-it-owns-an-event.md)).
+        A database refuses to write, and hides, events it does not own. Nothing moves yet.
+  - [ ] **2. Mover.** Copy, catch up, freeze, compare, switch.
+  - [ ] **3. Adding and emptying databases.**
+  - [ ] **4. Controller.**
+  - [ ] **5. The same on FABRIC, with the load test.**
 
 ### M6 progress
 
