@@ -82,7 +82,10 @@ orders/s needs. Section 12 lists the decisions still open.
   - [x] **3. Adding and emptying databases (2026-12-30)** ([ADR 0025](design/adr/0025-databases-come-and-go.md)).
         A database can be created, filled, emptied, backed up and deleted while the API and the worker run. Deleting
         needs a person's approval. So far only tests do any of it; the controller is next.
-  - [ ] **4. Controller.**
+  - [x] **4. Controller (2026-12-30)** ([ADR 0026](design/adr/0026-the-controller-decides-from-the-sales-calendar.md)).
+        `Ticketing.Controller` adds databases before big sales open, evens them out, and empties quiet ones. Publishing
+        a product can say how many orders per second to expect. Not built: adding databases because commits are slow
+        or the data outgrows the memory.
   - [ ] **5. The same on FABRIC, with the load test.**
 
 ### M6 progress

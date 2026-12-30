@@ -561,7 +561,27 @@ $env:ShardPool__ConnectionPattern = "Server=localhost,1433;Database=Ticketing_{n
 ```
 
 The names are in the `Shards` table of the first database
-([ADR 0025](docs/design/adr/0025-databases-come-and-go.md)). Nothing fills that table by itself yet.
+([ADR 0025](docs/design/adr/0025-databases-come-and-go.md)). `Ticketing.Controller` looks after them: it adds databases
+before big sales open, evens them out and empties quiet ones
+([ADR 0026](docs/design/adr/0026-the-controller-decides-from-the-sales-calendar.md)). It needs an administrator's login:
+
+```powershell
+$env:ConnectionStrings__Ticketing = "<first database, administrator>"
+$env:ConnectionStrings__Reporting = "<reporting database, administrator>"
+$env:ShardPool__ConnectionPattern = "<the pattern, administrator>"
+$env:ShardPool__SellerPattern     = "<the pattern the API and the worker use>"
+$env:ShardPool__RatedOrdersPerSecond = 400   # what one database can carry; measure it
+
+dotnet run --project src/Ticketing.Controller            # look after the databases
+dotnet run --project src/Ticketing.Controller -- list    # show them
+```
+
+**It never deletes a database by itself.** A quiet one ends as `Archived`, with a backup that was restored and compared.
+Look at it, then allow the deletion by name:
+
+```powershell
+dotnet run --project src/Ticketing.Controller -- approve-removal pool1 --by "<your name>"
+```
 
 See [ADR 0017](docs/design/adr/0017-ids-name-their-slice-and-events-live-on-shards.md) and
 [ADR 0021](docs/design/adr/0021-lists-and-reports-read-a-copy-of-every-shard.md).
