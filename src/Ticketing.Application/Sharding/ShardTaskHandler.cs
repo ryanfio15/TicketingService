@@ -3,6 +3,7 @@ using Ticketing.Application.Catalog.Slots;
 using Ticketing.Application.Inventory;
 using Ticketing.Application.Orders;
 using Ticketing.Application.Tickets;
+using Ticketing.Domain.Inventory;
 using Ticketing.Domain.Orders;
 using Ticketing.Domain.Sharding;
 using Ticketing.Domain.Tickets;
@@ -148,10 +149,21 @@ public sealed class ShardTaskHandler(
         {
             // Compared with the moment of payment, not with now: a buyer who paid in time keeps the
             // units even if this database was down for a while, unless the sweep already took them.
-            if (!await inventory
+            if (await inventory
                     .ConvertHoldInTransactionAsync(
                         holdId, request.OrganizationId, request.CreatedAt, cancellationToken)
                     .ConfigureAwait(false))
+            {
+                continue;
+            }
+
+            // Sold already, and a hold is only ever for one order. That happens when the event was in the
+            // order's own database, where the sale was not finished, and moved away since.
+            var hold = await inventory
+                .FindHoldAsync(holdId, request.OrganizationId, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (hold is not { Status: HoldStatus.Converted })
             {
                 return false;
             }
