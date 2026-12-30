@@ -154,6 +154,80 @@ public sealed class HoldExpirySweepTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Sweep_WhileAnotherPoolIsBusy_KeepsNoPoolLocked()
+    {
+        // In a rush there is a queue for every pool. A sweep that waits in one must not keep the others.
+        await SweepUntilDrainedAsync(batchSize: 500);
+        var (free, busy) = (await SeedPoolAsync(capacity: 10), await SeedPoolAsync(capacity: 10));
+        await PlaceAsync(free, quantity: 2, expiresInMinutes: -2);
+        await PlaceAsync(busy, quantity: 3, expiresInMinutes: -1);
+
+        await using var buyer = _fixture.CreateContext(_tenant);
+        await using var purchase = await buyer.Database.BeginTransactionAsync(Token);
+        await buyer.Database.ExecuteSqlAsync(
+            $"UPDATE InventoryPools SET Sold = Sold + 1 WHERE Id = {busy}", Token);
+
+        var sweep = Repository().ExpireHoldsAsync(Now, 500, Token);
+
+        for (var look = 0; look < 200 && (await ReadPoolAsync(free)).Held > 0; look++)
+        {
+            await Task.Delay(50, Token);
+        }
+
+        (await ReadPoolAsync(free)).Held.ShouldBe(0, "its units came back while the sweep waits for the other pool");
+        sweep.IsCompleted.ShouldBeFalse("the other pool is still being sold from");
+
+        await purchase.CommitAsync(Token);
+        (await sweep).ShouldBe(2);
+        (await ReadPoolAsync(busy)).Held.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task Sweep_WhenAHoldIsPaidMeanwhile_LeavesItsUnitsSold()
+    {
+        // The sweep lists the holds first. One that is paid while it waits for another pool must stay sold.
+        await SweepUntilDrainedAsync(batchSize: 500);
+        var (busy, paid) = (await SeedPoolAsync(capacity: 10), await SeedPoolAsync(capacity: 10));
+        await PlaceAsync(busy, quantity: 3, expiresInMinutes: -2);
+        var hold = await PlaceAsync(paid, quantity: 2, expiresInMinutes: -1);
+
+        await using var buyer = _fixture.CreateContext(_tenant);
+        await using var purchase = await buyer.Database.BeginTransactionAsync(Token);
+        await buyer.Database.ExecuteSqlAsync(
+            $"UPDATE InventoryPools SET Sold = Sold + 1 WHERE Id = {busy}", Token);
+
+        var sweep = Repository().ExpireHoldsAsync(Now, 500, Token);
+        var isWaiting = false;
+
+        for (var look = 0; look < 200 && !isWaiting; look++)
+        {
+            await Task.Delay(50, Token);
+            isWaiting = await buyer.Database.SqlQuery<int>(
+                $"SELECT COUNT(*) AS Value FROM sys.dm_exec_requests WHERE blocking_session_id = @@SPID")
+                .SingleAsync(Token) > 0;
+        }
+
+        isWaiting.ShouldBeTrue("the sweep has its list and waits for the first pool");
+
+        await using (var other = _fixture.CreateContext(_tenant))
+        {
+            await other.Database.ExecuteSqlAsync(
+                $"""
+                UPDATE Holds SET Status = 'Converted' WHERE Id = {hold};
+                UPDATE InventoryPools SET Held = Held - 2, Sold = Sold + 2 WHERE Id = {paid};
+                """,
+                Token);
+        }
+
+        await purchase.CommitAsync(Token);
+
+        (await sweep).ShouldBe(1);
+        (await StatusOf(hold)).ShouldBe(HoldStatus.Converted);
+        var after = await ReadPoolAsync(paid);
+        (after.Held, after.Sold).ShouldBe((0, 2));
+    }
+
+    [Fact]
     public async Task Sweep_CrossesTenants()
     {
         // Expiry is nobody's request, so the statement deliberately omits the organization
