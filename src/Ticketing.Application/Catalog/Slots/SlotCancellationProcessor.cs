@@ -150,7 +150,7 @@ public sealed class SlotCancellationProcessor(
         var voidedAt = timeProvider.GetUtcNow();
         var reason = $"{VoidReasonCode.SlotCancelled}: {cancellation.Reason}";
         var voided = new List<Ticket>(batch.Count);
-        var ordersById = await LoadOrdersAsync(batch, cancellationToken).ConfigureAwait(false);
+        var (ordersById, remote) = await LoadOrdersAsync(batch, cancellationToken).ConfigureAwait(false);
 
         foreach (var ticket in batch)
         {
@@ -171,7 +171,7 @@ public sealed class SlotCancellationProcessor(
         }
 
         var (prepared, elsewhere) = await PrepareRefundsAsync(
-                cancellation, voided, ordersById, cancellationToken)
+                cancellation, voided, ordersById, remote, cancellationToken)
             .ConfigureAwait(false);
 
         // One commit: tickets void, units back, refunds Pending, events queued. The voided count
@@ -222,16 +222,19 @@ public sealed class SlotCancellationProcessor(
             finished);
     }
 
-    private async Task<Dictionary<Guid, Order>> LoadOrdersAsync(
+    /// <returns>The orders, and the ids of those that are in another database.</returns>
+    private async Task<(Dictionary<Guid, Order> Found, HashSet<Guid> Remote)> LoadOrdersAsync(
         IReadOnlyList<Ticket> batch,
         CancellationToken cancellationToken)
     {
         var found = new Dictionary<Guid, Order>();
+        var remote = new HashSet<Guid>();
 
         foreach (var orderId in batch.Select(t => t.OrderId).Distinct())
         {
             // An order with events in several databases may be in another one than this slot.
-            var order = await router.IsHereAsync(orderId, cancellationToken).ConfigureAwait(false)
+            var isHere = await router.IsHereAsync(orderId, cancellationToken).ConfigureAwait(false);
+            var order = isHere
                 ? await orders.GetCrossTenantAsync(orderId, cancellationToken).ConfigureAwait(false)
                 : await shards
                     .RunNearAsync<IOrderRepository, Order?>(
@@ -244,9 +247,14 @@ public sealed class SlotCancellationProcessor(
             {
                 found[orderId] = order;
             }
+
+            if (!isHere)
+            {
+                remote.Add(orderId);
+            }
         }
 
-        return found;
+        return (found, remote);
     }
 
     /// <summary>
@@ -257,6 +265,7 @@ public sealed class SlotCancellationProcessor(
         SlotCancellation cancellation,
         List<Ticket> voided,
         Dictionary<Guid, Order> ordersById,
+        HashSet<Guid> remote,
         CancellationToken cancellationToken)
     {
         var prepared = new List<Refund>();
@@ -277,7 +286,7 @@ public sealed class SlotCancellationProcessor(
             // is missing comes from an exchange that has not reached the order yet.
             if (order.Status == OrderStatus.PendingPayment
                 || !tickets.TrueForAll(t => order.Lines.Any(line => line.Id == t.LineId))
-                || !await router.IsHereAsync(order.Id, cancellationToken).ConfigureAwait(false))
+                || remote.Contains(order.Id))
             {
                 var task = ShardTask.Create(
                     order.OrganizationId,

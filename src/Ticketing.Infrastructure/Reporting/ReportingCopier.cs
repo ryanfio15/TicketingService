@@ -1,7 +1,7 @@
-using System.Data;
 using System.Text.Json;
 using Dapper;
 using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.Extensions.Logging;
 using Ticketing.Domain.Auditing;
 using Ticketing.Domain.Catalog;
@@ -106,6 +106,17 @@ public sealed partial class ReportingCopier(
         new(typeof(ReconciliationFinding)),
         new(typeof(InventoryPool)),
     ];
+
+    /// <summary>Names the lock that whoever copies a shard holds on the reporting database.</summary>
+    /// <param name="shard">The shard's name.</param>
+    /// <returns>The name of the lock.</returns>
+    internal static string LockFor(string shard) => $"ticketing-reporting-copy:{shard}";
+
+    /// <summary>Lists the tables that have to record their changes at all times.</summary>
+    /// <param name="model">The EF Core model.</param>
+    /// <returns>Their names.</returns>
+    internal static IReadOnlySet<string> ListTrackedTables(IModel model) =>
+        Sources.Select(table => CopiedTable.For(model, table.Entity).Name).ToHashSet(StringComparer.Ordinal);
 
     /// <summary>Copies everything that changed on the scope's shard since the last pass.</summary>
     /// <param name="cancellationToken">Cancels the operation.</param>
@@ -219,7 +230,7 @@ public sealed partial class ReportingCopier(
                                              @LockOwner = 'Session', @LockTimeout = 0;
                 SELECT @Result;
                 """,
-                new { Resource = $"ticketing-reporting-copy:{shard.Name}" },
+                new { Resource = LockFor(shard.Name) },
                 cancellationToken: cancellationToken))
             .ConfigureAwait(false) >= 0;
 
@@ -264,9 +275,16 @@ public sealed partial class ReportingCopier(
         var where = table.Filter is null ? string.Empty : $"WHERE {table.Filter}";
 
         // Without a condition the ids are enough. Reading the rows here as well, only to see that they are
-        // still there, made the copy wait for every transaction that was writing.
+        // still there, made the copy wait for every transaction that was writing. But the row filter does not
+        // see ids, so those of slices that are arriving or have moved away are left out here. Order lines have no
+        // filter of their own, and would be copied without their order.
         var changes = table.Filter is null
-            ? $"SELECT c.Id FROM CHANGETABLE(CHANGES [{root.Name}], @Since) c WHERE c.SYS_CHANGE_OPERATION <> 'D'"
+            ? $"""
+                SELECT c.Id
+                FROM   CHANGETABLE(CHANGES [{root.Name}], @Since) c
+                       CROSS APPLY dbo.IsRowHere(c.Id)
+                WHERE  c.SYS_CHANGE_OPERATION <> 'D'
+                """
             : $"""
                 SELECT t.Id
                 FROM   CHANGETABLE(CHANGES [{root.Name}], @Since) c
@@ -324,86 +342,25 @@ public sealed partial class ReportingCopier(
         return changed;
     }
 
-    private static async Task CopyBatchAsync(
+    private static Task CopyBatchAsync(
         SqlConnection source,
         SqlConnection target,
         CopiedTable table,
         string condition,
         long from,
-        CancellationToken cancellationToken)
-    {
-        await target.ExecuteAsync(new CommandDefinition(
-            $"""
-            DROP TABLE IF EXISTS #Incoming;
-            SELECT TOP (0) {CopiedTable.List(table.Columns)} INTO #Incoming FROM [{table.Name}];
-            """,
-            cancellationToken: cancellationToken)).ConfigureAwait(false);
-
-        await using (var read = source.CreateCommand())
-        {
-#pragma warning disable CA2100 // Every name comes from the EF Core model or this file, never from input.
+        CancellationToken cancellationToken) =>
+        RowCopier.CopyAsync(
+            source,
+            target,
+            table,
             // FORCESEEK, because every condition is on an index. With the row filter for moved slices the
             // server otherwise prefers to read the whole table, and waits for whoever is writing to it.
-            read.CommandText = $"""
-                SELECT {CopiedTable.List(table.Columns, "t")}
-                FROM   [{table.Name}] t WITH (FORCESEEK)
-                WHERE  {condition};
-                """;
-#pragma warning restore CA2100
-            read.CommandTimeout = 0;
-            read.Parameters.Add("@From", SqlDbType.BigInt).Value = from;
-            read.Parameters.Add("@To", SqlDbType.BigInt).Value = from + BatchSize - 1;
-
-            await using var rows = await read
-                .ExecuteReaderAsync(cancellationToken)
-                .ConfigureAwait(false);
-
-            using var bulk = new SqlBulkCopy(target)
-            {
-                DestinationTableName = "#Incoming",
-                BulkCopyTimeout = 0,
-            };
-
-            foreach (var column in table.Columns)
-            {
-                bulk.ColumnMappings.Add(column, column);
-            }
-
-            await bulk.WriteToServerAsync(rows, cancellationToken).ConfigureAwait(false);
-        }
-
-        var values = table.Columns.Except(table.Key).ToList();
-        var sameRow = string.Join(" AND ", table.Key.Select(column => $"t.[{column}] = s.[{column}]"));
-
-        // Rows that did not change are left alone: a pass reads some of them a second time.
-        var update = values.Count == 0
-            ? string.Empty
-            : $"""
-                UPDATE t
-                SET    {string.Join(", ", values.Select(column => $"[{column}] = s.[{column}]"))}
-                FROM   [{table.Name}] t
-                       INNER JOIN #Incoming s ON {sameRow}
-                WHERE  EXISTS (SELECT {CopiedTable.List(values, "s")}
-                               EXCEPT SELECT {CopiedTable.List(values, "t")});
-                """;
-
-        await target.ExecuteAsync(new CommandDefinition(
-            $"""
-            SET XACT_ABORT ON;
-            BEGIN TRANSACTION;
-
-            {update}
-
-            INSERT INTO [{table.Name}] ({CopiedTable.List(table.Columns)})
-            SELECT {CopiedTable.List(table.Columns, "s")}
-            FROM   #Incoming s
-            WHERE  NOT EXISTS (SELECT 1 FROM [{table.Name}] t WHERE {sameRow});
-
-            COMMIT TRANSACTION;
-            """,
-            commandTimeout: 0,
-            cancellationToken: cancellationToken)).ConfigureAwait(false);
-    }
+            $"[{table.Name}] t WITH (FORCESEEK) WHERE {condition}",
+            new Dictionary<string, object> { ["@From"] = from, ["@To"] = from + BatchSize - 1 },
+            unique: [],
+            incoming: null,
+            around: (string.Empty, string.Empty),
+            cancellationToken);
 
     /// <summary>Records that a pass is complete.</summary>
     /// <remarks>

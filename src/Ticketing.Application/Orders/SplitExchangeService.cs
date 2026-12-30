@@ -41,7 +41,9 @@ public sealed class SplitExchangeService(
     IUnitOfWork unitOfWork,
     TimeProvider timeProvider)
 {
-    /// <summary>Whether an exchange involves another database than the current one.</summary>
+    /// <summary>
+    /// Whether an exchange involves another database than the current one, or did when it began.
+    /// </summary>
     /// <param name="exchange">The exchange. The current shard must be its order's.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>True when it cannot be applied in one transaction.</returns>
@@ -58,7 +60,13 @@ public sealed class SplitExchangeService(
             }
         }
 
-        return false;
+        // An event can move into this database between two steps, and the steps done stay done.
+        var home = RoutedId.SliceOf(exchange.OrderId);
+        var isOneEvent = RoutedId.SliceOf(exchange.TargetSlotId) == home
+            && exchange.Surrendered.All(ticket => RoutedId.SliceOf(ticket.TicketId) == home);
+
+        return !isOneEvent
+            && await FindOpenAsync(exchange, cancellationToken).ConfigureAwait(false) is not null;
     }
 
     /// <summary>Stages the first step. The caller commits it with what made it possible.</summary>

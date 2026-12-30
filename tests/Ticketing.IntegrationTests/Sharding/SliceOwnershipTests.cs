@@ -39,7 +39,8 @@ public sealed class SliceOwnershipTests(DatabaseFixture fixture) : ShardedSalesT
                 .Count(types => types.Contains(entity.ClrType));
             places.ShouldBe(1, $"{entity.ClrType.Name} has to be in exactly one list of SliceMap.");
 
-            (entity.FindProperty(SliceMap.Column) is not null && entity.ClrType != typeof(SliceOwnership))
+            (entity.FindProperty(SliceMap.Column) is not null && entity.ClrType != typeof(SliceOwnership)
+                    && entity.ClrType != typeof(SliceMove))
                 .ShouldBe(SliceMap.ByColumn.Contains(entity.ClrType), entity.ClrType.Name);
         }
     }

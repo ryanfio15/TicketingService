@@ -3,6 +3,8 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json.Nodes;
+using Dapper;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Ticketing.Api.Authentication;
@@ -74,6 +76,8 @@ public abstract class ShardedSalesTestBase(DatabaseFixture fixture) : IAsyncLife
         VenueId = (await SendAsync<VenueResponse>(
             HttpMethod.Post, "/api/v1/venues", new CreateVenueRequest("Hall", "UTC", 5_000))).Id;
 
+        await EvenOutAsync();
+
         // One at a time, so each counts the one before it.
         var events = new List<Event>();
 
@@ -83,6 +87,27 @@ public abstract class ShardedSalesTestBase(DatabaseFixture fixture) : IAsyncLife
         }
 
         Events = [.. events.OrderBy(created => created.Shard)];
+        Events.Select(created => created.Shard).ShouldBe([0, 1, 2], "these tests need one event on each shard");
+    }
+
+    /// <summary>
+    /// Gives every shard as many slices as the fullest one, or a new event would go wherever a test that moved
+    /// slices left the fewest.
+    /// </summary>
+    private async Task EvenOutAsync()
+    {
+        await using var control = new SqlConnection(Shards[0]);
+        await control.ExecuteAsync(
+            """
+            WITH Counted AS (
+                SELECT n.Name, (SELECT COUNT(*) FROM Slices s WHERE s.ShardName = n.Name) AS Number
+                FROM   (VALUES (N'control'), (N'two'), (N'three')) n (Name))
+            INSERT INTO Slices (ShardName, CreatedAt)
+            SELECT c.Name, SYSDATETIMEOFFSET()
+            FROM   Counted c
+                   INNER JOIN GENERATE_SERIES(1, 100000) g
+                       ON g.value <= (SELECT MAX(Number) FROM Counted) - c.Number;
+            """);
     }
 
     public async ValueTask DisposeAsync()

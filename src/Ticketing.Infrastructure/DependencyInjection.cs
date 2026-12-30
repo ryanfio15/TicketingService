@@ -245,6 +245,14 @@ public static class DependencyInjection
         services.AddScoped<ReportingDatabase>();
         services.AddScoped<IReportingStatus>(provider => provider.GetRequiredService<ReportingDatabase>());
         services.AddScoped<ReportingCopier>();
+
+        // Moving events between shards (ADR 0024).
+        services.AddOptions<SliceMoverOptions>()
+            .Configure<IConfiguration>((mover, config) =>
+                config.GetSection(SliceMoverOptions.SectionName).Bind(mover))
+            .ValidateDataAnnotations()
+            .ValidateOnStart();
+        services.AddScoped<SliceMover>();
         services.AddScoped<ReportService>();
 
         // Daily reconciliation (spec section 12.7), including the stuck-refund sweep M5 deferred.

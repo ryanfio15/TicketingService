@@ -47,7 +47,9 @@ public sealed class SplitOrderService(
 {
     private const string Actor = "split-order";
 
-    /// <summary>Whether any of an order's events is on another database.</summary>
+    /// <summary>
+    /// Whether any of an order's events is on another database, or was when its sale began.
+    /// </summary>
     /// <param name="order">The order. The current shard must be its own.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>True when it cannot be finished in one transaction.</returns>
@@ -63,7 +65,16 @@ public sealed class SplitOrderService(
             }
         }
 
-        return false;
+        // An event can move into the order's own database after it was asked to sell. Its units are then
+        // sold already, and selling them once more here would look as if they were gone.
+        if (order.Lines.All(line => RoutedId.SliceOf(line.SlotId) == RoutedId.SliceOf(order.Id)))
+        {
+            return false;
+        }
+
+        var saved = await tasks.ListByOrderAsync(order.Id, cancellationToken).ConfigureAwait(false);
+
+        return saved.Any(task => task.Kind == ShardTaskKind.Sell && task.CompletedAt is null);
     }
 
     /// <summary>Whether an order's tasks have been saved, which happens when it is paid.</summary>

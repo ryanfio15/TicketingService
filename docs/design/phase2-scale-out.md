@@ -195,13 +195,13 @@ handled by the waiting room, not by new databases.
 | 1. Copy | The slice's rows are copied to the target | Yes |
 | 2. Catch up | Rows changed meanwhile are copied again, until few are left | Yes |
 | 3. Freeze | Exclusive slice lock; last changes applied | That slice waits, target under 5 s |
-| 4. Check | Row counts, units held and sold, and money totals must match | Waits |
+| 4. Check | Row counts and a checksum over every column must match | Waits |
 | 5. Switch | Target owns the slice with a higher epoch; directory updated | Yes, on the target |
 | 6. Clean up | Old copy kept read-only for 7 days, then removed | Yes |
 
 SQL Server's built-in change tracking lists the rows that changed, so the mover only has to copy them. It
-reports primary keys, and `SliceId` is part of each key, so one slice's changes, deletions included, can be
-picked out. Filtered transactional replication could do the copying instead, but it has more parts to run
+reports primary keys, and each key or its row names the slice ([ADR 0024](adr/0024-moving-an-event-between-databases.md)).
+Filtered transactional replication could do the copying instead, but it has more parts to run
 and to clean up after each move.
 
 A failure before step 5 cancels the move and the source carries on. Ownership is switched off on the

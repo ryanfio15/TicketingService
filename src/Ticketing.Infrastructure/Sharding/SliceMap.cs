@@ -78,6 +78,7 @@ internal static class SliceMap
         typeof(ReconciliationFinding),
         typeof(SliceAssignment),
         typeof(SliceOwnership),
+        typeof(SliceMove),
         typeof(ReportingCopy),
     };
 
