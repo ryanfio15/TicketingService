@@ -190,9 +190,10 @@ public class ShardPlannerTests
     [Fact]
     public void Decide_ForTheFirstSlice_NeverMovesIt()
     {
+        // It would be the smallest that is enough.
         var decisions = Decide(
             [Control, One, Spare],
-            [new PlannedEvent(1, "control", [new PlannedOpening(Now.AddHours(5), 50)]), Opening(2, Control, 5, 40)]);
+            [new PlannedEvent(1, "control", [new PlannedOpening(Now.AddHours(5), 30)]), Opening(2, Control, 5, 50)]);
 
         decisions.Single().Slice.ShouldBe(2);
     }
