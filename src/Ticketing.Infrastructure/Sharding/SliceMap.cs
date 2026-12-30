@@ -79,6 +79,7 @@ internal static class SliceMap
         typeof(SliceAssignment),
         typeof(SliceOwnership),
         typeof(SliceMove),
+        typeof(ShardEntry),
         typeof(ReportingCopy),
     };
 

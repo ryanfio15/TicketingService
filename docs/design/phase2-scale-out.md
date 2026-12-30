@@ -154,13 +154,16 @@ Provisioning -> Ready (empty, waiting) -> Active -> Draining -> Empty -> Archive
 
 | State | Meaning |
 | --- | --- |
-| Provisioning | Database and standby starting, schema applied, health and backup checked |
+| Provisioning | Database and standby starting, schema applied, venues and channels copied |
 | Ready | Works, holds nothing. One or two are always kept ready |
 | Active | Holds slices and accepts new ones |
 | Draining | Accepts no new slices. Existing ones finish or move away |
 | Empty | Owns no slices |
-| Archived | Final backup taken **and test-restored** |
+| Archived | Final backup taken **and test-restored**. Nothing connects to it any more |
 | Removed | Pods and disks deleted |
+
+The list is a table in the control database. Every process reads it every few seconds, so nothing is restarted
+([ADR 0025](adr/0025-databases-come-and-go.md)).
 
 ### When to add: ahead of time, from the sales calendar
 

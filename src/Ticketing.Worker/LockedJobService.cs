@@ -14,7 +14,7 @@ namespace Ticketing.Worker;
 /// can forget: a job supplies its interval and one pass, and has no way to run unlocked.
 ///
 /// The shards run side by side, so a slow or unreachable one does not hold up the others. A job that
-/// remembers anything between passes has to remember it per shard.
+/// remembers anything between passes has to remember it per shard. Shards can come and go meanwhile.
 /// </remarks>
 internal abstract class LockedJobService(
     ShardScopes shards,
@@ -50,8 +50,7 @@ internal abstract class LockedJobService(
     {
         OnStarted();
 
-        await Task.WhenAll(shards.All.Select(shard => RunLoopAsync(shard, stoppingToken)))
-            .ConfigureAwait(false);
+        await shards.RunLoopsAsync(RunLoopAsync, stoppingToken).ConfigureAwait(false);
     }
 
     private async Task RunLoopAsync(ShardScope shard, CancellationToken stoppingToken)

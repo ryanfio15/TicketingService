@@ -253,6 +253,16 @@ public static class DependencyInjection
             .ValidateDataAnnotations()
             .ValidateOnStart();
         services.AddScoped<SliceMover>();
+
+        // Shards that come and go while the system runs (ADR 0025).
+        services.AddOptions<ShardPoolOptions>()
+            .Configure<IConfiguration>((pool, config) =>
+                config.GetSection(ShardPoolOptions.SectionName).Bind(pool))
+            .ValidateDataAnnotations()
+            .ValidateOnStart();
+        services.AddHostedService<ShardListRefresher>();
+        services.AddSingleton<IShardServers, SharedSqlServer>();
+        services.AddScoped<ShardLifecycle>();
         services.AddScoped<ReportService>();
 
         // Daily reconciliation (spec section 12.7), including the stuck-refund sweep M5 deferred.

@@ -67,7 +67,7 @@ public sealed partial class SliceMover(
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>
     /// The number of the move, or <see langword="null"/> when the slice is already there, is already moving, or
-    /// does not exist.
+    /// does not exist, or when the shard takes no events.
     /// </returns>
     public async Task<int?> RequestAsync(
         int slice,
@@ -76,7 +76,7 @@ public sealed partial class SliceMover(
         CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(slice, RoutedId.First);
-        catalog.Get(targetShard);
+        await catalog.GetAsync(targetShard, cancellationToken).ConfigureAwait(false);
 
         await using var control = new SqlConnection(catalog.Control.ConnectionString);
 
@@ -89,6 +89,8 @@ public sealed partial class SliceMover(
             FROM   Slices s WITH (UPDLOCK, HOLDLOCK)
             WHERE  s.Id = @Slice
               AND  s.ShardName <> @Target
+              AND  NOT EXISTS (
+                       SELECT 1 FROM Shards x WITH (HOLDLOCK) WHERE x.Name = @Target AND x.State <> N'Active')
               AND  NOT EXISTS (SELECT 1 FROM SliceMoves m WHERE m.SliceId = s.Id AND m.CompletedAt IS NULL);
             """,
             new { Slice = slice, Target = targetShard, Reason = reason, Now = timeProvider.GetUtcNow() },
@@ -148,8 +150,8 @@ public sealed partial class SliceMover(
             }
         }
 
-        var source = catalog.Get(move.SourceShard);
-        var target = catalog.Get(move.TargetShard);
+        var source = await catalog.GetAsync(move.SourceShard, cancellationToken).ConfigureAwait(false);
+        var target = await catalog.GetAsync(move.TargetShard, cancellationToken).ConfigureAwait(false);
 
         var (state, epoch) = await ReadOwnershipAsync(source, move.SliceId, cancellationToken)
             .ConfigureAwait(false);
@@ -246,8 +248,8 @@ public sealed partial class SliceMover(
             return false;
         }
 
-        var (state, current) = await ReadOwnershipAsync(catalog.Get(owner), slice, cancellationToken)
-            .ConfigureAwait(false);
+        var other = await catalog.GetAsync(owner, cancellationToken).ConfigureAwait(false);
+        var (state, current) = await ReadOwnershipAsync(other, slice, cancellationToken).ConfigureAwait(false);
 
         return state is SliceState.Owned or SliceState.Closing or SliceState.Frozen && current > epoch;
     }

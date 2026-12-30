@@ -79,7 +79,9 @@ orders/s needs. Section 12 lists the decisions still open.
         tests start one. With 100,000 orders it took 84 seconds on a laptop, 3.1 of them with buyers waiting.
         Open, and older than this: an exchange within one database that is killed between converting the hold
         and saving leaves those units counted as sold with no ticket. The stock check reports it.
-  - [ ] **3. Adding and emptying databases.**
+  - [x] **3. Adding and emptying databases (2026-12-30)** ([ADR 0025](design/adr/0025-databases-come-and-go.md)).
+        A database can be created, filled, emptied, backed up and deleted while the API and the worker run. Deleting
+        needs a person's approval. So far only tests do any of it; the controller is next.
   - [ ] **4. Controller.**
   - [ ] **5. The same on FABRIC, with the load test.**
 
