@@ -9,6 +9,7 @@ internal sealed class RedemptionConfiguration : IEntityTypeConfiguration<Redempt
     public void Configure(EntityTypeBuilder<Redemption> builder)
     {
         builder.ToTable("Redemptions");
+        TableShapes.SliceColumn(builder);
         TableShapes.SequenceClustered(builder);
 
         builder.Property(r => r.OrganizationId).IsRequired();

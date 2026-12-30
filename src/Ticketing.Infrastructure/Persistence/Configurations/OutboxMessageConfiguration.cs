@@ -9,6 +9,7 @@ internal sealed class OutboxMessageConfiguration : IEntityTypeConfiguration<Outb
     public void Configure(EntityTypeBuilder<OutboxMessage> builder)
     {
         builder.ToTable("OutboxMessages");
+        TableShapes.SliceColumn(builder);
         TableShapes.SequenceClustered(builder);
 
         builder.Property(m => m.OrganizationId).IsRequired();

@@ -106,6 +106,7 @@ public static class ProblemDetailsBuilder
         422 => "Unprocessable content",
         428 => "Precondition required",
         429 => "Too many requests",
+        503 => "Service unavailable",
         _ => "An unexpected error occurred",
     };
 }

@@ -3,6 +3,7 @@ using Ticketing.Application.Abstractions;
 using Ticketing.Application.Pricing;
 using Ticketing.Domain.Common;
 using Ticketing.Infrastructure.Persistence;
+using Ticketing.Infrastructure.Sharding;
 
 namespace Ticketing.Infrastructure.Pricing;
 
@@ -40,13 +41,15 @@ internal sealed class PromoCodeStore(
     /// see the count below the limit.
     /// </para>
     /// </remarks>
-    private const string ConsumeSql = """
+    private const string ConsumeSql = $"""
         SET NOCOUNT ON;
         SET XACT_ABORT ON;
 
         DECLARE @Taken bit = 0;
 
         BEGIN TRANSACTION;
+
+        {SliceGuard.Require}
 
         IF EXISTS (SELECT 1 FROM PromoCodeRedemptions WITH (UPDLOCK, HOLDLOCK)
                    WHERE OrganizationId = @OrganizationId
@@ -133,6 +136,17 @@ internal sealed class PromoCodeStore(
           AND  OrderId = @OrderId
           AND  ReturnedAt IS NULL;
 
+        -- Checked afterwards, because the order does not say which events its codes were for. The
+        -- shared lock is taken before the commit, which is what a move waits for.
+        IF EXISTS (
+            SELECT 1
+            FROM   (SELECT DISTINCT dbo.SliceOf(PriceRuleId) AS SliceId FROM @Returned) r
+            WHERE  r.SliceId > 1
+              AND  NOT EXISTS (
+                       SELECT 1 FROM dbo.SliceOwnership o WITH (HOLDLOCK)
+                       WHERE  o.SliceId = r.SliceId AND o.State IN (N'Owned', N'Closing')))
+            THROW 51001, N'The slice is moving to another shard.', 1;
+
         IF EXISTS (SELECT 1 FROM @Returned)
         BEGIN
             UPDATE r
@@ -195,6 +209,7 @@ internal sealed class PromoCodeStore(
                 ConsumeSql,
                 new
                 {
+                    Slice = SliceGuard.SliceOf(priceRuleId),
                     RedemptionId = RoutedId.CreateBeside(priceRuleId),
                     OrganizationId = tenantContext.OrganizationId,
                     PriceRuleId = priceRuleId,

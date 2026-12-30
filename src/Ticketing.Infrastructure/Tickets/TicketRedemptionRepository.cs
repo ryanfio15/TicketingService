@@ -2,6 +2,7 @@ using Dapper;
 using Ticketing.Application.Tickets;
 using Ticketing.Domain.Tickets;
 using Ticketing.Infrastructure.Persistence;
+using Ticketing.Infrastructure.Sharding;
 
 namespace Ticketing.Infrastructure.Tickets;
 
@@ -34,9 +35,14 @@ internal sealed class TicketRedemptionRepository(ISqlConnectionFactory connectio
     /// underneath.
     /// </para>
     /// </remarks>
-    private const string RedeemSql = """
+    private const string RedeemSql = $"""
         SET NOCOUNT ON;
         SET XACT_ABORT ON;
+
+        DECLARE @TicketId uniqueidentifier, @OrganizationId uniqueidentifier, @TicketTypeId uniqueidentifier,
+                @SlotId uniqueidentifier, @RedemptionCount int, @MaxRedemptions int;
+
+        BEGIN TRANSACTION;
 
         UPDATE Tickets
         SET    RedemptionCount = RedemptionCount + 1,
@@ -46,13 +52,13 @@ internal sealed class TicketRedemptionRepository(ISqlConnectionFactory connectio
                         END,
                -- Maintained here too, so an admission shows up in the next manifest delta and a
                -- second gate working offline learns about it (spec section 10).
-               UpdatedAt = @Now
-        OUTPUT inserted.Id,
-               inserted.OrganizationId,
-               inserted.TicketTypeId,
-               inserted.SlotId,
-               inserted.RedemptionCount,
-               inserted.MaxRedemptions
+               UpdatedAt = @Now,
+               @TicketId = Id,
+               @OrganizationId = OrganizationId,
+               @TicketTypeId = TicketTypeId,
+               @SlotId = SlotId,
+               @RedemptionCount = RedemptionCount + 1,
+               @MaxRedemptions = MaxRedemptions
         WHERE  Code = @Code
           AND  [Version] = @Version
           AND  Status = 'Issued'
@@ -65,6 +71,17 @@ internal sealed class TicketRedemptionRepository(ISqlConnectionFactory connectio
                           INNER JOIN Products p ON p.Id = s.ProductId
                    WHERE  p.VenueId = @VenueId
                );
+        
+        -- Checked afterwards, because a code does not say which event it is for.
+        DECLARE @Slice int = ISNULL(dbo.SliceOf(@TicketId), 1);
+
+        {SliceGuard.Require}
+
+        COMMIT TRANSACTION;
+
+        SELECT @TicketId AS Id, @OrganizationId AS OrganizationId, @TicketTypeId AS TicketTypeId,
+               @SlotId AS SlotId, @RedemptionCount AS RedemptionCount, @MaxRedemptions AS MaxRedemptions
+        WHERE  @TicketId IS NOT NULL;
         """;
 
     /// <summary>

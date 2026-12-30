@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Data;
 using System.Text.Json;
 using Dapper;
 using Microsoft.Data.SqlClient;
@@ -6,19 +7,31 @@ using Ticketing.Domain.Common;
 
 namespace Ticketing.Infrastructure.Sharding;
 
-/// <summary>Says which shard each slice is on.</summary>
+/// <summary>Knows which shard holds each slice (docs/design/phase2-scale-out.md section 4).</summary>
 /// <param name="catalog">The configured shards.</param>
-/// <param name="timeProvider">Clock, for when a slice was created.</param>
+/// <param name="timeProvider">The clock.</param>
 /// <remarks>
-/// Answers are kept for the life of the process. That is safe only while slices never move; moving
-/// one needs the ownership check of design section 4 first.
+/// The list is in the control database. Each process remembers the answers, so that database can be down
+/// without stopping sales. A slice can move, so a remembered answer is confirmed with the shard itself a
+/// few times a second, once for everybody who is asking.
 /// </remarks>
 public sealed class ShardDirectory(ShardCatalog catalog, TimeProvider timeProvider)
 {
     /// <summary>
-    /// One statement, so two products created together still count each other's slice or tie, and a
-    /// tie only costs balance.
+    /// How long a shard's confirmation is good for. A move gives the requests that are running longer than
+    /// this to finish.
     /// </summary>
+    internal static readonly TimeSpan ConfirmedFor = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>How long a request waits for a move before it is refused.</summary>
+    private static readonly TimeSpan LongestWait = TimeSpan.FromSeconds(10);
+
+    private static readonly TimeSpan RememberedFor = TimeSpan.FromSeconds(5);
+
+    private static readonly TimeSpan BetweenLooks = TimeSpan.FromMilliseconds(50);
+
+    // Picks the shard with the fewest slices. Two events created at the same moment may count the same
+    // numbers and land together, which only makes the balance slightly less even.
     private const string PlaceSql = """
         INSERT INTO Slices (ShardName, CreatedAt)
         OUTPUT inserted.Id, inserted.ShardName
@@ -27,12 +40,44 @@ public sealed class ShardDirectory(ShardCatalog catalog, TimeProvider timeProvid
         ORDER BY (SELECT COUNT(*) FROM Slices x WHERE x.ShardName = s.value), CAST(s.[key] AS int);
         """;
 
-    private readonly ConcurrentDictionary<int, Shard> _known = new();
+    private readonly ConcurrentDictionary<int, Known> _known = new();
 
-    /// <summary>Finds the shard holding a slice.</summary>
+    private readonly ConcurrentDictionary<int, Lazy<Task<Shard?>>> _looking = new();
+
+    /// <summary>
+    /// Finds the shard that may sell a slice, and waits while the slice is moving.
+    /// </summary>
     /// <param name="slice">The slice number.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
-    /// <returns>The shard, or null when no such slice exists.</returns>
+    /// <returns>The shard, or <see langword="null"/> when no such slice was ever created.</returns>
+    /// <exception cref="SliceMovingException">The move is taking too long.</exception>
+    public async Task<Shard?> FindOwnerAsync(int slice, CancellationToken cancellationToken)
+    {
+        if (slice == RoutedId.First || !catalog.IsSharded)
+        {
+            return catalog.Control;
+        }
+
+        if (_known.TryGetValue(slice, out var known) && !HasPassed(ConfirmedFor, known.ConfirmedAt))
+        {
+            return known.Shard;
+        }
+
+        // Not cancelled with the request that happens to be first: others wait for the same answer.
+        return await _looking
+            .GetOrAdd(slice, number => new Lazy<Task<Shard?>>(() => ConfirmAsync(number)))
+            .Value
+            .WaitAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>Finds where a slice is, without waiting for a move or asking the shard.</summary>
+    /// <param name="slice">The slice number.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>
+    /// The shard, or <see langword="null"/> when no such slice was ever created. It may be a few seconds
+    /// old; <see cref="SliceGuard"/> stops a write based on an old answer.
+    /// </returns>
     public async Task<Shard?> FindAsync(int slice, CancellationToken cancellationToken)
     {
         if (slice == RoutedId.First || !catalog.IsSharded)
@@ -40,24 +85,27 @@ public sealed class ShardDirectory(ShardCatalog catalog, TimeProvider timeProvid
             return catalog.Control;
         }
 
-        if (_known.TryGetValue(slice, out var known))
+        var isKnown = _known.TryGetValue(slice, out var known);
+
+        if (isKnown && !HasPassed(RememberedFor, known!.ReadAt))
         {
-            return known;
+            return known.Shard;
         }
 
-        await using var connection = new SqlConnection(catalog.Control.ConnectionString);
-
-        var name = await connection.QuerySingleOrDefaultAsync<string?>(new CommandDefinition(
-            "SELECT ShardName FROM Slices WHERE Id = @Slice;",
-            new { Slice = slice },
-            cancellationToken: cancellationToken)).ConfigureAwait(false);
-
-        return name is null ? null : _known.GetOrAdd(slice, catalog.Get(name));
+        try
+        {
+            return await ReadAsync(slice, cancellationToken).ConfigureAwait(false);
+        }
+        catch (SqlException) when (isKnown)
+        {
+            // The control database is down. Sales go on with what is remembered.
+            return known!.Shard;
+        }
     }
 
-    /// <summary>Creates a slice on the shard that holds the fewest.</summary>
+    /// <summary>Creates a slice for a new event on the shard with the fewest.</summary>
     /// <param name="cancellationToken">Cancels the operation.</param>
-    /// <returns>The slice number and where it was placed.</returns>
+    /// <returns>The slice and its shard.</returns>
     public async Task<(int Slice, Shard Shard)> PlaceAsync(CancellationToken cancellationToken)
     {
         await using var connection = new SqlConnection(catalog.Control.ConnectionString);
@@ -71,6 +119,127 @@ public sealed class ShardDirectory(ShardCatalog catalog, TimeProvider timeProvid
             },
             cancellationToken: cancellationToken)).ConfigureAwait(false);
 
-        return (slice, _known.GetOrAdd(slice, catalog.Get(name)));
+        var shard = catalog.Get(name);
+
+        // If this fails, a number is used up and the event is not created.
+        await using var owner = new SqlConnection(shard.ConnectionString);
+        await owner.ExecuteAsync(new CommandDefinition(
+            """
+            INSERT INTO SliceOwnership (SliceId, State, Epoch, ChangedAt) VALUES (@Slice, N'Owned', 1, @At);
+            """,
+            new { Slice = slice, At = timeProvider.GetUtcNow() },
+            cancellationToken: cancellationToken)).ConfigureAwait(false);
+
+        Confirm(slice, shard);
+
+        return (slice, shard);
     }
+
+    private async Task<Shard?> ConfirmAsync(int slice)
+    {
+        try
+        {
+            var startedAt = Now();
+            var shard = _known.TryGetValue(slice, out var known)
+                ? known.Shard
+                : await ReadAsync(slice, CancellationToken.None).ConfigureAwait(false);
+
+            while (shard is not null)
+            {
+                var (isReachable, state) = await ReadStateAsync(shard, slice).ConfigureAwait(false);
+
+                if (state == SliceState.Owned)
+                {
+                    Confirm(slice, shard);
+
+                    return shard;
+                }
+
+                // A shard that is down says so itself when it is used, and some work goes on without it.
+                if (!isReachable)
+                {
+                    return shard;
+                }
+
+                var current = await ReadAsync(slice, CancellationToken.None).ConfigureAwait(false);
+
+                // It never heard of the slice and yet it is the right place: there is nothing to find.
+                if (state is null && current == shard)
+                {
+                    return shard;
+                }
+
+                if (HasPassed(LongestWait, startedAt))
+                {
+                    throw new SliceMovingException();
+                }
+
+                if (current == shard)
+                {
+                    await Task.Delay(BetweenLooks).ConfigureAwait(false);
+                }
+
+                shard = current;
+            }
+
+            return null;
+        }
+        finally
+        {
+            _looking.TryRemove(slice, out _);
+        }
+    }
+
+    private async Task<Shard?> ReadAsync(int slice, CancellationToken cancellationToken)
+    {
+        await using var connection = new SqlConnection(catalog.Control.ConnectionString);
+
+        var name = await connection.QuerySingleOrDefaultAsync<string?>(new CommandDefinition(
+            "SELECT ShardName FROM Slices WHERE Id = @Slice;",
+            new { Slice = slice },
+            cancellationToken: cancellationToken)).ConfigureAwait(false);
+
+        // An id nobody issued is not remembered: made-up ids would fill the memory.
+        if (name is null)
+        {
+            return null;
+        }
+
+        var shard = catalog.Get(name);
+        _known[slice] = new Known(shard, Now(), null);
+
+        return shard;
+    }
+
+    private static async Task<(bool IsReachable, SliceState? State)> ReadStateAsync(Shard shard, int slice)
+    {
+        await using var connection = new SqlConnection(shard.ConnectionString);
+
+        try
+        {
+            await connection.OpenAsync().ConfigureAwait(false);
+
+            var state = await connection
+                .QuerySingleOrDefaultAsync<string?>(
+                    "SELECT State FROM SliceOwnership WHERE SliceId = @Slice;", new { Slice = slice })
+                .ConfigureAwait(false);
+
+            return (true, state is null ? null : Enum.Parse<SliceState>(state));
+        }
+        catch (SqlException) when (connection.State != ConnectionState.Open)
+        {
+            return (false, null);
+        }
+    }
+
+    private void Confirm(int slice, Shard shard) => _known[slice] = new Known(shard, Now(), Now());
+
+    // Real time, not the injected clock: this is about how fast other processes find out, and a test that
+    // stops the clock must not stop that.
+    private static long Now() => TimeProvider.System.GetTimestamp();
+
+    private static bool HasPassed(TimeSpan time, long? since) =>
+        since is not { } at || TimeProvider.System.GetElapsedTime(at) > time;
+
+    private sealed record Known(Shard Shard, long ReadAt, long? ConfirmedAt);
 }

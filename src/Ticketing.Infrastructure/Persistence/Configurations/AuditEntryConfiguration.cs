@@ -9,6 +9,7 @@ internal sealed class AuditEntryConfiguration : IEntityTypeConfiguration<AuditEn
     public void Configure(EntityTypeBuilder<AuditEntry> builder)
     {
         builder.ToTable("AuditEntries");
+        TableShapes.SliceColumn(builder);
         TableShapes.SequenceClustered(builder);
 
         builder.Property(a => a.OrganizationId).IsRequired();

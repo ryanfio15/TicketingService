@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using Ticketing.Domain.Common;
+using Ticketing.Infrastructure.Sharding;
 
 namespace Ticketing.Infrastructure.Persistence.Configurations;
 
@@ -71,6 +72,13 @@ internal static class TableShapes
         builder.Property<long>(SequenceColumn).ValueGeneratedOnAdd();
         builder.HasIndex(SequenceColumn).IsUnique().IsClustered();
     }
+
+    /// <summary>Adds the column naming the slice of a row whose id does not (ADR 0023).</summary>
+    /// <typeparam name="TEntity">The entity type.</typeparam>
+    /// <param name="builder">The entity builder.</param>
+    public static void SliceColumn<TEntity>(EntityTypeBuilder<TEntity> builder)
+        where TEntity : Entity =>
+        builder.Property<int>(SliceMap.Column).HasDefaultValue(RoutedId.First);
 
     /// <summary>
     /// Maps the optimistic concurrency token to SQL Server's <c>rowversion</c>. Surfaced to

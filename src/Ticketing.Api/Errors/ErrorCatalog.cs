@@ -39,6 +39,9 @@ public static class ErrorCatalog
 {
     private static readonly Dictionary<string, HttpStatusCode> Mappings = new(StringComparer.Ordinal)
     {
+        // The event is between two databases for a few seconds.
+        [SliceErrors.Moving.Code] = HttpStatusCode.ServiceUnavailable,
+
         // Validation: well-formed request, fails a business rule.
         [CurrencyErrors.Invalid.Code] = HttpStatusCode.UnprocessableEntity,
         [MoneyErrors.CurrencyMismatch.Code] = HttpStatusCode.UnprocessableEntity,

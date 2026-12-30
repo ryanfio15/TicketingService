@@ -48,6 +48,7 @@ internal sealed class InboxMessageConfiguration : IEntityTypeConfiguration<Inbox
     public void Configure(EntityTypeBuilder<InboxMessage> builder)
     {
         builder.ToTable("InboxMessages");
+        TableShapes.SliceColumn(builder);
         TableShapes.SequenceClustered(builder);
 
         builder.Property(m => m.Provider).IsRequired().HasMaxLength(50);

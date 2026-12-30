@@ -37,6 +37,7 @@ internal sealed class ShardTaskReceiptConfiguration : IEntityTypeConfiguration<S
     public void Configure(EntityTypeBuilder<ShardTaskReceipt> builder)
     {
         builder.ToTable("ShardTaskReceipts");
+        TableShapes.SliceColumn(builder);
         TableShapes.SequenceClustered(builder);
 
         builder.Property(r => r.OrganizationId).IsRequired();
