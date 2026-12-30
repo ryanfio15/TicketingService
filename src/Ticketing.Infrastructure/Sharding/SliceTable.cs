@@ -18,6 +18,14 @@ internal sealed record SliceTable(
     SliceCheck Check,
     IReadOnlyList<string> Unique)
 {
+    /// <summary>
+    /// Whether change tracking lists what changed. Every request writes idempotency records several times, and
+    /// the list of changes puts them all on one page: orders took ten seconds instead of a tenth of one.
+    /// </summary>
+    public bool IsTracked => Table.Name != Untracked;
+
+    private const string Untracked = "IdempotencyRecords";
+
     /// <summary>Lists every table that moves, owners before the rows that belong to them.</summary>
     /// <param name="model">The EF Core model.</param>
     /// <returns>The tables.</returns>

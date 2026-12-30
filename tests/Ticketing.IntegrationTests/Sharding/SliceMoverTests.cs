@@ -507,6 +507,70 @@ public sealed class SliceMoverTests(DatabaseFixture fixture) : SplitOrderTestBas
             .ShouldBe(ReportingCopier.ListTrackedTables(context.Model), ignoreOrder: true);
     }
 
+    [Fact]
+    public async Task Move_WhileRequestsBeginAndEnd_TakesTheirRecordsAlongWithoutTrackingThem()
+    {
+        // They are found by their number and state. Tracking them made every order wait (ADR 0027).
+        await using var source = new SqlConnection(Shards[2]);
+        await source.OpenAsync(Token);
+        string[] before = ["finished", "finishes while copying", "finishes at the end", "fails while copying", "stays"];
+
+        foreach (var key in before)
+        {
+            await AddRecordAsync(source, key, isFinished: key == "finished");
+        }
+
+        IEnumerable<string> tracked = [];
+
+        (await CreateMover(step =>
+        {
+            if (step == SliceMoveStep.Copied)
+            {
+                tracked = source.Query<string>("SELECT OBJECT_NAME(object_id) FROM sys.change_tracking_tables;");
+                Finish("finishes while copying");
+                source.Execute("DELETE FROM IdempotencyRecords WHERE [Key] = N'fails while copying';");
+                AddRecordAsync(source, "begins while copying", isFinished: false).GetAwaiter().GetResult();
+            }
+
+            if (step == SliceMoveStep.Closed)
+            {
+                Finish("finishes at the end");
+                Finish("begins while copying");
+                AddRecordAsync(source, "begins at the end", isFinished: true).GetAwaiter().GetResult();
+            }
+
+            return false;
+        }).RunAsync(await RequestAsync(to: 1), Token)).ShouldBe(SliceMoveState.Done, await LastErrorAsync());
+
+        tracked.ShouldContain("Carts");
+        tracked.ShouldNotContain("IdempotencyRecords");
+        await using var target = new SqlConnection(Shards[1]);
+        (await target.QueryAsync<(string, int)>(
+            "SELECT [Key], Status FROM IdempotencyRecords WHERE SliceId = @Slice AND ClientId = N'moving';",
+            new { Slice })).ShouldBe(
+        [
+            ("finished", 2),
+            ("finishes while copying", 2),
+            ("finishes at the end", 2),
+            ("stays", 1),
+            ("begins while copying", 2),
+            ("begins at the end", 2),
+        ],
+            ignoreOrder: true);
+
+        void Finish(string key) => source.Execute(
+            "UPDATE IdempotencyRecords SET Status = 2, ResponseCode = 200 WHERE [Key] = @key;", new { key });
+    }
+
+    private Task<int> AddRecordAsync(SqlConnection connection, string key, bool isFinished) =>
+        connection.ExecuteAsync(
+            """
+            INSERT INTO IdempotencyRecords
+                (Id, OrganizationId, ClientId, [Key], RequestHash, Status, ResponseCode, CreatedAt, SliceId)
+            VALUES (NEWID(), NEWID(), N'moving', @key, N'hash', @Status, @Code, SYSDATETIMEOFFSET(), @Slice);
+            """,
+            new { key, Status = isFinished ? 2 : 1, Code = isFinished ? 200 : (int?)null, Slice });
+
     private SliceMover CreateMover(Func<SliceMoveStep, bool>? isKilledAt = null, TimeProvider? time = null) =>
         new(
             Factory.Services.GetRequiredService<ShardCatalog>(),
