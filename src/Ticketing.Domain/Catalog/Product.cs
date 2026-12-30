@@ -49,6 +49,9 @@ public sealed class Product : AggregateRoot
     /// </remarks>
     public const int MaxHoldMinutes = 60;
 
+    /// <summary>The most orders per second that can be expected of a product.</summary>
+    public const int MaxExpectedOrdersPerSecond = 100_000;
+
     private Product(
         Guid id,
         Guid organizationId,
@@ -125,6 +128,32 @@ public sealed class Product : AggregateRoot
 
     /// <summary>What the organization charges to move an admission to another slot.</summary>
     public decimal ExchangeFee { get; private set; }
+
+    /// <summary>
+    /// How many orders per second the organization expects when sales open, or null to have it estimated from
+    /// the stock. Databases are added ahead of time for it. It limits nothing.
+    /// </summary>
+    public int? ExpectedOrdersPerSecond { get; private set; }
+
+    /// <summary>Sets how many orders per second are expected when sales open.</summary>
+    /// <param name="ordersPerSecond">From 1 to <see cref="MaxExpectedOrdersPerSecond"/>, or null for an estimate.</param>
+    /// <returns>Success, or a validation error.</returns>
+    public Result Expect(int? ordersPerSecond)
+    {
+        if (Status == ProductStatus.Archived)
+        {
+            return Result.Failure(ProductErrors.ArchivedIsReadOnly);
+        }
+
+        if (ordersPerSecond is < 1 or > MaxExpectedOrdersPerSecond)
+        {
+            return Result.Failure(ProductErrors.ExpectedOrdersInvalid);
+        }
+
+        ExpectedOrdersPerSecond = ordersPerSecond;
+
+        return Result.Success();
+    }
 
     /// <summary>Sets the exchange fee (spec section 11).</summary>
     /// <param name="fee">What to charge per exchange. Must not be negative.</param>
@@ -422,6 +451,11 @@ public static class ProductErrors
     public static readonly Error HoldMinutesInvalid = new(
         "PRODUCT_HOLD_MINUTES_INVALID",
         "Hold duration must be between 1 and 60 minutes.");
+
+    /// <summary>The expected number of orders per second was outside the allowed range.</summary>
+    public static readonly Error ExpectedOrdersInvalid = new(
+        "PRODUCT_EXPECTED_ORDERS_INVALID",
+        "Expected orders per second must be between 1 and 100000.");
 
     /// <summary>No product with that id exists in the caller's organization.</summary>
     public static readonly Error NotFound = new(

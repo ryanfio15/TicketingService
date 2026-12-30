@@ -1,6 +1,7 @@
 using Asp.Versioning;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.AspNetCore.RateLimiting;
 using Ticketing.Api.Authentication;
 using Ticketing.Api.RateLimiting;
@@ -163,27 +164,36 @@ public sealed class ProductsController(ProductService products) : TicketingContr
 
     /// <summary>Publishes a product, making it sellable.</summary>
     /// <param name="id">The product id.</param>
+    /// <param name="request">Optional details. The body can be left out.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>The published product.</returns>
     /// <remarks>
     /// Checks the product is sellable first: at least one ticket type, every ticket type priced,
     /// at least one future slot, and capacity above zero. Idempotent, so a retry after a dropped
     /// response succeeds rather than conflicting.
+    ///
+    /// For a popular event, send <c>expectedOrdersPerSecond</c> at least a day before its sales open, so that there
+    /// is room for the rush. Publish again to change it.
     /// </remarks>
     /// <response code="200">The product is published, or already was.</response>
     /// <response code="401">No token was supplied, or it failed validation.</response>
     /// <response code="403">The caller lacks the ProductManager or OrgAdmin role.</response>
     /// <response code="404">No such product in the caller's organization.</response>
     /// <response code="409">The product is not sellable yet, or is archived. The code says which rule failed.</response>
+    /// <response code="422">The expected number of orders is out of range.</response>
     [HttpPost("{id:guid}/publish")]
     [ProducesResponseType(typeof(ProductResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
-    public async Task<ActionResult<ProductResponse>> Publish(Guid id, CancellationToken cancellationToken)
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<ActionResult<ProductResponse>> Publish(
+        Guid id,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] PublishProductRequest? request,
+        CancellationToken cancellationToken)
     {
-        var result = await products.PublishAsync(id, cancellationToken).ConfigureAwait(false);
+        var result = await products.PublishAsync(id, request, cancellationToken).ConfigureAwait(false);
         if (result.IsFailure)
         {
             return Problem(result.Error);

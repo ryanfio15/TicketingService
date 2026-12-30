@@ -1,3 +1,5 @@
+using Ticketing.Application.Sharding;
+
 namespace Ticketing.Infrastructure.Sharding;
 
 /// <summary>One shard in the control database's list.</summary>
@@ -36,6 +38,12 @@ internal sealed class ShardEntry
 
     /// <summary>When that was, in UTC.</summary>
     public DateTimeOffset? RemovalApprovedAt { get; init; }
+
+    /// <summary>How many orders per second its events are expected to get at most in the next day.</summary>
+    public int PlannedOrdersPerSecond { get; init; }
+
+    /// <summary>Since when it has had little to do, in UTC, if it has.</summary>
+    public DateTimeOffset? QuietSince { get; init; }
 
     /// <summary>What keeps it from its next state, if anything.</summary>
     public string? Note { get; init; }

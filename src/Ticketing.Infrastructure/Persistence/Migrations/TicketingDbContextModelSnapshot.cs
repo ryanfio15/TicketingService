@@ -144,6 +144,9 @@ namespace Ticketing.Infrastructure.Persistence.Migrations
                         .HasPrecision(19, 4)
                         .HasColumnType("decimal(19,4)");
 
+                    b.Property<int?>("ExpectedOrdersPerSecond")
+                        .HasColumnType("int");
+
                     b.Property<int>("HoldMinutes")
                         .HasColumnType("int");
 
@@ -2033,6 +2036,14 @@ namespace Ticketing.Infrastructure.Persistence.Migrations
                     b.Property<string>("Note")
                         .HasMaxLength(1000)
                         .HasColumnType("nvarchar(1000)");
+
+                    b.Property<int>("PlannedOrdersPerSecond")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(0);
+
+                    b.Property<DateTimeOffset?>("QuietSince")
+                        .HasColumnType("datetimeoffset");
 
                     b.Property<int>("RatedOrdersPerSecond")
                         .HasColumnType("int");

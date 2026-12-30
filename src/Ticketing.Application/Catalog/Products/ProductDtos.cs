@@ -33,6 +33,13 @@ public sealed record UpdateProductRequest(
     int DefaultSlotCapacity,
     int? HoldMinutes = null);
 
+/// <summary>Optional details for publishing a product.</summary>
+/// <param name="ExpectedOrdersPerSecond">
+/// How many orders per second you expect when sales open, 1 to 100000. The system makes room for them ahead of
+/// time. Omit it to have it estimated from the stock. It limits nothing.
+/// </param>
+public sealed record PublishProductRequest(int? ExpectedOrdersPerSecond = null);
+
 /// <summary>A product as returned by the API.</summary>
 /// <param name="Id">Identity.</param>
 /// <param name="VenueId">Owning venue.</param>
@@ -43,6 +50,9 @@ public sealed record UpdateProductRequest(
 /// <param name="HoldMinutes">How long a hold on this product lasts, in minutes.</param>
 /// <param name="Status">Draft, Published or Archived.</param>
 /// <param name="ETag">Concurrency token. Send it back in <c>If-Match</c> on updates.</param>
+/// <param name="ExpectedOrdersPerSecond">
+/// Orders per second expected when sales open, or null when it is estimated from the stock.
+/// </param>
 public sealed record ProductResponse(
     Guid Id,
     Guid VenueId,
@@ -52,4 +62,5 @@ public sealed record ProductResponse(
     int DefaultSlotCapacity,
     int HoldMinutes,
     ProductStatus Status,
-    string ETag);
+    string ETag,
+    int? ExpectedOrdersPerSecond = null);

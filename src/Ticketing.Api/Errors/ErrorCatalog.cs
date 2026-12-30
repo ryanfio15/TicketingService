@@ -93,6 +93,7 @@ public static class ErrorCatalog
         [ProductErrors.DescriptionTooLong.Code] = HttpStatusCode.UnprocessableEntity,
         [ProductErrors.CapacityInvalid.Code] = HttpStatusCode.UnprocessableEntity,
         [ProductErrors.HoldMinutesInvalid.Code] = HttpStatusCode.UnprocessableEntity,
+        [ProductErrors.ExpectedOrdersInvalid.Code] = HttpStatusCode.UnprocessableEntity,
         [ProductErrors.ArchivedIsReadOnly.Code] = HttpStatusCode.Conflict,
         [ProductErrors.NoTicketTypes.Code] = HttpStatusCode.Conflict,
         [ProductErrors.TicketTypeWithoutPrice.Code] = HttpStatusCode.Conflict,
