@@ -29,7 +29,7 @@ public sealed class ShardDirectory(ShardCatalog catalog, TimeProvider timeProvid
     private static readonly TimeSpan BetweenLooks = TimeSpan.FromMilliseconds(50);
 
     // Picks the shard with the most room in the next day, in steps of a tenth, and among equals the one with the
-    // fewest slices. Nobody knows yet when this event goes on sale: when it is published, the controller may move
+    // fewest slices. Nobody knows yet when this event goes on sale: when it is published, an operator may move
     // it. Two events created at the same moment may land together, which only makes the balance slightly less even.
     private const string PlaceSql = """
         INSERT INTO Slices (ShardName, CreatedAt)

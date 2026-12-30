@@ -20,7 +20,7 @@ internal sealed class KubernetesSqlServers(
     IOptions<KubernetesOptions> options) : IShardServers
 {
     // Changed fields that Kubernetes fills in itself are left alone: this is a server-side apply.
-    private const string Apply = "?fieldManager=ticketing-controller&force=true";
+    private const string Apply = "?fieldManager=ticketing-shardops&force=true";
 
     /// <inheritdoc />
     public async Task<bool> CreateAsync(Shard shard, CancellationToken cancellationToken)

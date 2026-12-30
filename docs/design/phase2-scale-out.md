@@ -71,7 +71,7 @@ waiting for a lock, not for computing power. Shards with more memory and faster 
    - shard directory           v
           ^              worker pods (one lease per job per shard)
           |                    |
-   shard controller            v
+   shard operations            v
    (adds, fills, drains,   RabbitMQ -> webhooks
     removes shards)            reporting database (copied from every shard)
 ```
@@ -80,7 +80,10 @@ waiting for a lock, not for computing power. Shards with more memory and faster 
 - **Slice:** the unit placed on a shard. A normal event (a product, with all its slots) is one slice. A
   very popular event is several slices, each with part of the stock.
 - **Directory:** the table that says which shard each slice is on.
-- **Shard controller:** a new small service that adds, fills, drains and removes shards.
+- **Shard operations:** a small privileged service that adds, fills, drains and removes shards **when a person asks
+  it to**. It was built to decide that for itself from the sales calendar; that half was removed on 2026-12-30
+  ([ADR 0028](adr/0028-shards-are-controlled-by-a-person.md)). Where this document below says the controller decides
+  something, read it as what an operator decides, with the same figures in front of them.
 
 ### Where data lives
 
@@ -138,7 +141,7 @@ The lock is a shared lock on the slice's row in that table. The shard decides, n
 ## 5. Adding and removing shards automatically
 
 This is the part Kubernetes does not do. It can start a database, but it does not know which events to
-put there or when the data in one is no longer needed. The shard controller does.
+put there or when the data in one is no longer needed. An operator does, through `Ticketing.ShardOps`.
 
 It creates and removes shards through one interface with two versions: a **database** in one shared SQL
 Server for development, and a **SQL Server of its own** on Kubernetes. All the rules below are the same for
@@ -172,9 +175,13 @@ have something better: every slot already has a `SalesOpenAt`.
 
 1. Publishing an event reserves capacity: an expected peak in orders/s, entered by the organizer or
    estimated from the stock and past sales.
-2. Every minute the controller adds up the reservations for the next 24 hours.
-3. If they exceed 70% of what the active shards can do, it adds shards at least one hour ahead.
+2. `Ticketing.ShardOps list` adds up the reservations for the next 24 hours and shows them per database.
+3. If they exceed 70% of what the active shards can do, **an operator adds a shard** at least one hour ahead.
+   Until [ADR 0028](adr/0028-shards-are-controlled-by-a-person.md) a program did steps 2 and 3 every minute.
 4. The same calendar raises the number of API pods before sales open.
+
+**This is the part that is now a person's job, and it is the one with a deadline.** Nothing watches the calendar out
+of hours. The decision does not have to be fast — openings are known days ahead — but it does have to be remembered.
 
 Measured load is the second trigger, for slow growth: over 70% of a shard's rated orders/s for 10
 minutes, commit p95 over 200 ms, or data in daily use over 70% of its memory. Only the first of the three is
@@ -184,14 +191,15 @@ handled by the waiting room, not by new databases.
 
 ### Where events go: the load balancing
 
-- A new event goes to the active shard with the **most room** in the next day. Its own opening time is only
-  known once it is published. If two big events then open together on one shard, one of them moves
-  ([ADR 0026](adr/0026-the-controller-decides-from-the-sales-calendar.md)).
+- A new event goes to the active shard with the **most room** in the next day; that placement is still automatic, and
+  needs no judgement. Its own opening time is only known once it is published. If two big events then open together on
+  one shard, an operator moves one.
 - A very popular event is split into slices on different shards (section 6).
-- If a shard is still overloaded, the controller moves its smaller, quieter slices away. Moving the
+- If a shard is still overloaded, move its smaller, quieter slices away. Moving the
   busy one would add load to the shard that is already struggling.
-- Limits on the controller: one move per shard at a time, no moves within an hour of a sales opening,
-  and a pause between decisions so it does not move things back and forth.
+- Limits that remain in the machinery: one move per shard at a time, and a move whose pause would run over 5 s is
+  undone and can be tried again. **No move within an hour of a sales opening** used to be enforced by the planner and
+  is now the operator's judgement ([ADR 0028](adr/0028-shards-are-controlled-by-a-person.md)).
 
 ### Moving a slice
 
@@ -215,8 +223,8 @@ let both sell. If the freeze passes its time limit, the move is cancelled and re
 
 ### When to remove
 
-**Mostly by waiting.** Events end. The controller stops placing events on a shard and lets it empty, so
-little is moved. It starts draining when all of these hold:
+**Mostly by waiting.** Events end. An operator stops placing events on a shard (`drain`) and lets it empty, so
+little is moved. Draining is worth starting when all of these hold:
 
 - the other shards can carry the next 7 days of reservations at under 60%;
 - the shard has been under 30% of its rated load for 24 hours;
@@ -300,7 +308,7 @@ fake gateway; Stripe asks not to be load tested.
 
 ## 9. Which database: SQL Server
 
-**We stay on SQL Server 2022** (agreed 2026-12-28). Routing, balancing and the controller would be the same
+**We stay on SQL Server 2022** (agreed 2026-12-28). Routing, balancing and shard operations would be the same
 on any database. SQL Server keeps the tuned SQL, the job locks, the partitions and the load test results, so
 the only new thing is the sharding itself.
 
@@ -327,7 +335,7 @@ Infrastructure, as today, keeps that option open.
   Domain rules stay as they are.
 - **`SliceId`** on every shard table, as part of the primary key, added in step 5 when slices can move. Until
   then the ID alone says it. Existing rows are slice 1.
-- **New:** shard controller, slice mover, waiting room, reporting database.
+- **New:** shard operations, slice mover, waiting room, reporting database.
 - **API additions**, all optional for callers: `slotId` on cart creation, waiting room endpoints and token. A
   queued payment would add a "waiting for payment" state, which needs its own decision.
 - **CLAUDE.md:** the ID rule, and a Kubernetes client package, which needs approval.
@@ -342,7 +350,7 @@ Each step ends with a test, and the next one starts only if it passes.
 | 2. Kubernetes (**done**) | API, worker and one shard, with API pods scaling | FABRIC | Phase 1 load tests give the same results |
 | 3. Measure (**done**) | 1, 2 and 4 shards, **each on its own server** | FABRIC | Each added shard gives at least 80% of the first one's rate, or we know what stops it |
 | 4. Orders across shards | Section 7 and the reporting database | Laptop | A process killed at any point of a two-shard order still ends correct |
-| 5. Mover and controller (**done**) | Section 5 | Laptop, then FABRIC | A slice moves during a load test with 0 lost orders, 0 oversold and under 5 s pause. A shard is added, filled, drained and archived without help |
+| 5. Mover and operations (**done**) | Section 5 | Laptop, then FABRIC | A slice moves during a load test with 0 lost orders, 0 oversold and under 5 s pause. A shard is added, filled, drained and archived on request |
 | 6. Popular events | Section 6 | Laptop, then FABRIC | A sold-out event under a rush sells exactly its stock |
 | 7. Write-up | What 10,000 orders/s needs at each layer, from the measurements | | Every figure in section 2 is measured or marked as an estimate |
 
@@ -352,7 +360,7 @@ control database about the user; remembering the answer for a minute raised four
 cores per database, the API servers are the limit: about 280 orders/s for each 8-core server, so about 36 of them
 for 10,000/s (checkout only, extrapolated from five). Details are in [`tests/load/README.md`](../../tests/load/README.md).
 
-**Step 5 result (2026-12-30).** On FABRIC the controller started three more SQL Servers and spread 12 events over them
+**Step 5 result (2026-12-30).** On FABRIC three more SQL Servers were started and 12 events spread over them
 while they sold. Eleven moves made buyers wait 1.7 to 3.7 s, no order was lost and nothing oversold. An emptied database was
 backed up and then deleted after approval. Emptying another one got stuck, because comparing the two copies took
 too long on a first database with 300,000 orders; the copies are compared before the pause since then (ADR 0024),
@@ -364,7 +372,7 @@ the logic. It says nothing about speed, because the shards share one machine.
 
 **FABRIC.** Four shards need three more database servers than today; whether the project's quota allows them
 has not been checked. The current lease ends 2026-12-30, and leases are short, so everything must install
-from scripts. The controller can only use servers already reserved there. One shard gets a standby, to test
+from scripts. Only servers already reserved there can be used. One shard gets a standby, to test
 failover.
 
 **What four shards cannot show.** Limits that only appear at full size, such as the load on Redis, RabbitMQ
@@ -378,7 +386,7 @@ as the servers allow.
 | 1 | What is 10,000/s for? | **Agreed:** a learning target, measured with 1, 2 and 4 shards |
 | 2 | Which database? | **Agreed:** SQL Server 2022, Developer edition |
 | 3 | How far is one popular event split? | Open. Recommended: at most 8 slices, with a waiting room |
-| 4 | May the controller delete shards by itself? | **Agreed:** everything automatic except the final deletion, at first |
+| 4 | May a program delete shards by itself? | **Agreed 2026-12-30 (ADR 0028):** no, and it decides none of the rest either. A person asks; the program carries it out. Deletion needs a second, explicit approval |
 | 5 | Refund one event if it is lost from a mixed cart? | **Agreed:** yes, and keep the rest of the order |
 | 6 | Is a minute's delay acceptable when disabling a user? | **Agreed:** yes |
 

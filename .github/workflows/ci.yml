@@ -288,13 +288,13 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Build the controller image
+      - name: Build the shard operations image
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: src/Ticketing.Controller/Dockerfile
+          file: src/Ticketing.ShardOps/Dockerfile
           push: false
-          tags: ticketing-controller:${{ github.sha }}
+          tags: ticketing-shardops:${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 

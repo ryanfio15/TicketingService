@@ -1,8 +1,14 @@
 # 0026. The controller decides from the sales calendar
 
-- Status: accepted
+- Status: superseded by [ADR 0028](0028-shards-are-controlled-by-a-person.md) (2026-12-30)
 - Date: 2026-12-30
 - Deciders: maintainer
+
+> **Superseded the same day it was measured.** The controller described here was built, ran on FABRIC and worked, and
+> was then removed: a person decides now, through the admin API, and the worker only carries the moves out. ADR 0028
+> gives the reasoning. What this ADR says about *deciding from the sales calendar rather than from load* is still how
+> the system is meant to be sized — it is now advice shown to an operator instead of an action taken by a program.
+> Kept rather than deleted because the next person to suggest automating this should be able to read what was tried.
 
 ## Context
 

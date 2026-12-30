@@ -2,7 +2,7 @@ using System.Collections.Concurrent;
 using Dapper;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Options;
-using Ticketing.Application.Sharding.Planning;
+using Ticketing.Application.Sharding;
 
 namespace Ticketing.Infrastructure.Sharding;
 
@@ -13,7 +13,7 @@ namespace Ticketing.Infrastructure.Sharding;
 /// It remembers the last minutes, so there has to be one for the whole process. After a restart the first
 /// numbers are of a shorter time.
 /// </remarks>
-public sealed class ShardLoadReader(IOptions<PlannerOptions> options, TimeProvider timeProvider)
+public sealed class ShardLoadReader(IOptions<ShardLoadOptions> options, TimeProvider timeProvider)
 {
     private readonly ConcurrentDictionary<string, History> _histories = new(StringComparer.Ordinal);
 
@@ -46,20 +46,18 @@ public sealed class ShardLoadReader(IOptions<PlannerOptions> options, TimeProvid
             """,
             new
             {
-                From = now.AddMinutes(-Math.Max(options.Value.RushMinutes, options.Value.KeepStillMinutes)),
+                From = now.AddMinutes(-options.Value.RushMinutes),
                 Until = now.AddDays(options.Value.CarryDays),
             },
             commandTimeout: 60,
             cancellationToken: cancellationToken)).ConfigureAwait(false)).ToLookup(row => row.Slice);
 
-        var planner = new ShardPlanner(options.Value);
-
         return measured.Keys.Union(openings.Select(group => group.Key)).ToDictionary(
             slice => slice,
             slice => new SliceLoad(
                 measured.GetValueOrDefault(slice),
-                [.. openings[slice].Select(row => new PlannedOpening(
-                    row.At, row.Expected ?? planner.Estimate(row.Capacity)))]));
+                [.. openings[slice].Select(row => new SalesOpening(
+                    row.At, row.Expected ?? options.Value.Estimate(row.Capacity)))]));
     }
 
     /// <summary>Counts new orders since the last time, and averages over the last minutes.</summary>

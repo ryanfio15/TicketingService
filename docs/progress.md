@@ -5,13 +5,17 @@ Spec: `docs/design/phase1.md`.
 
 ## Resume here
 
-Stopped on 2026-12-30. Phase 2 step 5 is built and merged (PRs #30 to #34), with one defect open. Nothing is half-built.
+Stopped on 2026-12-30. Phase 2 step 5 is built and merged (PRs #30 to #34). Nothing is half-built.
+
+**Since then, on branch `fix/stuck-drain`:** the stuck drain is fixed in code, and **the automatic shard controller was
+removed** on the maintainer's decision — a person controls the databases now, through `Ticketing.ShardOps`
+([ADR 0028](design/adr/0028-shards-are-controlled-by-a-person.md)). Step 4 below says what was kept and why.
 
 **Next, in this order:**
 
-1. **Fix: emptying a database can get stuck.** With about 300,000 orders in the target database, moves to it run out of
-   time while the two copies are compared, and the controller tries forever (`tests/load/README.md`, "Moving events while
-   they sell"). Two parts, **one of them done 2026-12-30** (branch `fix/stuck-drain`):
+1. **Fix: emptying a database can get stuck.** With about 300,000 orders in the target database, moves to it ran out of
+   time while the two copies were compared, and the move was asked for again and again (`tests/load/README.md`, "Moving
+   events while they sell"). Two parts, **one of them done 2026-12-30**:
    - [x] **The comparison no longer runs whole inside the pause.** It runs once before it, where it may take as long as
          it likes, and the pause compares only what was copied after that. A failed move also waits twice as long before
          each further attempt. ADR 0024 records both, and the window the pause can no longer see: a target row damaged
@@ -31,8 +35,9 @@ part 2 below). For step 5, parts 3 and 4 were not tested with `TICKETING_TEST_SH
 
 **Test servers.** The FABRIC reservation at CERN ends 2026-12-31 06:49 UTC, and the one in Michigan ended on 2026-12-30.
 Both are left to expire, so load tests need new servers: `fabric/README.md`, then `kubernetes/README.md` with `pool`.
-Set in the ConfigMap `ticketing-controller` for the tests: `Controller__IntervalSeconds` 10, `Controller__MeasureMinutes`
-1, `Controller__MoveAgainAfterMinutes` 5 and `Controller__QuietMinutes` 3. If ssh says that the FABRIC gateway's
+Set `ShardOps__IntervalSeconds` to 10 in the ConfigMap `ticketing-shardops` for the tests, so that a move asked for by
+hand begins promptly; the settings that paced the planner are gone with it. Ask for the moves the test needs with
+`dotnet Ticketing.ShardOps.dll move <event> <database> --why ...`. If ssh says that the FABRIC gateway's
 host key changed, do not accept it; `fabric/README.md` explains `FABRIC_BASTION_ADDRESS`.
 
 **Only on the maintainer's computer,** in `fabric/.local` (ignored by git): `step5-evidence` has the controller's log and
@@ -117,17 +122,25 @@ orders/s needs. Section 12 lists the decisions still open.
         and saving leaves those units counted as sold with no ticket. The stock check reports it.
   - [x] **3. Adding and emptying databases (2026-12-30)** ([ADR 0025](design/adr/0025-databases-come-and-go.md)).
         A database can be created, filled, emptied, backed up and deleted while the API and the worker run. Deleting
-        needs a person's approval. So far only tests do any of it; the controller is next.
-  - [x] **4. Controller (2026-12-30)** ([ADR 0026](design/adr/0026-the-controller-decides-from-the-sales-calendar.md)).
-        `Ticketing.Controller` adds databases before big sales open, evens them out, and empties quiet ones. Publishing
-        a product can say how many orders per second to expect. Not built: adding databases because commits are slow
-        or the data outgrows the memory.
+        needs a person's approval.
+  - [x] **4. Controller (2026-12-30), then removed the same day**
+        ([ADR 0026](design/adr/0026-the-controller-decides-from-the-sales-calendar.md), superseded by
+        [ADR 0028](design/adr/0028-shards-are-controlled-by-a-person.md)). It was built, it ran on FABRIC and it
+        worked. It was then removed on the maintainer's decision: moves are days apart and each one makes buyers wait
+        seconds, there are at most eight databases, and a person can hold that against a sales calendar. The stuck
+        drain showed the shape of the risk — a loop that could act but had no way to notice that acting was failing.
+        **What is left is `Ticketing.ShardOps`**, the same privileged program with the planner taken out: it carries
+        out what an operator asks (`list`, `add`, `drain`, `resume`, `move`, `approve-removal`) and decides nothing.
+        Publishing a product can still say how many orders per second to expect; it is now shown to a person rather
+        than acted on.
   - [x] **5. The same on FABRIC, with the load test (2026-12-30)**
         ([ADR 0027](design/adr/0027-one-sql-server-per-shard-on-kubernetes.md), `tests/load/README.md`). Every
-        database is a SQL Server of its own that the controller starts on Kubernetes. Events moved while they sold, with
+        database is a SQL Server of its own, started on Kubernetes. Events moved while they sold, with
         no order lost, nothing oversold and at most 4.4 s of waiting. Fixed on the way: moves slowed all orders down;
-        the worker's sweep of lapsed holds locked many events at once and stopped their sale for seconds; the controller
-        counted almost no orders on an overloaded database.
+        the worker's sweep of lapsed holds locked many events at once and stopped their sale for seconds; the counting
+        of orders on an overloaded database. **The run itself still stands** — what it proved about the mover under
+        load is a property of the mover. What it proved about a program choosing the moves well is no longer about
+        anything in the tree; a person chooses them now.
         **Emptying a database could get stuck; fixed in code 2026-12-30, not yet measured** (see "Resume here").
         Also open: a move rarely finishes on a database that is already overloaded, and the sweep fix was not measured again on
         a database with 370,000 orders, where orders were also slow without the worker.

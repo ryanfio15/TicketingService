@@ -97,7 +97,7 @@ public abstract class ShardedSalesTestBase(DatabaseFixture fixture) : IAsyncLife
 
     /// <summary>
     /// Gives every shard as many slices as the fullest one, or a new event would go wherever a test that moved
-    /// slices left the fewest. What the controller planned for in another test is forgotten for the same reason.
+    /// slices left the fewest. What another test planned for is forgotten for the same reason.
     /// </summary>
     private async Task EvenOutAsync()
     {
