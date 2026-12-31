@@ -22,6 +22,7 @@ using Ticketing.Application.Reconciliation;
 using Ticketing.Application.Reporting;
 using Ticketing.Application.Sharding;
 using Ticketing.Application.Tickets;
+using Ticketing.Contracts;
 using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Channels;
 using Ticketing.Domain.Common;
@@ -297,7 +298,7 @@ public abstract class ShardedSalesTestBase(DatabaseFixture fixture) : IAsyncLife
         {
             Content = body is null
                 ? null
-                : JsonContent.Create(body, options: Ticketing.Api.Serialization.TicketingJson.Options),
+                : JsonContent.Create(body, options: Ticketing.Contracts.TicketingJson.Options),
         };
         using var response = await Admin.SendAsync(request, Token);
         response.IsSuccessStatusCode.ShouldBeTrue(

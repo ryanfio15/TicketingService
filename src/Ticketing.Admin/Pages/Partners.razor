@@ -1,0 +1,302 @@
+@*
+    Partners: resellers and online travel agents that sell on this organization's behalf
+    (spec section 12.6).
+
+    OrgAdmin only, matching the API, and for the reason PartnersController gives in its own
+    remarks: issuing credentials grants a third party the ability to sell, which is not an
+    operational task.
+*@
+@page "/partners"
+@attribute [Authorize(Roles = "OrgAdmin")]
+@inject TicketingApi Api
+@using Ticketing.Domain.Channels
+@using Ticketing.Domain.Partners
+
+<PageTitle>Partners</PageTitle>
+
+<h1>Partners</h1>
+
+@if (error is not null)
+{
+    <p class="error" role="alert">@error</p>
+}
+
+@if (issued is not null)
+{
+    @*
+        Shown once, and never again: the API keeps only a hash. This block deliberately does not
+        offer to "save" or "copy to our records" anywhere, because the moment these are stored
+        somewhere convenient is the moment a partner's selling credentials start leaking.
+    *@
+    <div class="confirm">
+        <h2>Credentials for @issuedFor</h2>
+        <p>
+            <strong>This secret is shown once.</strong> It cannot be read again — the API stores
+            only a hash of it. Send it to the partner over a channel you trust, and if it is lost,
+            issue new credentials rather than looking for it.
+        </p>
+        <dl>
+            <dt>Client id</dt>
+            <dd><code>@issued.ClientId</code></dd>
+            <dt>Secret</dt>
+            <dd><code>@issued.Secret</code></dd>
+            <dt>Token endpoint</dt>
+            <dd><code>@issued.TokenEndpoint</code></dd>
+        </dl>
+        <button type="button" @onclick="DismissCredentials">I have sent them</button>
+    </div>
+}
+
+@if (partners is null)
+{
+    <p>Loading&hellip;</p>
+}
+else if (partners.Items.Count == 0)
+{
+    <p>No partners yet.</p>
+}
+else
+{
+    <table>
+        <thead>
+            <tr>
+                <th>Partner</th>
+                <th>Contact</th>
+                <th>Payment</th>
+                <th class="number">Rate</th>
+                <th>State</th>
+                <th>Credentials</th>
+                <th></th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var partner in partners.Items)
+            {
+                <tr>
+                    <td><a href="partners/@partner.Id">@partner.LegalName</a></td>
+                    <td>@partner.ContactEmail</td>
+                    <td>@partner.PaymentMode</td>
+                    <td class="number">@partner.RatePercent.ToString("0.##")%</td>
+                    <td>@partner.Status</td>
+                    <td>
+                        @if (partner.ClientId is { Length: > 0 } clientId)
+                        {
+                            <code>@clientId</code>
+                        }
+                        else
+                        {
+                            <span class="quiet">none issued</span>
+                        }
+                    </td>
+                    <td>
+                        @if (partner.ClientId is null)
+                        {
+                            <button type="button" disabled="@busy"
+                                    @onclick="() => IssueAsync(partner)">
+                                Issue credentials
+                            </button>
+                        }
+                        else if (partner.Status == PartnerStatus.Active)
+                        {
+                            <button type="button" disabled="@busy"
+                                    @onclick="() => SuspendAsync(partner.Id)">
+                                Suspend
+                            </button>
+                        }
+                        else
+                        {
+                            <button type="button" disabled="@busy"
+                                    @onclick="() => ActivateAsync(partner.Id)">
+                                Activate
+                            </button>
+                        }
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+
+    @if (partners.NextCursor is { Length: > 0 } next)
+    {
+        <button type="button" @onclick="() => LoadAsync(next)">Show more</button>
+    }
+}
+
+<h2>Add a partner</h2>
+
+<form @onsubmit="CreateAsync" @onsubmit:preventDefault>
+    <label>
+        Legal name
+        <input @bind="legalName" maxlength="200" />
+    </label>
+    <label>
+        Contact email
+        <input type="email" @bind="contactEmail" maxlength="320" />
+    </label>
+    <label>
+        Contact phone
+        <input @bind="contactPhone" maxlength="40" />
+    </label>
+    <label>
+        Who takes the money
+        <select @bind="paymentMode">
+            @foreach (var mode in Enum.GetValues<ChannelPaymentMode>())
+            {
+                <option value="@mode">@mode</option>
+            }
+        </select>
+    </label>
+    <label>
+        Commission
+        <input type="number" step="0.01" min="0" max="100" @bind="ratePercent" /> %
+    </label>
+    <button type="submit" disabled="@busy">Create</button>
+</form>
+
+<p class="quiet">
+    A new partner starts in Onboarding and cannot be activated until credentials have been issued.
+</p>
+
+@code
+{
+    private Page<PartnerResponse>? partners;
+    private IssuedCredentialsResponse? issued;
+    private string? issuedFor;
+    private string? error;
+    private bool busy;
+
+    private string legalName = string.Empty;
+    private string contactEmail = string.Empty;
+    private string contactPhone = string.Empty;
+    private ChannelPaymentMode paymentMode = ChannelPaymentMode.Collected;
+    private decimal ratePercent;
+
+    protected override Task OnInitializedAsync() => LoadAsync(null);
+
+    private async Task LoadAsync(string? cursor)
+    {
+        var result = await Api.GetPartnersAsync(cursor, CancellationToken.None).ConfigureAwait(true);
+
+        if (!result.IsOk)
+        {
+            error = result.IsRefused
+                ? "Only an organization administrator may see partners."
+                : result.Error;
+
+            return;
+        }
+
+        error = null;
+        partners = partners is null || cursor is null
+            ? result.Value
+            : new Page<PartnerResponse>(
+                [.. partners.Items, .. result.Value!.Items], result.Value.NextCursor);
+    }
+
+    private async Task CreateAsync()
+    {
+        busy = true;
+
+        try
+        {
+            var result = await Api
+                .CreatePartnerAsync(
+                    new CreatePartnerRequest(
+                        legalName, contactEmail, contactPhone, paymentMode, ratePercent),
+                    CancellationToken.None)
+                .ConfigureAwait(true);
+
+            if (result.IsOk)
+            {
+                legalName = string.Empty;
+                contactEmail = string.Empty;
+                contactPhone = string.Empty;
+                ratePercent = 0m;
+                partners = null;
+
+                await LoadAsync(null).ConfigureAwait(true);
+
+                return;
+            }
+
+            error = result.IsRefused ? "Only an organization administrator may add partners." : result.Error;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task IssueAsync(PartnerResponse partner)
+    {
+        busy = true;
+
+        try
+        {
+            var result = await Api
+                .IssueCredentialsAsync(partner.Id, CancellationToken.None)
+                .ConfigureAwait(true);
+
+            if (result.IsOk)
+            {
+                issued = result.Value;
+                issuedFor = partner.LegalName;
+                partners = null;
+                error = null;
+
+                await LoadAsync(null).ConfigureAwait(true);
+
+                return;
+            }
+
+            error = result.IsRefused ? "Only an organization administrator may issue credentials." : result.Error;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    // Dropped from memory as soon as the operator says they are done with it. It was never
+    // written anywhere else, and this leaves nothing on screen for the next person at the desk.
+    private void DismissCredentials()
+    {
+        issued = null;
+        issuedFor = null;
+    }
+
+    private Task ActivateAsync(Guid id) =>
+        ChangeAsync(id, (api, token) => api.ActivatePartnerAsync(id, token));
+
+    private Task SuspendAsync(Guid id) =>
+        ChangeAsync(id, (api, token) => api.SuspendPartnerAsync(id, token));
+
+    private async Task ChangeAsync(
+        Guid id, Func<TicketingApi, CancellationToken, Task<ApiResult<PartnerResponse>>> change)
+    {
+        busy = true;
+
+        try
+        {
+            var result = await change(Api, CancellationToken.None).ConfigureAwait(true);
+
+            if (result.IsOk)
+            {
+                partners = null;
+                error = null;
+
+                await LoadAsync(null).ConfigureAwait(true);
+
+                return;
+            }
+
+            error = result.IsRefused
+                ? "Only an organization administrator may change a partner."
+                : result.Error;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

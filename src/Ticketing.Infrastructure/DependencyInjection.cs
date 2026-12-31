@@ -12,6 +12,7 @@ using StackExchange.Redis;
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Admin;
 using Ticketing.Application.Auditing;
+using Ticketing.Application.Catalog;
 using Ticketing.Application.Catalog.Products;
 using Ticketing.Application.Catalog.Slots;
 using Ticketing.Application.Catalog.TicketTypes;
@@ -413,6 +414,10 @@ public static class DependencyInjection
         services.AddScoped<ProductService>();
         services.AddScoped<TicketTypeService>();
         services.AddScoped<SlotService>();
+
+        // The shopper-facing half of the catalog (ADR 0029). Reads through the same repositories
+        // as the three above, so the tenant filter and shard routing are the same ones.
+        services.AddScoped<CatalogService>();
         services.AddScoped<AuditService>();
         services.AddScoped<AppUserService>();
         services.AddScoped<InventoryService>();

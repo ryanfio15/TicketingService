@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Dapper;
 using Ticketing.Application.Reporting;
+using Ticketing.Contracts;
 using Ticketing.Infrastructure.Persistence;
 
 namespace Ticketing.Infrastructure.Reporting;

@@ -1,0 +1,141 @@
+@*
+    The sales report (spec section 12.7). Finance as well as OrgAdmin, matching
+    ReportsController's own policy.
+
+    Every figure here comes from rollups that the worker recomputes, so the report is only as
+    current as its last pass -- which is why "as at" is shown beside the total rather than left
+    for somebody to assume (ADR 0009).
+*@
+@page "/reports"
+@attribute [Authorize(Roles = "OrgAdmin,Finance")]
+@inject TicketingApi Api
+
+<PageTitle>Sales</PageTitle>
+
+<h1>Sales</h1>
+
+<form @onsubmit="LoadAsync" @onsubmit:preventDefault>
+    <label>
+        From
+        <input type="date" @bind="from" />
+    </label>
+    <label>
+        To
+        <input type="date" @bind="to" />
+    </label>
+    <label>
+        Grouped by
+        <select @bind="groupBy">
+            @foreach (var grouping in Enum.GetValues<SalesGrouping>())
+            {
+                <option value="@grouping">@grouping</option>
+            }
+        </select>
+    </label>
+    <button type="submit" disabled="@busy">Show</button>
+</form>
+
+@if (error is not null)
+{
+    <p class="error" role="alert">@error</p>
+}
+
+@if (report is not null)
+{
+    <p class="quiet">
+        @report.From.ToString("yyyy-MM-dd") to @report.To.ToString("yyyy-MM-dd").
+        @if (report.ComputedAt is { } computed)
+        {
+            @* The oldest rollup in the range, because a report is only as current as its least
+               current row. *@
+            <text>Figures as at @computed.LocalDateTime.ToString("g").</text>
+        }
+        else
+        {
+            <text>No figures were rolled up in this range.</text>
+        }
+    </p>
+
+    @if (report.Rows.Count == 0)
+    {
+        <p>Nothing sold in this range.</p>
+    }
+    else
+    {
+        <table>
+            <thead>
+                <tr>
+                    <th>@groupBy</th>
+                    <th class="number">Units</th>
+                    <th class="number">Gross</th>
+                    <th class="number">Discounts</th>
+                    <th class="number">Fees</th>
+                    <th class="number">Tax</th>
+                    <th class="number">Net</th>
+                    <th class="number">Refunded</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var row in report.Rows)
+                {
+                    <tr>
+                        <td>@row.Key</td>
+                        <td class="number">@row.Units</td>
+                        <td class="number">@Amount(row.Gross, row.Currency)</td>
+                        <td class="number">@Amount(row.Discounts, row.Currency)</td>
+                        <td class="number">@Amount(row.Fees, row.Currency)</td>
+                        <td class="number">@Amount(row.Tax, row.Currency)</td>
+                        <td class="number">@Amount(row.Net, row.Currency)</td>
+                        <td class="number">@Amount(row.Refunded, row.Currency)</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+}
+
+@code
+{
+    private ReportResponse<SalesReportRow>? report;
+    private DateOnly from = DateOnly.FromDateTime(DateTime.Now).AddDays(-30);
+    private DateOnly to = DateOnly.FromDateTime(DateTime.Now);
+    private SalesGrouping groupBy = SalesGrouping.Day;
+    private string? error;
+    private bool busy;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    // Rendered with the row's own currency rather than the viewer's locale: these are amounts in
+    // the currency they were taken in, and formatting 25.00 USD as a local-currency symbol would
+    // state something untrue.
+    private static string Amount(decimal value, string currency) =>
+        $"{value.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)} {currency}";
+
+    private async Task LoadAsync()
+    {
+        busy = true;
+
+        try
+        {
+            var result = await Api
+                .GetSalesReportAsync(from, to, groupBy, CancellationToken.None)
+                .ConfigureAwait(true);
+
+            if (result.IsOk)
+            {
+                report = result.Value;
+                error = null;
+
+                return;
+            }
+
+            error = result.IsRefused
+                ? "Reports are for administrators and finance."
+                : result.Error;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

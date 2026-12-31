@@ -1,4 +1,4 @@
-namespace Ticketing.Application.Catalog.Venues;
+namespace Ticketing.Contracts;
 
 /// <summary>Request to create a venue.</summary>
 /// <param name="Name">Display name. Required, at most 200 characters, unique in the organization.</param>

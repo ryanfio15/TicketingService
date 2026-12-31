@@ -7,6 +7,7 @@ using Ticketing.Api.Authentication;
 using Ticketing.Application.Channels;
 using Ticketing.Application.Orders;
 using Ticketing.Application.Partners;
+using Ticketing.Contracts;
 using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Channels;
 using Ticketing.Domain.Inventory;

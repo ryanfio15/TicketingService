@@ -1,0 +1,215 @@
+@*
+    One product: its details, the slots it runs in, and the ticket types it sells. Publishing is
+    here rather than on the list, because it is the decision that makes a product sellable and it
+    should be taken while looking at what is actually configured.
+*@
+@page "/products/{Id:guid}"
+@attribute [Authorize(Roles = "OrgAdmin,ProductManager")]
+@inject TicketingApi Api
+@using Ticketing.Domain.Catalog
+
+<PageTitle>@(product?.Name ?? "Product")</PageTitle>
+
+<p><a href="products">&larr; Products</a></p>
+
+@if (error is not null)
+{
+    <p class="error" role="alert">@error</p>
+}
+
+@if (product is null)
+{
+    <p>Loading&hellip;</p>
+}
+else
+{
+    <h1>@product.Name</h1>
+    <p class="quiet">@product.Kind · @product.Status</p>
+
+    <form @onsubmit="SaveAsync" @onsubmit:preventDefault>
+        <label>
+            Name
+            <input @bind="editName" maxlength="200" />
+        </label>
+        <label>
+            Description
+            <textarea @bind="editDescription" maxlength="2000" rows="3"></textarea>
+        </label>
+        <label>
+            Capacity per slot
+            <input type="number" min="1" @bind="editCapacity" />
+        </label>
+        <label>
+            Hold minutes
+            <input type="number" min="1" max="60" @bind="editHoldMinutes" />
+        </label>
+        <button type="submit" disabled="@busy">Save</button>
+    </form>
+
+    @if (saveMessage is not null)
+    {
+        <p role="status">@saveMessage</p>
+    }
+
+    <h2>Selling</h2>
+
+    @if (product.Status == ProductStatus.Draft)
+    {
+        <p>
+            This product is a draft and cannot be sold. Publishing needs at least one slot and one
+            ticket type; the API refuses it otherwise and says which is missing.
+        </p>
+        <label>
+            Orders per second expected when sales open
+            <input type="number" min="1" max="100000" @bind="expectedOrdersPerSecond"
+                   placeholder="estimated from the stock" />
+        </label>
+        <button type="button" disabled="@busy" @onclick="PublishAsync">Publish</button>
+    }
+    else if (product.Status == ProductStatus.Published)
+    {
+        <p>
+            Published@(product.ExpectedOrdersPerSecond is { } rate
+                ? $", expecting about {rate} orders per second at the on-sale."
+                : ", with the rush estimated from the stock.")
+        </p>
+        <button type="button" disabled="@busy" @onclick="ArchiveAsync">Archive</button>
+    }
+    else
+    {
+        <p>Archived. It cannot be sold, and its history is kept.</p>
+    }
+
+    <ProductSlots ProductId="Id" />
+    <ProductTicketTypes ProductId="Id" />
+}
+
+@code
+{
+    /// <summary>The product being shown.</summary>
+    [Parameter]
+    public Guid Id { get; set; }
+
+    private ProductResponse? product;
+    private string? error;
+    private string? saveMessage;
+    private bool busy;
+
+    private string editName = string.Empty;
+    private string? editDescription;
+    private int editCapacity;
+    private int editHoldMinutes;
+    private int? expectedOrdersPerSecond;
+
+    protected override Task OnParametersSetAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        var result = await Api.GetProductAsync(Id, CancellationToken.None).ConfigureAwait(true);
+
+        if (!result.IsOk)
+        {
+            error = result.IsRefused ? "You do not have access to this product." : result.Error;
+
+            return;
+        }
+
+        error = null;
+        Fill(result.Value!);
+    }
+
+    private void Fill(ProductResponse value)
+    {
+        product = value;
+        editName = value.Name;
+        editDescription = value.Description;
+        editCapacity = value.DefaultSlotCapacity;
+        editHoldMinutes = value.HoldMinutes;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (product is null)
+        {
+            return;
+        }
+
+        busy = true;
+        saveMessage = null;
+
+        try
+        {
+            // The ETag read with the product goes back as If-Match. If somebody else changed it
+            // meanwhile the API answers 412 and this screen says so, rather than overwriting
+            // their change (CLAUDE.md API conventions).
+            var result = await Api
+                .UpdateProductAsync(
+                    Id,
+                    new UpdateProductRequest(editName, editDescription, editCapacity, editHoldMinutes),
+                    product.ETag,
+                    CancellationToken.None)
+                .ConfigureAwait(true);
+
+            Apply(result, "Saved.");
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task PublishAsync()
+    {
+        busy = true;
+        saveMessage = null;
+
+        try
+        {
+            var result = await Api
+                .PublishProductAsync(
+                    Id,
+                    new PublishProductRequest(expectedOrdersPerSecond),
+                    CancellationToken.None)
+                .ConfigureAwait(true);
+
+            Apply(result, "Published. It can now be sold.");
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task ArchiveAsync()
+    {
+        busy = true;
+        saveMessage = null;
+
+        try
+        {
+            var result = await Api.ArchiveProductAsync(Id, CancellationToken.None).ConfigureAwait(true);
+
+            Apply(result, "Archived.");
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private void Apply(ApiResult<ProductResponse> result, string success)
+    {
+        if (result.IsOk)
+        {
+            // Refilled from the answer, not from what was typed: the new ETag arrives with it,
+            // and without that the next save would be refused as stale.
+            Fill(result.Value!);
+            error = null;
+            saveMessage = success;
+
+            return;
+        }
+
+        error = result.IsRefused ? "You do not have access to change this product." : result.Error;
+    }
+}

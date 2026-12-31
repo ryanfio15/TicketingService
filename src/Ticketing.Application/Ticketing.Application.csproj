@@ -8,6 +8,11 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Ticketing.Domain\Ticketing.Domain.csproj" />
+    <!--
+      The request and response records the use cases take and return. They live in their own
+      project so the interfaces can reference them without referencing this one (ADR 0029).
+    -->
+    <ProjectReference Include="..\Ticketing.Contracts\Ticketing.Contracts.csproj" />
   </ItemGroup>
 
 </Project>

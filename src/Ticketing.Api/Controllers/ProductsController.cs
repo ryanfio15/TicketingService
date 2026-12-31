@@ -8,6 +8,7 @@ using Ticketing.Api.RateLimiting;
 using Ticketing.Api.Sharding;
 using Ticketing.Application.Catalog.Products;
 using Ticketing.Application.Common;
+using Ticketing.Contracts;
 using Ticketing.Domain.Catalog;
 
 namespace Ticketing.Api.Controllers;

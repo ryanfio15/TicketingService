@@ -1,6 +1,6 @@
 using Ticketing.Domain.Catalog;
 
-namespace Ticketing.Application.Catalog.Slots;
+namespace Ticketing.Contracts;
 
 /// <summary>
 /// Request to create a product's slots in bulk from a recurrence rule.

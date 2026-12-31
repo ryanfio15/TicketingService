@@ -1,6 +1,6 @@
 using Ticketing.Domain.Catalog;
 
-namespace Ticketing.Application.Catalog.Products;
+namespace Ticketing.Contracts;
 
 /// <summary>Request to create a product. It starts in <c>Draft</c>.</summary>
 /// <param name="VenueId">Venue whose slots this product runs in.</param>
@@ -23,6 +23,10 @@ public sealed record CreateProductRequest(
 /// <param name="Name">New display name.</param>
 /// <param name="Description">New description, or null to clear it.</param>
 /// <param name="DefaultSlotCapacity">New default capacity for slots created from now on.</param>
+/// <param name="HoldMinutes">
+/// New hold duration, 1 to 60 minutes. Omit to leave it as it is. Holds already placed keep the
+/// duration they were given.
+/// </param>
 /// <remarks>
 /// Venue and kind are not updatable: both change what the product fundamentally is, and slots
 /// and inventory already reference them.

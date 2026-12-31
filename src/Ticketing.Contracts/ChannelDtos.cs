@@ -1,6 +1,6 @@
 using Ticketing.Domain.Channels;
 
-namespace Ticketing.Application.Channels;
+namespace Ticketing.Contracts;
 
 /// <summary>Request to create a channel.</summary>
 /// <param name="Name">Display name. Required, at most 200 characters.</param>

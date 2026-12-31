@@ -8,6 +8,7 @@ using Ticketing.Application.Payments;
 using Ticketing.Application.Reconciliation;
 using Ticketing.Application.Reporting;
 using Ticketing.Application.Tickets;
+using Ticketing.Contracts;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Inventory;
 using Ticketing.Domain.Orders;

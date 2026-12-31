@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Common;
+using Ticketing.Contracts;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Partners;
 

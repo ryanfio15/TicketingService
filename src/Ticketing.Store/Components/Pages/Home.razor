@@ -1,0 +1,52 @@
+@*
+    What is on sale. The first page a buyer sees, so it is rendered on the server and carries no
+    script: at an on-sale the visitor who waits for a download is the visitor who leaves.
+*@
+@page "/"
+@inject StoreCatalog Catalog
+
+<PageTitle>What's on</PageTitle>
+
+<h1>What's on</h1>
+
+@if (products is null)
+{
+    @*
+        The API could not be read. A shopper is told that and nothing more; why belongs in the log,
+        not on a page where it would describe this organization's internals to a stranger.
+    *@
+    <p role="alert">Nothing can be shown just now. Please try again shortly.</p>
+}
+else if (products.Items.Count == 0)
+{
+    <p>Nothing is on sale at the moment.</p>
+}
+else
+{
+    <ul class="listing">
+        @foreach (var product in products.Items)
+        {
+            <li>
+                <h2><a href="events/@product.Id">@product.Name</a></h2>
+                <p class="venue">@product.VenueName</p>
+                @if (product.Description is { Length: > 0 } description)
+                {
+                    <p>@description</p>
+                }
+            </li>
+        }
+    </ul>
+}
+
+@code
+{
+    private Page<CatalogProductResponse>? products;
+
+    [CascadingParameter]
+    private HttpContext? HttpContext { get; set; }
+
+    protected override async Task OnInitializedAsync() =>
+        products = await Catalog
+            .GetProductsAsync(HttpContext?.RequestAborted ?? CancellationToken.None)
+            .ConfigureAwait(false);
+}

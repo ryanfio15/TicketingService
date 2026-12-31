@@ -20,6 +20,7 @@ using Ticketing.Application.Reconciliation;
 using Ticketing.Application.Reporting;
 using Ticketing.Application.Sharding;
 using Ticketing.Application.Tickets;
+using Ticketing.Contracts;
 using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Channels;
 using Ticketing.Domain.Common;
@@ -384,7 +385,7 @@ public sealed class ShardedSalesTests(DatabaseFixture fixture) : ShardedSalesTes
             {
                 Content = JsonContent.Create(
                     new SetChannelCatalogRequest(ChannelCatalogMode.ListedOnly, products),
-                    options: Ticketing.Api.Serialization.TicketingJson.Options),
+                    options: Ticketing.Contracts.TicketingJson.Options),
             };
             request.Headers.TryAddWithoutValidation("If-Match", channel.ETag);
 

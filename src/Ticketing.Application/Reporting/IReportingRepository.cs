@@ -1,3 +1,4 @@
+using Ticketing.Contracts;
 namespace Ticketing.Application.Reporting;
 
 /// <summary>

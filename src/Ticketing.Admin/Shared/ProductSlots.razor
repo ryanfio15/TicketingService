@@ -1,0 +1,250 @@
+@*
+    A product's slots, and the pattern that creates a run of them. Cancelling is here too, with
+    its consequence stated: it voids tickets and refunds orders, which the worker then carries out.
+*@
+@inject TicketingApi Api
+@using Ticketing.Domain.Catalog
+
+<h2>Slots</h2>
+
+@if (error is not null)
+{
+    <p class="error" role="alert">@error</p>
+}
+
+@if (slots is null)
+{
+    <p>Loading&hellip;</p>
+}
+else if (slots.Items.Count == 0)
+{
+    <p>No slots yet. A product cannot be published until it has at least one.</p>
+}
+else
+{
+    <table>
+        <thead>
+            <tr>
+                <th>Starts</th>
+                <th>Ends</th>
+                <th>Sales close</th>
+                <th>State</th>
+                <th></th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var slot in slots.Items)
+            {
+                <tr>
+                    @*
+                        Shown in the viewer's own time zone, which is what a browser gives. The
+                        venue's zone is what the sales window was set in (CLAUDE.md), so a product
+                        manager in another country sees a different clock time for the same slot.
+                    *@
+                    <td>@slot.StartsAt.LocalDateTime.ToString("g")</td>
+                    <td>@slot.EndsAt.LocalDateTime.ToString("t")</td>
+                    <td>@slot.SalesCloseAt.LocalDateTime.ToString("g")</td>
+                    <td>@slot.Status</td>
+                    <td>
+                        @if (slot.Status != SlotStatus.Cancelled)
+                        {
+                            <button type="button" disabled="@busy" @onclick="() => AskToCancel(slot.Id)">
+                                Cancel
+                            </button>
+                        }
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+
+    @if (slots.NextCursor is { Length: > 0 } next)
+    {
+        <button type="button" @onclick="() => LoadAsync(next)">Show more</button>
+    }
+}
+
+@if (cancelling is { } slotId)
+{
+    @*
+        A reason is required rather than optional: it goes on the cancellation record and into
+        every refund it causes, and "no reason given" is useless to whoever handles the calls.
+    *@
+    <div class="confirm">
+        <p>
+            Cancelling this slot voids its tickets and refunds its orders. The worker carries that
+            out; it cannot be undone from here.
+        </p>
+        <label>
+            Reason
+            <input @bind="cancelReason" maxlength="500" />
+        </label>
+        <button type="button" disabled="@(busy || string.IsNullOrWhiteSpace(cancelReason))"
+                @onclick="() => CancelAsync(slotId)">
+            Cancel this slot
+        </button>
+        <button type="button" disabled="@busy" @onclick="() => cancelling = null">Keep it</button>
+    </div>
+}
+
+<h3>Add slots</h3>
+
+<form @onsubmit="CreateAsync" @onsubmit:preventDefault>
+    <label>
+        From
+        <input type="date" @bind="startDate" />
+    </label>
+    <label>
+        To
+        <input type="date" @bind="endDate" />
+    </label>
+    <label>
+        First start time
+        <input type="time" @bind="firstStart" />
+    </label>
+    <label>
+        Last start time
+        <input type="time" @bind="lastStart" />
+    </label>
+    <label>
+        Every
+        <input type="number" min="1" @bind="intervalMinutes" /> minutes
+    </label>
+    <label>
+        Each lasting
+        <input type="number" min="1" @bind="durationMinutes" /> minutes
+    </label>
+    <label>
+        Sales close
+        <input type="number" min="0" @bind="salesCloseMinutes" /> minutes before the start
+    </label>
+    <button type="submit" disabled="@busy">Create slots</button>
+</form>
+
+@if (createdMessage is not null)
+{
+    <p role="status">@createdMessage</p>
+}
+
+@code
+{
+    /// <summary>The product whose slots these are.</summary>
+    [Parameter]
+    public Guid ProductId { get; set; }
+
+    private Page<SlotResponse>? slots;
+    private string? error;
+    private string? createdMessage;
+    private bool busy;
+
+    private Guid? cancelling;
+    private string cancelReason = string.Empty;
+
+    private DateOnly startDate = DateOnly.FromDateTime(DateTime.Now);
+    private DateOnly endDate = DateOnly.FromDateTime(DateTime.Now);
+    private TimeOnly firstStart = new(10, 0);
+    private TimeOnly lastStart = new(16, 0);
+    private int intervalMinutes = 60;
+    private int durationMinutes = 60;
+    private int salesCloseMinutes;
+
+    protected override Task OnParametersSetAsync() => LoadAsync(null);
+
+    private async Task LoadAsync(string? cursor)
+    {
+        var result = await Api
+            .GetSlotsAsync(ProductId, cursor, CancellationToken.None)
+            .ConfigureAwait(true);
+
+        if (!result.IsOk)
+        {
+            error = result.IsRefused ? "You do not have access to this product's slots." : result.Error;
+
+            return;
+        }
+
+        error = null;
+        slots = slots is null || cursor is null
+            ? result.Value
+            : new Page<SlotResponse>([.. slots.Items, .. result.Value!.Items], result.Value.NextCursor);
+    }
+
+    private void AskToCancel(Guid slotId)
+    {
+        cancelling = slotId;
+        cancelReason = string.Empty;
+    }
+
+    private async Task CancelAsync(Guid slotId)
+    {
+        busy = true;
+
+        try
+        {
+            var result = await Api
+                .CancelSlotAsync(slotId, new CancelSlotRequest(cancelReason), CancellationToken.None)
+                .ConfigureAwait(true);
+
+            if (result.IsOk)
+            {
+                cancelling = null;
+                createdMessage =
+                    $"Cancellation started: {result.Value!.TicketCount} ticket(s) to void.";
+                slots = null;
+
+                await LoadAsync(null).ConfigureAwait(true);
+
+                return;
+            }
+
+            error = result.IsRefused
+                ? "You do not have access to cancel slots."
+                : result.Error;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task CreateAsync()
+    {
+        busy = true;
+        createdMessage = null;
+
+        try
+        {
+            var request = new CreateSlotsRequest(
+                startDate,
+                endDate,
+                firstStart,
+                lastStart,
+                intervalMinutes,
+                durationMinutes,
+                DaysOfWeek: null,
+                SalesOpenMinutesBeforeStart: null,
+                SalesCloseMinutesBeforeStart: salesCloseMinutes);
+
+            var result = await Api
+                .CreateSlotsAsync(ProductId, request, CancellationToken.None)
+                .ConfigureAwait(true);
+
+            if (result.IsOk)
+            {
+                createdMessage = $"Created {result.Value!.Created} slot(s).";
+                slots = null;
+                error = null;
+
+                await LoadAsync(null).ConfigureAwait(true);
+
+                return;
+            }
+
+            error = result.IsRefused ? "You do not have access to add slots." : result.Error;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

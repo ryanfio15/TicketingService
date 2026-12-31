@@ -7,6 +7,7 @@ using Ticketing.Application.Orders;
 using Ticketing.Application.Reconciliation;
 using Ticketing.Application.Sharding;
 using Ticketing.Application.Tickets;
+using Ticketing.Contracts;
 using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Orders;
 using Ticketing.Domain.Tickets;

@@ -1,0 +1,110 @@
+/*
+    Plain, and small enough to arrive with the page. A storefront's first paint is the thing being
+    optimised here (ADR 0029), so there is no framework and nothing to download before text shows.
+*/
+
+:root {
+    color-scheme: light dark;
+    --ink: light-dark(#1a1a1a, #e8e8e8);
+    --paper: light-dark(#ffffff, #141414);
+    --quiet: light-dark(#5c5c5c, #a0a0a0);
+    --line: light-dark(#d8d8d8, #333333);
+}
+
+* {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    font: 1rem/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+    color: var(--ink);
+    background: var(--paper);
+}
+
+header,
+footer {
+    padding: 1rem 1.5rem;
+    border-bottom: 1px solid var(--line);
+}
+
+footer {
+    border-bottom: none;
+    border-top: 1px solid var(--line);
+    color: var(--quiet);
+    font-size: 0.875rem;
+    margin-top: 3rem;
+}
+
+.brand {
+    font-weight: 600;
+    font-size: 1.125rem;
+    text-decoration: none;
+    color: inherit;
+}
+
+main {
+    padding: 1.5rem;
+    max-width: 44rem;
+    margin: 0 auto;
+}
+
+h1 {
+    font-size: 1.75rem;
+    margin-bottom: 0.25rem;
+}
+
+h2 {
+    font-size: 1.25rem;
+    margin-top: 2rem;
+}
+
+a {
+    color: inherit;
+}
+
+.venue {
+    color: var(--quiet);
+    margin-top: 0;
+}
+
+.listing,
+.dates,
+.tickets {
+    list-style: none;
+    padding: 0;
+}
+
+.listing li {
+    padding: 1rem 0;
+    border-bottom: 1px solid var(--line);
+}
+
+.listing h2 {
+    margin: 0 0 0.25rem;
+    font-size: 1.25rem;
+}
+
+.dates li,
+.tickets li {
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.625rem 0;
+    border-bottom: 1px solid var(--line);
+}
+
+/* Tabular figures so prices line up down the column. */
+.price {
+    font-variant-numeric: tabular-nums;
+}
+
+.state {
+    color: var(--quiet);
+    font-size: 0.875rem;
+}
+
+.note {
+    color: var(--quiet);
+    font-size: 0.875rem;
+}

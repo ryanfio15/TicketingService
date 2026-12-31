@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using Ticketing.Application.Common;
+using Ticketing.Contracts;
 using Ticketing.Domain.Orders;
 
 namespace Ticketing.Application.Orders;

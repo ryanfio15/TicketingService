@@ -1,6 +1,7 @@
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Common;
 using Ticketing.Application.Sharding;
+using Ticketing.Contracts;
 using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Common;
 

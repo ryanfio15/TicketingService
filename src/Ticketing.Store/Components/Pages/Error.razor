@@ -1,0 +1,29 @@
+@*
+    What a visitor sees when something fails. Deliberately almost empty: an error page on a public
+    storefront is read by strangers, so it carries no framework detail, no environment advice and
+    no identifiers beyond the one our own support would ask for.
+*@
+@page "/error"
+@using System.Diagnostics
+@layout MainLayout
+
+<PageTitle>Something went wrong</PageTitle>
+
+<h1>Something went wrong</h1>
+<p>Please try again shortly. Nothing has been charged.</p>
+
+@if (RequestId is { Length: > 0 })
+{
+    <p class="note">If you contact us, quote <code>@RequestId</code>.</p>
+}
+
+@code
+{
+    [CascadingParameter]
+    private HttpContext? HttpContext { get; set; }
+
+    private string? RequestId { get; set; }
+
+    protected override void OnInitialized() =>
+        RequestId = Activity.Current?.Id ?? HttpContext?.TraceIdentifier;
+}

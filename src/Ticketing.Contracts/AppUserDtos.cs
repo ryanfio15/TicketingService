@@ -1,6 +1,6 @@
 using Ticketing.Domain.Admin;
 
-namespace Ticketing.Application.Admin;
+namespace Ticketing.Contracts;
 
 /// <summary>
 /// Request to give an existing identity provider subject access to this organization.

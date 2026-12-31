@@ -10,6 +10,7 @@ using Ticketing.Application.Orders;
 using Ticketing.Application.Reconciliation;
 using Ticketing.Application.Reporting;
 using Ticketing.Application.Tickets;
+using Ticketing.Contracts;
 using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Channels;
 using Ticketing.Domain.Inventory;

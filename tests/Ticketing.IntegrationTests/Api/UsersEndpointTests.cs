@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using Ticketing.Api.Authentication;
 using Ticketing.Application.Admin;
 using Ticketing.Application.Common;
+using Ticketing.Contracts;
 using Ticketing.Domain.Admin;
 using Ticketing.IntegrationTests.Infrastructure;
 

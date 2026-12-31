@@ -1,0 +1,225 @@
+@*
+    The organization's people and what each may do.
+
+    Identities themselves live in the identity provider, never here (ADR 0004): this screen
+    changes which roles a person was approved for and whether their access has been withdrawn. It
+    does not create logins, and there is deliberately no password field anywhere in this
+    application.
+*@
+@page "/users"
+@attribute [Authorize(Roles = "OrgAdmin")]
+@inject TicketingApi Api
+@using Ticketing.Domain.Admin
+
+<PageTitle>People</PageTitle>
+
+<h1>People</h1>
+
+@if (error is not null)
+{
+    <p class="error" role="alert">@error</p>
+}
+
+@if (users is null)
+{
+    <p>Loading&hellip;</p>
+}
+else if (users.Items.Count == 0)
+{
+    <p>Nobody has been provisioned in this organization yet.</p>
+}
+else
+{
+    <table>
+        <thead>
+            <tr>
+                <th>Name</th>
+                <th>Email</th>
+                <th>Roles</th>
+                <th>Access</th>
+                <th></th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var user in users.Items)
+            {
+                <tr>
+                    <td>@user.DisplayName</td>
+                    <td>@user.Email</td>
+                    <td>
+                        @if (editing == user.Id)
+                        {
+                            <div class="roles">
+                                @foreach (var role in AppUserRole.KnownNames)
+                                {
+                                    <label class="inline">
+                                        <input type="checkbox"
+                                               checked="@chosenRoles.Contains(role)"
+                                               @onchange="args => ToggleRole(role, args)" />
+                                        @role
+                                    </label>
+                                }
+                            </div>
+                            <button type="button" disabled="@busy" @onclick="() => SaveRolesAsync(user)">
+                                Save roles
+                            </button>
+                            <button type="button" disabled="@busy" @onclick="() => editing = null">
+                                Cancel
+                            </button>
+                        }
+                        else
+                        {
+                            @(user.Roles.Count == 0 ? "none" : string.Join(", ", user.Roles))
+                        }
+                    </td>
+                    <td>@user.Status</td>
+                    <td>
+                        @if (editing != user.Id)
+                        {
+                            <button type="button" disabled="@busy" @onclick="() => Edit(user)">
+                                Change roles
+                            </button>
+                        }
+
+                        @if (user.Status == AppUserStatus.Active)
+                        {
+                            <button type="button" disabled="@busy" @onclick="() => DisableAsync(user.Id)">
+                                Withdraw access
+                            </button>
+                        }
+                        else
+                        {
+                            <button type="button" disabled="@busy" @onclick="() => EnableAsync(user.Id)">
+                                Restore access
+                            </button>
+                        }
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+
+    @if (users.NextCursor is { Length: > 0 } next)
+    {
+        <button type="button" @onclick="() => LoadAsync(next)">Show more</button>
+    }
+}
+
+<p class="quiet">
+    Withdrawing access revokes their sessions at the identity provider, and their existing token
+    stops working here within a minute. The last administrator cannot have that role removed.
+</p>
+
+@code
+{
+    private Page<AppUserResponse>? users;
+    private Guid? editing;
+    private HashSet<string> chosenRoles = new(StringComparer.Ordinal);
+    private string? error;
+    private bool busy;
+
+    protected override Task OnInitializedAsync() => LoadAsync(null);
+
+    private async Task LoadAsync(string? cursor)
+    {
+        var result = await Api.GetUsersAsync(cursor, CancellationToken.None).ConfigureAwait(true);
+
+        if (!result.IsOk)
+        {
+            error = result.IsRefused
+                ? "Only an organization administrator may see people."
+                : result.Error;
+
+            return;
+        }
+
+        error = null;
+        users = users is null || cursor is null
+            ? result.Value
+            : new Page<AppUserResponse>(
+                [.. users.Items, .. result.Value!.Items], result.Value.NextCursor);
+    }
+
+    private void Edit(AppUserResponse user)
+    {
+        editing = user.Id;
+        chosenRoles = new HashSet<string>(user.Roles, StringComparer.Ordinal);
+    }
+
+    private void ToggleRole(string role, ChangeEventArgs args)
+    {
+        if (args.Value is true)
+        {
+            chosenRoles.Add(role);
+
+            return;
+        }
+
+        chosenRoles.Remove(role);
+    }
+
+    private async Task SaveRolesAsync(AppUserResponse user)
+    {
+        busy = true;
+
+        try
+        {
+            // Every role goes back, not the one that changed: the endpoint replaces the set, and
+            // sending a partial list would silently remove the rest.
+            var result = await Api
+                .ReplaceRolesAsync(user.Id, [.. chosenRoles], user.ETag, CancellationToken.None)
+                .ConfigureAwait(true);
+
+            if (result.IsOk)
+            {
+                editing = null;
+                users = null;
+                error = null;
+
+                await LoadAsync(null).ConfigureAwait(true);
+
+                return;
+            }
+
+            error = result.IsRefused
+                ? "Only an organization administrator may change roles."
+                : result.Error;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private Task DisableAsync(Guid id) => ChangeAsync(api => api.DisableUserAsync(id, CancellationToken.None));
+
+    private Task EnableAsync(Guid id) => ChangeAsync(api => api.EnableUserAsync(id, CancellationToken.None));
+
+    private async Task ChangeAsync(Func<TicketingApi, Task<ApiResult<AppUserResponse>>> change)
+    {
+        busy = true;
+
+        try
+        {
+            var result = await change(Api).ConfigureAwait(true);
+
+            if (result.IsOk)
+            {
+                users = null;
+                error = null;
+
+                await LoadAsync(null).ConfigureAwait(true);
+
+                return;
+            }
+
+            error = result.IsRefused
+                ? "Only an organization administrator may change access."
+                : result.Error;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

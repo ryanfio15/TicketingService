@@ -1,7 +1,7 @@
 using Ticketing.Domain.Channels;
 using Ticketing.Domain.Partners;
 
-namespace Ticketing.Application.Partners;
+namespace Ticketing.Contracts;
 
 /// <summary>Request to create a partner.</summary>
 /// <param name="LegalName">The name on the contract.</param>

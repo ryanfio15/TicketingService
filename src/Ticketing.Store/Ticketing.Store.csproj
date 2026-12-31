@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!--
+    The shopper interface: what is on sale, when, and for how much (ADR 0029).
+
+    Server-rendered rather than WebAssembly, and the reason is commercial rather than
+    architectural: a buyer arrives at an on-sale on a phone, and a WebAssembly download before the
+    first paint loses sales that a rendered page keeps.
+
+    It is a client of the versioned API and holds no connection string. Unlike Ticketing.Admin it
+    is a *confidential* client: the visitor is anonymous and carries no token, so this server holds
+    the channel's credentials and calls the API on their behalf. That is why its secret must come
+    from user-secrets or the environment and never from appsettings.
+  -->
+
+  <PropertyGroup>
+    <UserSecretsId>5f0c0d9b-2a1f-4a1e-9d54-8f2d4b51f7a2</UserSecretsId>
+    <!--
+      Navigating during static server rendering throws by design, to stop a component carrying on
+      after a redirect. Left on, because silently continuing is the worse half of that trade.
+    -->
+    <BlazorDisableThrowNavigationException>false</BlazorDisableThrowNavigationException>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!--
+      Contracts only, exactly as in Ticketing.Admin. The catalog records this renders are the ones
+      the API produced.
+    -->
+    <ProjectReference Include="..\Ticketing.Contracts\Ticketing.Contracts.csproj" />
+  </ItemGroup>
+
+</Project>

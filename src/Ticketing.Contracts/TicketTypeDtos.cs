@@ -1,6 +1,5 @@
-using Ticketing.Application.Common;
 
-namespace Ticketing.Application.Catalog.TicketTypes;
+namespace Ticketing.Contracts;
 
 /// <summary>Request to add a ticket type to a product.</summary>
 /// <param name="Code">

@@ -1,0 +1,195 @@
+@*
+    A product's ticket types and their prices. Price is sent as a string amount with a currency,
+    never as a JSON number, because a number is an IEEE 754 double in most clients and 25.10 does
+    not survive that round trip (CLAUDE.md API conventions). MoneyDto is the server's own record,
+    so this screen cannot get that wrong on its own.
+*@
+@inject TicketingApi Api
+
+<h2>Ticket types</h2>
+
+@if (error is not null)
+{
+    <p class="error" role="alert">@error</p>
+}
+
+@if (ticketTypes is null)
+{
+    <p>Loading&hellip;</p>
+}
+else if (ticketTypes.Items.Count == 0)
+{
+    <p>No ticket types yet. A product cannot be published until it has at least one.</p>
+}
+else
+{
+    <table>
+        <thead>
+            <tr>
+                <th>Code</th>
+                <th>Name</th>
+                <th class="number">Price</th>
+                <th class="number">Per order</th>
+                <th>State</th>
+                <th></th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var type in ticketTypes.Items)
+            {
+                <tr>
+                    <td>@type.Code</td>
+                    <td>@type.Name</td>
+                    <td class="number">
+                        @(type.BasePrice is { } price ? $"{price.Amount} {price.Currency}" : "from a rule")
+                    </td>
+                    <td class="number">@type.MinPerOrder&ndash;@type.MaxPerOrder</td>
+                    <td>@(type.IsActive ? "On sale" : "Off sale")</td>
+                    <td>
+                        <button type="button" disabled="@busy" @onclick="() => ToggleAsync(type)">
+                            @(type.IsActive ? "Take off sale" : "Put on sale")
+                        </button>
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+<h3>Add a ticket type</h3>
+
+<form @onsubmit="CreateAsync" @onsubmit:preventDefault>
+    <label>
+        Code
+        <input @bind="code" maxlength="40" placeholder="ADULT" />
+    </label>
+    <label>
+        Name
+        <input @bind="name" maxlength="200" placeholder="Adult" />
+    </label>
+    <label>
+        Price
+        <input @bind="amount" placeholder="25.00" />
+    </label>
+    <label>
+        Currency
+        <input @bind="currency" maxlength="3" placeholder="USD" />
+    </label>
+    <label>
+        Least per order
+        <input type="number" min="0" @bind="minPerOrder" />
+    </label>
+    <label>
+        Most per order
+        <input type="number" min="1" @bind="maxPerOrder" />
+    </label>
+    <button type="submit" disabled="@busy">Add</button>
+</form>
+
+@code
+{
+    /// <summary>The product whose ticket types these are.</summary>
+    [Parameter]
+    public Guid ProductId { get; set; }
+
+    private Page<TicketTypeResponse>? ticketTypes;
+    private string? error;
+    private bool busy;
+
+    private string code = string.Empty;
+    private string name = string.Empty;
+    private string amount = string.Empty;
+    private string currency = "USD";
+    private int minPerOrder = 1;
+    private int maxPerOrder = 10;
+
+    protected override Task OnParametersSetAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        var result = await Api
+            .GetTicketTypesAsync(ProductId, CancellationToken.None)
+            .ConfigureAwait(true);
+
+        if (!result.IsOk)
+        {
+            error = result.IsRefused
+                ? "You do not have access to this product's ticket types."
+                : result.Error;
+
+            return;
+        }
+
+        error = null;
+        ticketTypes = result.Value;
+    }
+
+    private async Task CreateAsync()
+    {
+        busy = true;
+
+        try
+        {
+            // An empty amount means no fixed price: the pricing rules decide it. Sending
+            // "0.00" instead would mean free, which is a different thing entirely.
+            var price = string.IsNullOrWhiteSpace(amount)
+                ? null
+                : new MoneyDto(amount.Trim(), currency.Trim().ToUpperInvariant());
+
+            var result = await Api
+                .CreateTicketTypeAsync(
+                    ProductId,
+                    new CreateTicketTypeRequest(code, name, price, minPerOrder, maxPerOrder),
+                    CancellationToken.None)
+                .ConfigureAwait(true);
+
+            if (result.IsOk)
+            {
+                code = string.Empty;
+                name = string.Empty;
+                amount = string.Empty;
+
+                await LoadAsync().ConfigureAwait(true);
+
+                return;
+            }
+
+            error = result.IsRefused ? "You do not have access to add ticket types." : result.Error;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task ToggleAsync(TicketTypeResponse type)
+    {
+        busy = true;
+
+        try
+        {
+            var result = type.IsActive
+                ? await Api
+                    .DeactivateTicketTypeAsync(ProductId, type.Id, CancellationToken.None)
+                    .ConfigureAwait(true)
+                : await Api
+                    .ActivateTicketTypeAsync(ProductId, type.Id, CancellationToken.None)
+                    .ConfigureAwait(true);
+
+            if (result.IsOk)
+            {
+                await LoadAsync().ConfigureAwait(true);
+
+                return;
+            }
+
+            error = result.IsRefused
+                ? "You do not have access to change ticket types."
+                : result.Error;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

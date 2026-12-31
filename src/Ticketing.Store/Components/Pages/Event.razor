@@ -1,0 +1,148 @@
+@*
+    One product: its dates and what a ticket costs.
+
+    Every time here is shown in the *venue's* time zone, not the visitor's. A 19:30 performance is
+    at 19:30 where the venue is, and translating it into the clock of whoever happens to be
+    browsing is how somebody arrives on the wrong evening.
+*@
+@page "/events/{Id:guid}"
+@inject StoreCatalog Catalog
+
+<PageTitle>@(product?.Name ?? "Event")</PageTitle>
+
+<p><a href="">&larr; What's on</a></p>
+
+@if (product is null)
+{
+    <h1>Not on sale</h1>
+    <p>This event is not on sale. It may have finished, or it may not have opened yet.</p>
+}
+else
+{
+    <h1>@product.Name</h1>
+    <p class="venue">@product.VenueName</p>
+
+    @if (product.Description is { Length: > 0 } description)
+    {
+        <p>@description</p>
+    }
+
+    <h2>Dates</h2>
+
+    @if (slots is null || slots.Items.Count == 0)
+    {
+        <p>No dates are on sale at the moment.</p>
+    }
+    else
+    {
+        <ul class="dates">
+            @foreach (var slot in slots.Items)
+            {
+                <li>
+                    <span class="when">@Local(slot.StartsAt)</span>
+                    @if (slot.IsOnSaleNow)
+                    {
+                        <span class="state">On sale</span>
+                    }
+                    else if (slot.SalesOpenAt is { } opens)
+                    {
+                        @* The server decided this, not the visitor's clock. *@
+                        <span class="state">On sale from @Local(opens)</span>
+                    }
+                    else
+                    {
+                        <span class="state">Not on sale</span>
+                    }
+                </li>
+            }
+        </ul>
+    }
+
+    <h2>Tickets</h2>
+
+    @if (ticketTypes is null || ticketTypes.Items.Count == 0)
+    {
+        <p>No tickets are on sale at the moment.</p>
+    }
+    else
+    {
+        <ul class="tickets">
+            @foreach (var type in ticketTypes.Items)
+            {
+                <li>
+                    <span class="ticket-name">@type.Name</span>
+                    <span class="price">
+                        @if (type.BasePrice is { } price)
+                        {
+                            @($"{price.Amount} {price.Currency}")
+                        }
+                        else
+                        {
+                            <text>price shown at checkout</text>
+                        }
+                    </span>
+                </li>
+            }
+        </ul>
+
+        @*
+            Said plainly rather than implied. The listed price is what to expect; the quote at
+            checkout is what settles it, because rules and promotions apply there (spec section 7).
+        *@
+        <p class="note">Fees and any discounts are worked out at checkout.</p>
+    }
+}
+
+@code
+{
+    /// <summary>The product being shown.</summary>
+    [Parameter]
+    public Guid Id { get; set; }
+
+    [CascadingParameter]
+    private HttpContext? HttpContext { get; set; }
+
+    private CatalogProductResponse? product;
+    private Page<CatalogSlotResponse>? slots;
+    private Page<CatalogTicketTypeResponse>? ticketTypes;
+    private TimeZoneInfo venueZone = TimeZoneInfo.Utc;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var cancellationToken = HttpContext?.RequestAborted ?? CancellationToken.None;
+
+        product = await Catalog.GetProductAsync(Id, cancellationToken).ConfigureAwait(false);
+        if (product is null)
+        {
+            return;
+        }
+
+        venueZone = ResolveZone(product.VenueTimeZoneId);
+
+        slots = await Catalog.GetSlotsAsync(Id, cancellationToken).ConfigureAwait(false);
+        ticketTypes = await Catalog.GetTicketTypesAsync(Id, cancellationToken).ConfigureAwait(false);
+    }
+
+    // IANA ids work on Windows and Linux alike because InvariantGlobalization is off
+    // (Directory.Build.props says why). An unknown id falls back to UTC and says so, rather than
+    // throwing a page away over a time zone.
+    private static TimeZoneInfo ResolveZone(string id)
+    {
+        try
+        {
+            return TimeZoneInfo.FindSystemTimeZoneById(id);
+        }
+        catch (TimeZoneNotFoundException)
+        {
+            return TimeZoneInfo.Utc;
+        }
+        catch (InvalidTimeZoneException)
+        {
+            return TimeZoneInfo.Utc;
+        }
+    }
+
+    private string Local(DateTimeOffset instant) =>
+        TimeZoneInfo.ConvertTime(instant, venueZone).ToString("dddd d MMMM yyyy, HH:mm")
+        + (ReferenceEquals(venueZone, TimeZoneInfo.Utc) ? " UTC" : string.Empty);
+}

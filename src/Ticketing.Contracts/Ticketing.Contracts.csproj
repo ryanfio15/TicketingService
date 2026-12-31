@@ -1,0 +1,34 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The records the HTTP surface exchanges, and nothing else. Both the API and the Blazor
+    clients reference this, so a request or response type is one type rather than a hand-copied
+    or generated twin that can drift. See ADR 0029.
+
+    Like Ticketing.Domain, this file must stay free of PackageReference items. A client
+    downloads this assembly into a browser, so anything added here is shipped to every visitor;
+    that constraint is easier to keep than to recover. It must also never reference
+    Ticketing.Application or Ticketing.Domain: a contract that drags the use cases or the
+    entities into the browser is no longer a contract.
+  -->
+
+  <ItemGroup>
+    <!--
+      Domain, and only Domain. The enums that travel on the wire are domain types by ADR 0006's
+      decision, so a contract cannot be expressed without them; see the amendment to ADR 0029.
+      A reference to Ticketing.Application would bring the use cases and FluentValidation into a
+      browser download, and is still forbidden.
+    -->
+    <ProjectReference Include="..\Ticketing.Domain\Ticketing.Domain.csproj" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <!--
+      These types are OpenAPI response types. Without their XML comments the generated document
+      loses every schema description, so this must stay on wherever a contract type lives, and
+      CS1591 then fails the build on an undocumented member exactly as it does in Ticketing.Api.
+    -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+
+</Project>

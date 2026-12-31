@@ -7,6 +7,7 @@ using Ticketing.Application.Payments;
 using Ticketing.Application.Pricing;
 using Ticketing.Application.Sharding;
 using Ticketing.Application.Tickets;
+using Ticketing.Contracts;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Inventory;
 using Ticketing.Domain.Orders;
