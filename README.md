@@ -674,6 +674,10 @@ Use `__` in place of `:` in environment variables. Never commit real secrets: us
 | `AvailabilityCache__TtlMilliseconds` | API | Default 2 seconds |
 | `Otlp__Endpoint` | Both | Turns on telemetry export |
 | `Seed__...` | API, with `--seed` | Organization and venue to create |
+| `BrowserClients__AllowedOrigins__0` | API | Each interface's origin, in full. A wildcard, a path or a trailing slash fails at startup, because `WithOrigins` accepts all three and then matches nothing. Empty means no browser may call the API, which is right for a deployment serving only partners. |
+| `Api__BaseAddress`, `Oidc__Authority`, `Oidc__ClientId` | Organization interface | In `wwwroot/appsettings.json`, because a WebAssembly client's configuration is downloaded with it. Nothing secret belongs there — a public client holds no secret, which is why it uses PKCE. |
+| `Store__ApiBaseAddress`, `Store__Authority`, `Store__ClientId` | Storefront | Where the API is, and the channel it sells as |
+| `Store__ClientSecret` | Storefront | **Required**, and never in a file. The storefront sells on a channel's behalf, so this is a selling credential; the host refuses to start without it. |
 
 Worker intervals and batch sizes are configurable per job, for example
 `HoldExpiry__IntervalSeconds` or `OutboxDispatch__BatchSize`.
