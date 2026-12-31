@@ -32,6 +32,20 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Ticketing.Api\Ticketing.Api.csproj" />
     <ProjectReference Include="..\..\src\Ticketing.Infrastructure\Ticketing.Infrastructure.csproj" />
+    <!--
+      For the storefront's token handler, whose caching is the one piece of real logic in
+      Ticketing.Store. Its test needs no container and no network: it drives a fake inner handler
+      and a fake clock, and lives here for the same reason ErrorCatalogTests does: it reaches into
+      a host assembly, which CLAUDE.md keeps out of Ticketing.UnitTests.
+    -->
+    <!--
+      Aliased, and it has to be. Every host built on top-level statements exports a public
+      `Program` in the global namespace, so referencing two of them makes the name ambiguous and
+      every `WebApplicationFactory<Program>` in this project stops compiling. The alias keeps
+      `Program` meaning the API's, and the one file that needs the storefront opens it with
+      `extern alias store;`.
+    -->
+    <ProjectReference Include="..\..\src\Ticketing.Store\Ticketing.Store.csproj" Aliases="store" />
   </ItemGroup>
 
 </Project>

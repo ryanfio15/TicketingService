@@ -27,6 +27,7 @@ dotnet run --project src/Ticketing.Worker
 # Organization interface on http://localhost:5000. That port, because the Keycloak realm already
 # allows ticketing-web to redirect there; another one needs a realm change (ADR 0029).
 dotnet run --project src/Ticketing.Admin --no-launch-profile --urls http://localhost:5000
+dotnet run --project src/Ticketing.Store   # storefront at http://localhost:5002
 dotnet ef migrations add <Name> -p src/Ticketing.Infrastructure -s src/Ticketing.Api
 dotnet ef database update -p src/Ticketing.Infrastructure -s src/Ticketing.Api
 ```
@@ -84,6 +85,9 @@ src/
   Ticketing.Admin           the organization interface, Blazor WebAssembly. A client of the API
                             and nothing more: no connection string, no database, no rule it is
                             trusted to enforce (ADR 0029).
+  Ticketing.Store           the shopper interface, a server-rendered Blazor Web App. A confidential
+                            client: the visitor carries no token, so it sells under the channel's
+                            own credentials (ADR 0029).
   Ticketing.ShardOps        carries out what an operator asks of the databases: adds, fills, empties and
                             deletes them, and moves events (ADR 0028). Decides nothing. Runs with
                             administrator rights, which is why it is not the API or the worker.

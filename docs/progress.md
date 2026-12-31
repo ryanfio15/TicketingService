@@ -11,12 +11,16 @@ Stopped on 2026-12-30. Phase 2 step 5 is built and merged (PRs #30 to #34). Noth
 removed** on the maintainer's decision — a person controls the databases now, through `Ticketing.ShardOps`
 ([ADR 0028](design/adr/0028-shards-are-controlled-by-a-person.md)). Step 4 below says what was kept and why.
 
-**Also since then, on branch `feat/organization-interface`:** the first user interfaces were started, on the
-maintainer's decision ([ADR 0029](design/adr/0029-the-interfaces-are-blazor-clients-of-the-api.md)). `Ticketing.Admin`
-signs in through Keycloak and shows the organization dashboard; `Ticketing.Contracts` now holds the records both sides
-exchange; the API had no CORS configuration at all and now has one. **Slice 1 of 4** — products, partners and reports
-are next, then the shopper storefront, which first needs published-catalog endpoints that do not exist yet. See
-"The interfaces" below.
+**Also since then, on branch `feat/organization-interface`:** both user interfaces were built, on the maintainer's
+decision ([ADR 0029](design/adr/0029-the-interfaces-are-blazor-clients-of-the-api.md)). `Ticketing.Admin` administers an
+organization; `Ticketing.Store` is the storefront; `/api/v1/catalog/*` is the shopper-readable catalog that neither
+could work without; `Ticketing.Contracts` holds the records every side exchanges; and the API, which had no CORS
+configuration at all, now has one. **Neither interface can take money yet, and neither is deployed** — see
+"The interfaces" below for what was deliberately left out.
+
+How organizations are sold to and onboarded is decided but unbuilt:
+[ADR 0030](design/adr/0030-organizations-are-provisioned-by-the-platform-and-their-people-come-from-their-own-provider.md)
+supersedes ADR 0002's decision 2.
 
 **Next, in this order:**
 
@@ -57,42 +61,66 @@ Started 2026-12-30 on branch `feat/organization-interface`, against spec section
 lifted. Decisions, and the reasoning for each, are in
 [ADR 0029](design/adr/0029-the-interfaces-are-blazor-clients-of-the-api.md).
 
-**Built (slice 1):**
+**Built:**
 
-- `Ticketing.Contracts` — the records the HTTP surface exchanges, referenced by the API and by the interfaces so neither
-  can drift from the other. `WhoAmIResponse` and `TicketingJson` have moved there.
-- Cross-origin access in the API: one policy, named origins only, validated at startup, `UseCors` placed before
-  authentication and before the rate limiter. There was none before this, so no browser could have called the API.
-- `Ticketing.Admin` — Blazor WebAssembly. Signs in through Keycloak with PKCE, then shows who the API thinks the caller
-  is, which organization they are in, and which areas their roles allow.
+- `Ticketing.Contracts` — every record the HTTP surface exchanges, referenced by the API and by both
+  interfaces so neither can drift from it. The amendment to ADR 0029 explains why it may reference
+  `Ticketing.Domain`: the enums that travel on the wire are domain types by ADR 0006's decision, so
+  the original rule forbade sharing any real contract.
+- Cross-origin access in the API: one policy, named origins only, validated at startup, `UseCors`
+  placed before authentication and before the rate limiter. There was none at all before this, so
+  no browser could have called the API.
+- `Ticketing.Admin` — the organization interface, Blazor WebAssembly. Signs in through Keycloak with
+  PKCE, then: products with their slots and ticket types, publishing and archiving, partners with
+  credentials and webhook deliveries, the organization's people and their roles, and the sales
+  report.
+- `/api/v1/catalog/*` — published products, their coming dates and the tickets on sale, readable by
+  a caller with no catalog role at all. `ProductsController` and `SlotsController` are gated whole
+  on `ProductManager`, so before this a shopper could not read the catalog in any way. The
+  published-only rule lives in `CatalogService`, not in the controller.
+- `Ticketing.Store` — the shopper interface, a server-rendered Blazor Web App. A confidential
+  client: the visitor carries no token, so the storefront holds the channel's credentials and calls
+  the API on their behalf. `ChannelTokenHandler` fetches that token once and renews it a minute
+  before expiry, under a semaphore so a cold storefront at an on-sale does not send one token
+  request per visitor.
 
-**Verified by hand on 2026-12-30, not only by the suite:** a token from the real realm, for `admin@ticketing.local`
-through the `ticketing-web` client, returns `organizationId` `0194a1b2-…-000000000001` and the `OrgAdmin` role from
-`/api/v1/whoami`, with the cross-origin headers for `http://localhost:5000` present on the answer; Keycloak accepts the
-redirect to `http://localhost:5000/authentication/login-callback`; the application serves and its framework files load.
-**The rendered page itself has not been opened in a browser** — there is no component-testing package in the repo, and
-adding one is the maintainer's decision.
+**Verified by hand on 2026-12-30, not only by the suite:**
 
-**Next, in order:**
+- A token from the real realm for `admin@ticketing.local` through the real `ticketing-web` client
+  returns the seeded `organizationId` and the `OrgAdmin` role from `/api/v1/whoami`, with the
+  cross-origin headers for `http://localhost:5000` on the answer, and Keycloak accepts the redirect
+  to `http://localhost:5000/authentication/login-callback`.
+- The storefront was run against the live API with a real published product and rendered it: "An
+  Evening of Jazz", at the Riverside Theatre, three dates shown as **19:30 New York local** from the
+  `00:30Z` instants stored — so the venue time zone is applied, which is the part that puts a buyer
+  on the right evening.
+- The storefront refuses to start without `Store:ClientSecret`, which is what `ValidateOnStart` is
+  for.
+- **The dev database needed `dotnet ef database update` first.** It predated the Phase 2 migrations
+  and every write failed with `Invalid column name 'SliceId'`.
 
-1. Products, slots and ticket types. All of it already has endpoints.
-2. Partners: create, issue credentials, register webhooks, replay deliveries. The credential secret is shown once and
-   must never be logged or stored by the interface.
-3. Orders lookup and reports.
-4. The shopper storefront, as a Blazor Web App with static server rendering. **Blocked on new endpoints:**
-   `ProductsController` and `SlotsController` are gated whole on `ProductManager`, so a shopper cannot read the catalog
-   at all. The decision taken is an additive `/api/v1/catalog/*`, published rows only, channel-scoped.
+**Not done, and deliberately:**
 
-**Also decided (ADR 0029 decision 4):** creating an organization stays a privileged command line, because ADR 0002
-forbids an endpoint for it in any version and it needs Keycloak administrator rights the API must not hold. Linking a
-partner is the opposite case and belongs in the interface, which is where it is going. Not yet built: the command that
-creates both halves, the SQL row and the Keycloak attribute, and checks that they match.
+- **Buying.** Both interfaces stop short of a basket: the storefront lists what is on sale and what
+  it costs, and cannot place a hold or take payment. Carts, checkout and the Stripe adapter all
+  exist behind the API and are tested; what is missing is the shopper-facing flow on top of them,
+  which needs its own ADR for the payment surface — a public page that collects card details is a
+  compliance question before it is a UI one (invariant 6: no card data ever reaches this system).
+- **The rendered pages of `Ticketing.Admin` have never been opened in a browser.** There is no
+  component-testing package in this repo and adding bUnit is the maintainer's decision, so the
+  interface is covered by the API tests beneath it, by `CrossOriginTests`, and by the token handler's
+  own tests — not by anything that renders a component.
+- **Neither interface is deployed.** There is no Dockerfile and no Kubernetes manifest for either;
+  `kubernetes/` still describes the API, the worker and `shardops` only.
+- Organization provisioning itself: [ADR 0030](design/adr/0030-organizations-are-provisioned-by-the-platform-and-their-people-come-from-their-own-provider.md)
+  records the decisions — one privileged command that provisions both halves and verifies them,
+  then SSO federation through Keycloak Organizations, then SCIM — and none of it is built.
 
-**Found while doing this, unresolved:** of 119 schemas in `openapi/v1.json`, only two carried any description, because
-those were the only response types declared inside `Ticketing.Api`; a referenced project's XML comments reach the
-generator's cache but not the schema. CLAUDE.md requires the OpenAPI document to be complete, so for schemas that has
-been quietly untrue since M2. Moving `WhoAmIResponse` took it from two to one, which is why the committed contract has
-changed. Fixing it for all 119 is its own change.
+**Found while doing this, unresolved:** of 119 schemas in `openapi/v1.json`, only two carried any
+description, because those were the only response types declared inside `Ticketing.Api`; a referenced
+project's XML comments reach the generator's cache but not the schema. CLAUDE.md requires the OpenAPI
+document to be complete, so for schemas that has been quietly untrue since M2. Moving
+`WhoAmIResponse` took it from two to one. Fixing it for all 119 is its own change.
 
 ## Current milestone
 

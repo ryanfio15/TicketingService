@@ -70,10 +70,14 @@ rotation. Redis and RabbitMQ are reported as `Degraded`, so alert on that separa
 ```
 src/
   Ticketing.Domain          entities and rules; no external dependencies
+  Ticketing.Contracts       the records the HTTP surface exchanges; no packages
   Ticketing.Application     use cases, DTOs, ports (interfaces)
   Ticketing.Infrastructure  EF Core, Dapper, Redis, RabbitMQ, Stripe, Keycloak adapters
   Ticketing.Api             controllers, auth, middleware, rate limiting, OpenAPI
   Ticketing.Worker          background jobs
+  Ticketing.Admin           organization interface (Blazor WebAssembly)
+  Ticketing.Store           shopper storefront (server-rendered Blazor)
+  Ticketing.ShardOps        privileged database operations, run by a person
 tests/
   Ticketing.UnitTests         no I/O
   Ticketing.IntegrationTests  real SQL Server and Redis through Testcontainers
@@ -81,7 +85,9 @@ tests/
 ```
 
 Dependencies point inward: Api and Worker → Application → Domain. Infrastructure implements the
-Application layer's interfaces.
+Application layer's interfaces. The two interfaces are clients: they reference `Ticketing.Contracts`
+and nothing else of this solution, so neither ships the use cases to a browser
+([ADR 0029](docs/design/adr/0029-the-interfaces-are-blazor-clients-of-the-api.md)).
 
 ## Quick start
 
@@ -107,11 +113,26 @@ In a second window:
 dotnet run --project src/Ticketing.Worker
 ```
 
+The interfaces, each in a window of its own. Neither can take money yet: the storefront shows what
+is on sale and at what price, and stops before the basket.
+
+```powershell
+# Organization interface. Port 5000 because the Keycloak realm already allows ticketing-web to
+# redirect there; another port needs a realm change.
+dotnet run --project src/Ticketing.Admin --no-launch-profile --urls http://localhost:5000
+
+# Storefront. It sells as a confidential client, so it will refuse to start without
+# Store:ClientSecret; appsettings.Development.json supplies the development realm's value.
+dotnet run --project src/Ticketing.Store
+```
+
 The worker is not optional. Without it, abandoned holds never return to sale and no events or
 webhooks go out.
 
 | Local URL | What |
 | --- | --- |
+| `http://localhost:5000` | Organization interface — sign in with `admin@ticketing.local` / `admin` |
+| `http://localhost:5002` | Storefront — what is on sale |
 | `http://localhost:5070/docs` | Interactive API docs (Scalar) |
 | `http://localhost:5070/openapi/v1.json` | OpenAPI document |
 | `http://localhost:5070/health/ready` | Readiness, including dependencies |
