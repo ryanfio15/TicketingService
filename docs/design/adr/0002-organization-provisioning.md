@@ -1,8 +1,17 @@
 # ADR 0002: Organization provisioning is a control-plane operation, seeded in Phase 1
 
-- **Status:** Accepted
+- **Status:** Accepted; **decision 2 superseded 2026-12-30 by
+  [ADR 0030](0030-organizations-are-provisioned-by-the-platform-and-their-people-come-from-their-own-provider.md)**
 - **Date:** 2026-12-16, accepted 2026-12-18
 - **Milestone:** M2, prerequisite (blocks the first tenant-scoped use case)
+
+> **Supersession note (2026-12-30).** Decision 2 — "in Phase 1, provision out of band" — has been
+> superseded now that the software is to be sold to more than one organization, which is the
+> trigger this ADR itself named under *Consequences / Bad*. Onboarding moves to a privileged
+> command that provisions both halves and verifies they match. **Decisions 1, 3 and 4 stand**, and
+> decision 1 — no tenant-creating endpoint under tenant authentication, in any version — is
+> reinforced rather than relaxed. `--seed` is not removed: it remains the mechanism for
+> development and for the integration suite's organization.
 
 > **Acceptance note (2026-12-18).** Accepted and implemented as the first step of M2. Three
 > points were open at proposal time and are settled as follows.
