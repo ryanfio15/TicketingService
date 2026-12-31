@@ -12,6 +12,16 @@
     entities into the browser is no longer a contract.
   -->
 
+  <ItemGroup>
+    <!--
+      Domain, and only Domain. The enums that travel on the wire are domain types by ADR 0006's
+      decision, so a contract cannot be expressed without them; see the amendment to ADR 0029.
+      A reference to Ticketing.Application would bring the use cases and FluentValidation into a
+      browser download, and is still forbidden.
+    -->
+    <ProjectReference Include="..\Ticketing.Domain\Ticketing.Domain.csproj" />
+  </ItemGroup>
+
   <PropertyGroup>
     <!--
       These types are OpenAPI response types. Without their XML comments the generated document

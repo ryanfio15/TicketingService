@@ -8,6 +8,7 @@ using Ticketing.Api.Sharding;
 using Ticketing.Application.Common;
 using Ticketing.Application.Partners;
 using Ticketing.Application.Webhooks;
+using Ticketing.Contracts;
 using Ticketing.Domain.Webhooks;
 
 namespace Ticketing.Api.Controllers;

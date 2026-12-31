@@ -2,7 +2,20 @@
 
 - Status: accepted
 - Date: 2026-12-30
+- Amended: 2026-12-30 — decision 2 re-worded; `Ticketing.Contracts` may reference `Ticketing.Domain`
 - Deciders: maintainer
+
+> **Amendment (2026-12-30).** Decision 2 originally forbade `Ticketing.Contracts` from referencing
+> `Ticketing.Domain` as well as `Ticketing.Application`. Building the second slice showed that
+> rule forbids sharing any real contract: `ProductResponse` is typed on `ProductKind`,
+> `PartnerResponse` on `ChannelType` and `PartnerStatus`, and so on. Those enums are the wire
+> vocabulary by [ADR 0006](0006-enums-on-the-wire-as-names.md)'s decision, and they are domain
+> types. So the reference to `Domain` is **allowed**, and the reference to `Application` — the use
+> cases, and the validation package they bring — is still forbidden. Two things keep the
+> allowance narrow: a contract type carries no behaviour that belongs to the server, and
+> WebAssembly publishing trims what nothing references, so a browser receives the enums a screen
+> actually uses rather than the entities. The original wording is left below so the reasoning
+> that produced it is still legible.
 
 ## Context
 

@@ -5,6 +5,7 @@ using Microsoft.Extensions.Time.Testing;
 using Ticketing.Api.Authentication;
 using Ticketing.Application.Admin;
 using Ticketing.Application.Catalog.Venues;
+using Ticketing.Contracts;
 using Ticketing.IntegrationTests.Infrastructure;
 
 namespace Ticketing.IntegrationTests.Authentication;

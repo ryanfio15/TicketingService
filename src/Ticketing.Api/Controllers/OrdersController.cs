@@ -7,6 +7,7 @@ using Ticketing.Api.Sharding;
 using Ticketing.Application.Common;
 using Ticketing.Application.Orders;
 using Ticketing.Application.Tickets;
+using Ticketing.Contracts;
 using Ticketing.Domain.Orders;
 
 namespace Ticketing.Api.Controllers;

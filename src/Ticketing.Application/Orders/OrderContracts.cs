@@ -1,6 +1,7 @@
 using System.ComponentModel.DataAnnotations;
 using Ticketing.Application.Common;
 using Ticketing.Application.Pricing;
+using Ticketing.Contracts;
 using Ticketing.Domain.Orders;
 using Ticketing.Domain.Payments;
 

@@ -3,6 +3,7 @@ using Ticketing.Api.Errors;
 using Ticketing.Domain.Common;
 using ApplicationAssemblyMarker = Ticketing.Application.AssemblyMarker;
 using AssemblyMarker = Ticketing.Domain.AssemblyMarker;
+using ContractsAssemblyMarker = Ticketing.Contracts.AssemblyMarker;
 
 namespace Ticketing.IntegrationTests.Errors;
 
@@ -94,15 +95,17 @@ public sealed class ErrorCatalogTests
     /// Assemblies that may declare an <see cref="Error"/> reaching an HTTP response.
     /// </summary>
     /// <remarks>
-    /// Both the domain and the application layer, because not every client-visible failure is a
-    /// domain rule: a malformed pagination cursor or a missing <c>If-Match</c> header is a
-    /// transport-level concern that the domain has no opinion about, but it still has to map to
-    /// a deliberate status code rather than a 500.
+    /// The domain, the application layer and the contracts, because not every client-visible
+    /// failure is a domain rule: a malformed pagination cursor or a missing <c>If-Match</c> header
+    /// is a transport-level concern that the domain has no opinion about, and an amount that is
+    /// not a plain decimal is a fault in the wire format itself. Each still has to map to a
+    /// deliberate status code rather than a 500.
     /// </remarks>
     private static readonly Assembly[] ErrorAssemblies =
     [
         typeof(AssemblyMarker).Assembly,
         typeof(ApplicationAssemblyMarker).Assembly,
+        typeof(ContractsAssemblyMarker).Assembly,
     ];
 
     private static List<(string DeclaringType, Error Error)> DiscoverErrors() =>

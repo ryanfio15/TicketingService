@@ -2,6 +2,7 @@ using System.Text.Json;
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Common;
 using Ticketing.Application.Partners;
+using Ticketing.Contracts;
 using Ticketing.Domain.Channels;
 using Ticketing.Domain.Common;
 

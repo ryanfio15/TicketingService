@@ -1,5 +1,6 @@
 using Shouldly;
 using Ticketing.Application.Common;
+using Ticketing.Contracts;
 using Ticketing.Domain.Common;
 
 namespace Ticketing.UnitTests.Common;

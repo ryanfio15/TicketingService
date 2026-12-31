@@ -6,6 +6,7 @@ using Ticketing.Api.Authentication;
 using Ticketing.Api.Controllers;
 using Ticketing.Application.Catalog.Slots;
 using Ticketing.Application.Tickets;
+using Ticketing.Contracts;
 using Ticketing.Domain.Tickets;
 using Ticketing.Domain.Webhooks;
 using Ticketing.Infrastructure.Payments;

@@ -1,4 +1,5 @@
 using Ticketing.Application.Common;
+using Ticketing.Contracts;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Orders;
 

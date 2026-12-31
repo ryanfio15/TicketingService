@@ -7,6 +7,7 @@ using Ticketing.Api.RateLimiting;
 using Ticketing.Api.Sharding;
 using Ticketing.Application.Channels;
 using Ticketing.Application.Common;
+using Ticketing.Contracts;
 
 namespace Ticketing.Api.Controllers;
 

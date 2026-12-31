@@ -9,6 +9,7 @@ using Ticketing.Application.Common;
 using Ticketing.Application.Orders;
 using Ticketing.Application.Reporting;
 using Ticketing.Application.Tickets;
+using Ticketing.Contracts;
 using Ticketing.Domain.Orders;
 using Ticketing.Domain.Payments;
 using Ticketing.Infrastructure.Reporting;

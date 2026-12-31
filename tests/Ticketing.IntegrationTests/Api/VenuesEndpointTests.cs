@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using Ticketing.Api.Authentication;
 using Ticketing.Application.Catalog.Venues;
 using Ticketing.Application.Common;
+using Ticketing.Contracts;
 using Ticketing.IntegrationTests.Infrastructure;
 
 namespace Ticketing.IntegrationTests.Api;

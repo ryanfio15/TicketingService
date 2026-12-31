@@ -6,6 +6,7 @@ using Ticketing.Application.Catalog.Products;
 using Ticketing.Application.Catalog.TicketTypes;
 using Ticketing.Application.Catalog.Venues;
 using Ticketing.Application.Common;
+using Ticketing.Contracts;
 using Ticketing.Domain.Catalog;
 using Ticketing.IntegrationTests.Infrastructure;
 

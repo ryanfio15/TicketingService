@@ -1,5 +1,6 @@
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Common;
+using Ticketing.Contracts;
 using Ticketing.Domain.Admin;
 using Ticketing.Domain.Common;
 

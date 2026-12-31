@@ -8,6 +8,7 @@ using Ticketing.Api.Sharding;
 using Ticketing.Application.Common;
 using Ticketing.Application.Reconciliation;
 using Ticketing.Application.Reporting;
+using Ticketing.Contracts;
 
 namespace Ticketing.Api.Controllers;
 

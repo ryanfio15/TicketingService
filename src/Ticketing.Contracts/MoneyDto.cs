@@ -1,7 +1,7 @@
 using System.Globalization;
 using Ticketing.Domain.Common;
 
-namespace Ticketing.Application.Common;
+namespace Ticketing.Contracts;
 
 /// <summary>
 /// Money on the wire: <c>{ "amount": "25.00", "currency": "USD" }</c>.

@@ -5,6 +5,7 @@ using Ticketing.Application.Common;
 using Ticketing.Application.Inventory;
 using Ticketing.Application.Pricing;
 using Ticketing.Application.Sharding;
+using Ticketing.Contracts;
 using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Orders;

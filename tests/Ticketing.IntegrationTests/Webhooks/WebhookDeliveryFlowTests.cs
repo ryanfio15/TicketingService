@@ -7,6 +7,7 @@ using Microsoft.Extensions.Time.Testing;
 using Ticketing.Api.Authentication;
 using Ticketing.Application.Partners;
 using Ticketing.Application.Webhooks;
+using Ticketing.Contracts;
 using Ticketing.Domain.Channels;
 using Ticketing.Domain.Messaging;
 using Ticketing.Domain.Orders;
