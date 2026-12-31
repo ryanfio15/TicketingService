@@ -50,6 +50,23 @@ the `org` command, SSO federation, SCIM, impersonation, offboarding — with it.
 **Also open:** an exchange that is killed at the wrong moment leaves units counted as sold without a ticket (step 5,
 part 2 below). For step 5, parts 3 and 4 were not tested with `TICKETING_TEST_SHARDED=1`, and part 5 only with a sample.
 
+**Found 2026-12-31, and it is the next thing worth fixing: `TICKETING_TEST_SHARDED=1` is red on `main`.**
+34 of 1,171 tests fail there, measured on `main` at e4a5cae with nothing of this session's work in the tree.
+The ordinary suite is green — 1,179 of 1,179 — so CI does not see this; only the three-database run does.
+
+Every failure is the same one, and every failing test is one that creates a product:
+`POST /api/v1/products` answers 500 from `ShardDirectory.PlaceAsync`, on
+`Violation of PRIMARY KEY constraint 'PK_SliceOwnership' ... duplicate key value is (58)`. The slice number
+comes from the control database's `Slices` identity, and the shard it is placed on already owns that number —
+so the two halves of placement disagree about which numbers are spent. `SlotsEndpointTests`,
+`TicketTypesEndpointTests`, `ProductsEndpointTests`, `AuditEndpointTests` and `CatalogEndpointTests` are the
+classes affected, which is simply the list of classes that create one.
+
+**Not diagnosed further, deliberately.** `DatabaseFixture` resets nothing between tests, so the obvious
+explanation — a cleanup that reseeds the control database's identity while the shards keep their ownership
+rows — is not the explanation, and the real one needs an afternoon rather than a guess. What is known is that
+it predates the platform plane and is not caused by it.
+
 **Test servers.** The FABRIC reservation at CERN ends 2026-12-31 06:49 UTC, and the one in Michigan ended on 2026-12-30.
 Both are left to expire, so load tests need new servers: `fabric/README.md`, then `kubernetes/README.md` with `pool`.
 Set `ShardOps__IntervalSeconds` to 10 in the ConfigMap `ticketing-shardops` for the tests, so that a move asked for by
@@ -115,6 +132,9 @@ ReportsTheWholeSlot` pins it.
 - **The page has never been opened in a browser**, for the same reason as the rest of
   `Ticketing.Admin` — there is no component-testing package and adding bUnit is the maintainer's
   decision.
+- **Four of the eight new tests fail under `TICKETING_TEST_SHARDED=1`** — the four that create a
+  product, for the reason in "Resume here" above, which is red on `main` too. The ordinary suite,
+  which is what CI runs, is green at 1,179 of 1,179.
 
 ## The interfaces
 
