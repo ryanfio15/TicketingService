@@ -297,7 +297,7 @@ public abstract class ShardedSalesTestBase(DatabaseFixture fixture) : IAsyncLife
         {
             Content = body is null
                 ? null
-                : JsonContent.Create(body, options: Ticketing.Api.Serialization.TicketingJson.Options),
+                : JsonContent.Create(body, options: Ticketing.Contracts.TicketingJson.Options),
         };
         using var response = await Admin.SendAsync(request, Token);
         response.IsSuccessStatusCode.ShouldBeTrue(

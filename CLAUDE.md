@@ -72,6 +72,8 @@ PowerShell 5.1 specifics that break naive translation:
 ```
 src/
   Ticketing.Domain          entities, value objects, domain rules. NO external dependencies.
+  Ticketing.Contracts       the records the HTTP surface exchanges. NO packages, and never a
+                            reference to Application or Domain (ADR 0029).
   Ticketing.Application     use-case services, DTOs, validators, ports (interfaces)
   Ticketing.Infrastructure  EF Core, Dapper, Redis, RabbitMQ, Stripe, outbox; implements ports
   Ticketing.Api             controllers, auth, versioning, rate limiting, OpenAPI, middleware
@@ -87,6 +89,8 @@ docs/design/                 design spec, ADRs (docs/design/adr/NNNN-title.md)
 ```
 
 - Dependencies point inward: Api/Worker/ShardOps → Application → Domain. Infrastructure → Application.
+  The interfaces point only at the contract: Admin → Contracts, and Api → Contracts. An interface
+  that references Application would ship the use cases, and through them the entities, to the browser.
 - Domain never references EF Core, ASP.NET, or any NuGet package.
 - Modules (Catalog, Inventory, Pricing, Channels, Orders, Payments, Tickets, Admin, Reporting)
   are folders inside each project. A module calls another module only through its

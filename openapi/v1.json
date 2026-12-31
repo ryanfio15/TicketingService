@@ -10853,22 +10853,19 @@
             "type": [
               "null",
               "string"
-            ],
-            "description": "The user's subject identifier, for a staff token."
+            ]
           },
           "clientId": {
             "type": [
               "null",
               "string"
-            ],
-            "description": "The OAuth client, for a machine token."
+            ]
           },
           "organizationId": {
             "type": [
               "null",
               "string"
             ],
-            "description": "The tenant from the `org_id` claim, if present.",
             "format": "uuid"
           },
           "channelId": {
@@ -10876,25 +10873,21 @@
               "null",
               "string"
             ],
-            "description": "The channel from the `channel_id` claim, for channel-scoped callers.",
             "format": "uuid"
           },
           "roles": {
             "type": "array",
             "items": {
               "type": "string"
-            },
-            "description": "Roles granted to the caller."
+            }
           },
           "scopes": {
             "type": "array",
             "items": {
               "type": "string"
-            },
-            "description": "Scopes granted to the caller."
+            }
           }
-        },
-        "description": "What the API concluded about the caller from their token."
+        }
       }
     },
     "securitySchemes": {

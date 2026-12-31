@@ -9,11 +9,11 @@ using Ticketing.Api.Idempotency;
 using Ticketing.Api.Middleware;
 using Ticketing.Api.Observability;
 using Ticketing.Api.RateLimiting;
-using Ticketing.Api.Serialization;
 using Ticketing.Api.Sharding;
 using Ticketing.Api.Startup;
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Orders;
+using Ticketing.Contracts;
 using Ticketing.Infrastructure;
 using Ticketing.Infrastructure.Persistence.Seeding;
 
@@ -71,6 +71,7 @@ try
 
     builder.Services.AddTicketingApiVersioning();
     builder.Services.AddTicketingAuthentication(builder.Configuration, builder.Environment);
+    builder.Services.AddTicketingCors(builder.Configuration);
     builder.Services.AddTicketingHealthChecks();
     builder.Services.AddTrustedProxies(builder.Configuration);
     builder.Services.AddTicketingRateLimiting(builder.Configuration);
@@ -140,6 +141,14 @@ try
     }
 
     app.UseHttpsRedirection();
+
+    // Before authentication and before the rate limiter, for two reasons. A preflight OPTIONS
+    // carries no Authorization header by specification, so authenticating it would refuse it and
+    // the browser would never send the real request; and a preflight must not spend one of that
+    // caller's permits, which would halve the effective limit for every browser client. Being
+    // ahead of the limiter also means a 429 still carries the headers that let the interface
+    // read it, rather than surfacing in the browser as an opaque network error (ADR 0029).
+    app.UseCors(CorsExtensions.PolicyName);
 
     app.UseAuthentication();
 

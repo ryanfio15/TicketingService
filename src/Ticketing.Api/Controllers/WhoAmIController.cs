@@ -7,6 +7,7 @@ using Ticketing.Api.Authentication;
 using Ticketing.Api.RateLimiting;
 using Ticketing.Api.Sharding;
 using Ticketing.Application.Abstractions;
+using Ticketing.Contracts;
 
 namespace Ticketing.Api.Controllers;
 
@@ -56,18 +57,3 @@ public sealed class WhoAmIController(ITenantContext tenantContext) : ControllerB
             Scopes: scopes));
     }
 }
-
-/// <summary>What the API concluded about the caller from their token.</summary>
-/// <param name="Subject">The user's subject identifier, for a staff token.</param>
-/// <param name="ClientId">The OAuth client, for a machine token.</param>
-/// <param name="OrganizationId">The tenant from the <c>org_id</c> claim, if present.</param>
-/// <param name="ChannelId">The channel from the <c>channel_id</c> claim, for channel-scoped callers.</param>
-/// <param name="Roles">Roles granted to the caller.</param>
-/// <param name="Scopes">Scopes granted to the caller.</param>
-public sealed record WhoAmIResponse(
-    string? Subject,
-    string? ClientId,
-    Guid? OrganizationId,
-    Guid? ChannelId,
-    IReadOnlyCollection<string> Roles,
-    IReadOnlyCollection<string> Scopes);

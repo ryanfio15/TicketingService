@@ -57,6 +57,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!--
+      The request and response records, shared with the first-party interfaces so neither side
+      can drift from the other (ADR 0029).
+    -->
+    <ProjectReference Include="..\Ticketing.Contracts\Ticketing.Contracts.csproj" />
     <ProjectReference Include="..\Ticketing.Application\Ticketing.Application.csproj" />
     <!--
       Infrastructure is referenced only so Program.cs can wire the DI container.

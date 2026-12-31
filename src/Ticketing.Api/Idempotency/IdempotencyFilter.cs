@@ -4,9 +4,9 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Ticketing.Api.Errors;
-using Ticketing.Api.Serialization;
 using Ticketing.Application.Abstractions;
 using Ticketing.Application.Idempotency;
+using Ticketing.Contracts;
 using Ticketing.Domain.Idempotency;
 
 namespace Ticketing.Api.Idempotency;

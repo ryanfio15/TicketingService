@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace Ticketing.Api.Serialization;
+namespace Ticketing.Contracts;
 
 /// <summary>
 /// The single definition of this API's JSON shape, so the server and anything that deserialises

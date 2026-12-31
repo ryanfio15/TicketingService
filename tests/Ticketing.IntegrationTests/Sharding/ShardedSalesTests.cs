@@ -384,7 +384,7 @@ public sealed class ShardedSalesTests(DatabaseFixture fixture) : ShardedSalesTes
             {
                 Content = JsonContent.Create(
                     new SetChannelCatalogRequest(ChannelCatalogMode.ListedOnly, products),
-                    options: Ticketing.Api.Serialization.TicketingJson.Options),
+                    options: Ticketing.Contracts.TicketingJson.Options),
             };
             request.Headers.TryAddWithoutValidation("If-Match", channel.ETag);
 

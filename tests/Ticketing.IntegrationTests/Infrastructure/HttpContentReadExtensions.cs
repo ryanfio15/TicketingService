@@ -1,5 +1,5 @@
 using System.Net.Http.Json;
-using Ticketing.Api.Serialization;
+using Ticketing.Contracts;
 
 namespace Ticketing.IntegrationTests.Infrastructure;
 
