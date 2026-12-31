@@ -9,6 +9,7 @@ WORKDIR /src
 # .editorconfig carries the analyzer severities; see the API's Dockerfile.
 COPY global.json Directory.Build.props Directory.Packages.props Ticketing.slnx .editorconfig ./
 COPY src/Ticketing.Domain/Ticketing.Domain.csproj src/Ticketing.Domain/
+COPY src/Ticketing.Contracts/Ticketing.Contracts.csproj src/Ticketing.Contracts/
 COPY src/Ticketing.Application/Ticketing.Application.csproj src/Ticketing.Application/
 COPY src/Ticketing.Infrastructure/Ticketing.Infrastructure.csproj src/Ticketing.Infrastructure/
 COPY src/Ticketing.ShardOps/Ticketing.ShardOps.csproj src/Ticketing.ShardOps/

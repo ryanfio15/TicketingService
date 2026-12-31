@@ -15,6 +15,7 @@ WORKDIR /src
 # .editorconfig -- without it the publish fails on rules the repository has deliberately turned off.
 COPY global.json Directory.Build.props Directory.Packages.props Ticketing.slnx .editorconfig ./
 COPY src/Ticketing.Domain/Ticketing.Domain.csproj src/Ticketing.Domain/
+COPY src/Ticketing.Contracts/Ticketing.Contracts.csproj src/Ticketing.Contracts/
 COPY src/Ticketing.Application/Ticketing.Application.csproj src/Ticketing.Application/
 COPY src/Ticketing.Infrastructure/Ticketing.Infrastructure.csproj src/Ticketing.Infrastructure/
 COPY src/Ticketing.Api/Ticketing.Api.csproj src/Ticketing.Api/
