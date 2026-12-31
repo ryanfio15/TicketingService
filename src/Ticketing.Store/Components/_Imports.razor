@@ -11,3 +11,7 @@
 @using Ticketing.Store.Components.Layout
 @using Ticketing.Contracts
 @using Ticketing.Store.Services
+@* The enums that travel on the wire are domain types by ADR 0006, so a page that reads a cart's
+   or an order's state needs them. Types, not behaviour: no use case is reachable from here. *@
+@using Ticketing.Domain.Orders
+@using Ticketing.Domain.Payments

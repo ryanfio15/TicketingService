@@ -1,0 +1,141 @@
+@*
+    Where the provider sends a shopper back to once they have paid (ADR 0032).
+
+    The honest difficulty of this page: payment and ticket issuance are not the same moment. The
+    tickets are issued when the provider's webhook reaches the API, inside the transaction that
+    confirms the order (spec section 9), and a shopper's browser can easily get back here first. So
+    this page reports what is actually known and refreshes, rather than showing an empty ticket list
+    and letting the shopper draw their own conclusion.
+*@
+@page "/order"
+@page "/order/{Id:guid}"
+@inject StoreBasket Basket
+@inject BasketCookie Cart
+
+<PageTitle>Your order</PageTitle>
+
+@if (order is null)
+{
+    <h1>We cannot find that order</h1>
+    <p>
+        If you have just paid, your payment is safe and a confirmation will follow. Nothing here
+        will have taken your tickets away.
+    </p>
+    <p><a href="">What's on</a></p>
+}
+else
+{
+    @* The headline is the state of the purchase, because that is what the shopper came to read. *@
+    <h1>@Headline()</h1>
+
+    @if (IsWaiting())
+    {
+        @*
+            A plain meta refresh, not a timer in script: this storefront runs no JavaScript, and a
+            page that reloads itself every few seconds is the whole of what is needed. It stops as
+            soon as the order leaves this state, because the condition is re-evaluated on each
+            render.
+        *@
+        <HeadContent>
+            <meta http-equiv="refresh" content="3" />
+        </HeadContent>
+
+        <p>
+            Your payment has gone through. Your tickets are being issued now &mdash; this page will
+            refresh on its own.
+        </p>
+    }
+    else if (order.Status == OrderStatus.Confirmed)
+    {
+        <p>Your tickets are issued. Your confirmation is on its way by email.</p>
+    }
+    else if (order.Status == OrderStatus.PendingPayment)
+    {
+        <p>
+            We have not been told that this order is paid. If you have just paid, give it a moment
+            and refresh. If you changed your mind, you do not need to do anything &mdash; the
+            tickets go back on sale by themselves.
+        </p>
+        <p><a href="/cart">Back to your basket</a></p>
+    }
+    else
+    {
+        @*
+            Expired, cancelled or refunded. Said plainly, with no attempt to dress it up, because a
+            shopper who thinks they hold tickets and does not is the worst outcome on this page.
+        *@
+        <p>
+            This order is no longer live, and any money taken has been returned. Nothing is being
+            held for you.
+        </p>
+        <p><a href="">See what's on</a></p>
+    }
+
+    <dl class="order">
+        <dt>Order</dt>
+        <dd><code>@order.Id</code></dd>
+        <dt>Total</dt>
+        <dd>@order.Total.Amount @order.Total.Currency</dd>
+        <dt>State</dt>
+        <dd>@order.Status</dd>
+    </dl>
+}
+
+@code
+{
+    /// <summary>The order to show, when the shopper arrived with one named.</summary>
+    [Parameter]
+    public Guid? Id { get; set; }
+
+    [CascadingParameter]
+    private HttpContext? HttpContext { get; set; }
+
+    private OrderResponse? order;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var cancellationToken = HttpContext?.RequestAborted ?? CancellationToken.None;
+
+        // The route first, then the cookie: the provider is told a fixed return URL, so a shopper
+        // coming back from paying arrives with no id in the address at all.
+        var orderId = Id ?? Cart.ReadOrder();
+
+        if (orderId is null)
+        {
+            return;
+        }
+
+        var found = await Basket.GetOrderAsync(orderId.Value, cancellationToken).ConfigureAwait(false);
+
+        order = found.Value;
+
+        if (order is null)
+        {
+            return;
+        }
+
+        // The basket is finished with the moment its order exists, whatever became of the payment.
+        // Leaving the cookie would show a stale basket whose holds have been converted or released.
+        Cart.Clear();
+
+        // The order pointer is kept while the purchase is still moving, so a refresh still knows
+        // which order to look at, and dropped once it has settled.
+        if (!IsWaiting() && order.Status != OrderStatus.PendingPayment)
+        {
+            Cart.ClearOrder();
+        }
+    }
+
+    // Paid as far as the provider is concerned, but this API has not finished confirming it. That
+    // is the window the webhook closes, and it is normally a second or two.
+    private bool IsWaiting() =>
+        order is { Status: OrderStatus.PendingPayment, Payment.Status: PaymentStatus.Succeeded };
+
+    private string Headline() => order!.Status switch
+    {
+        OrderStatus.Confirmed => "Thank you — your tickets are booked",
+        OrderStatus.PendingPayment when IsWaiting() => "Thank you — finishing your booking",
+        OrderStatus.PendingPayment => "Your order is waiting for payment",
+        _ => "This order is no longer live",
+    };
+}

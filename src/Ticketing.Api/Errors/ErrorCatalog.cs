@@ -228,6 +228,10 @@ public static class ErrorCatalog
         // A webhook whose signature did not verify. 400 and never retryable.
         [PaymentErrors.WebhookSignatureInvalid.Code] = HttpStatusCode.BadRequest,
 
+        // 422, not 400: the request parsed, and the URL is a perfectly good URL. What is wrong is
+        // that this deployment does not recognise its origin, which is a business rule (ADR 0032).
+        [PaymentErrors.ReturnUrlNotAllowed.Code] = HttpStatusCode.UnprocessableEntity,
+
         // Tickets (spec sections 10 and 11). Issuance validation is 422; everything that means
         // "this ticket cannot do that now" is a state conflict.
         [TicketErrors.OrganizationRequired.Code] = HttpStatusCode.UnprocessableEntity,

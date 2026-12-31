@@ -6,6 +6,7 @@ using Ticketing.Api.Idempotency;
 using Ticketing.Api.RateLimiting;
 using Ticketing.Api.Sharding;
 using Ticketing.Application.Orders;
+using Ticketing.Contracts;
 
 namespace Ticketing.Api.Controllers;
 
@@ -173,19 +174,28 @@ public sealed class CartsController(
 
     /// <summary>Turns the cart into an order and starts its payment.</summary>
     /// <param name="id">The cart id.</param>
+    /// <param name="request">
+    /// Which payment surface to use. Optional: omit it for a client secret.
+    /// </param>
     /// <param name="cancellationToken">Cancels the operation.</param>
-    /// <returns>The order and the provider's client secret.</returns>
+    /// <returns>The order, and either the provider's client secret or a URL to redirect to.</returns>
     /// <remarks>
     /// **Answers `202 Accepted`, because the purchase is not finished.** The buyer still has to
-    /// pay: the client hands `clientSecret` to the provider's hosted fields, the card never
-    /// touches this API, and confirmation arrives by webhook. Poll `GET /orders/{id}` or listen
-    /// for `order.confirmed`.
+    /// pay, and confirmation arrives by webhook. Poll `GET /orders/{id}` or listen for
+    /// `order.confirmed`.
+    ///
+    /// **Two payment surfaces, and the card never touches this API either way** (invariant 6).
+    /// Send no body and the answer carries `clientSecret`, which the client hands to the provider's
+    /// fields embedded in its own page. Send `successUrl` and `cancelUrl` and the answer carries
+    /// `redirectUrl` instead: the provider hosts the page, so no card field exists on the caller's
+    /// origin at all (ADR 0032). Both URLs are required together, and each is refused with
+    /// `422 PAYMENT_RETURN_URL_NOT_ALLOWED` unless its origin is configured for this deployment.
     ///
     /// Checkout prices the basket again. If a rule expired since the items were added, it returns
     /// `409 PRICE_CHANGED` rather than silently charging the new total.
     ///
-    /// A zero-total order skips the provider entirely and comes back already `Confirmed`, with no
-    /// client secret.
+    /// A zero-total order skips the provider entirely and comes back already `Confirmed`, with
+    /// neither token.
     ///
     /// Requires an `Idempotency-Key`. A retry returns the same order and the same intent, never a
     /// second charge.
@@ -198,6 +208,7 @@ public sealed class CartsController(
     /// The price moved, a hold lapsed, the cart is empty or closed, or the provider was
     /// unreachable.
     /// </response>
+    /// <response code="422">A return URL's origin is not configured for this deployment.</response>
     // Checkout is the expensive, money-moving step and gets its own, much tighter policy
     // (spec section 5): 30/min rather than the 120/min a cart's own operations allow.
     [EnableRateLimiting(RateLimitPolicies.Checkout)]
@@ -208,11 +219,15 @@ public sealed class CartsController(
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
     public async Task<ActionResult<CheckoutResponse>> Checkout(
         Guid id,
+        [FromBody] CheckoutRequest? request,
         CancellationToken cancellationToken)
     {
-        var result = await checkout.CheckoutAsync(id, cancellationToken).ConfigureAwait(false);
+        var result = await checkout
+            .CheckoutAsync(id, request, cancellationToken)
+            .ConfigureAwait(false);
 
         return result.IsFailure
             ? Problem(result.Error)

@@ -108,3 +108,144 @@ a {
     color: var(--quiet);
     font-size: 0.875rem;
 }
+
+/*
+    Buying (ADR 0032). Still no framework and still nothing to download: a form, a table and one
+    button that matters.
+*/
+
+header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 1rem;
+}
+
+.basket-link {
+    color: var(--quiet);
+    text-decoration: none;
+    font-size: 0.9375rem;
+}
+
+/* The booking form: three choices on one line where there is room, stacked where there is not. */
+.book {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 1rem;
+    margin: 1rem 0;
+}
+
+.book label {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    font-size: 0.875rem;
+    color: var(--quiet);
+}
+
+.book select {
+    font: inherit;
+    padding: 0.4rem 0.5rem;
+    color: var(--ink);
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+}
+
+button {
+    font: inherit;
+    padding: 0.5rem 1rem;
+    color: var(--ink);
+    background: var(--paper);
+    border: 1px solid var(--ink);
+    border-radius: 4px;
+    cursor: pointer;
+}
+
+button.quiet {
+    border-color: var(--line);
+    color: var(--quiet);
+    padding: 0.25rem 0.5rem;
+    font-size: 0.875rem;
+}
+
+/* The one button on the storefront that moves money. It should not be hunted for. */
+button.pay {
+    font-size: 1.0625rem;
+    padding: 0.625rem 1.5rem;
+    font-weight: 600;
+}
+
+.basket {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 1rem 0;
+}
+
+.basket th,
+.basket td {
+    text-align: left;
+    padding: 0.625rem 0.5rem;
+    border-bottom: 1px solid var(--line);
+    vertical-align: top;
+}
+
+.basket th {
+    font-size: 0.8125rem;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: var(--quiet);
+    font-weight: 600;
+}
+
+.basket .number,
+.order dd {
+    font-variant-numeric: tabular-nums;
+}
+
+.basket .number {
+    text-align: right;
+}
+
+.basket tfoot td {
+    font-weight: 600;
+    border-bottom: none;
+}
+
+.basket .event-name {
+    display: block;
+    font-weight: 600;
+}
+
+.basket .when,
+.basket .venue {
+    display: block;
+    font-size: 0.875rem;
+    color: var(--quiet);
+}
+
+/* Said in the page's own voice, not in a colour nobody can read. */
+.error {
+    padding: 0.75rem 1rem;
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--ink);
+    border-radius: 4px;
+    background: light-dark(#fbf4f4, #231a1a);
+}
+
+.order {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 0.25rem 1rem;
+    margin-top: 1.5rem;
+    font-size: 0.9375rem;
+}
+
+.order dt {
+    color: var(--quiet);
+}
+
+.order dd {
+    margin: 0;
+}

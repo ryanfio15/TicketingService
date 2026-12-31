@@ -16,6 +16,32 @@ public sealed record PaymentIntentResult(
     string ClientSecret,
     PaymentStatus Status);
 
+/// <summary>A hosted payment page created at the provider (ADR 0032).</summary>
+/// <param name="ProviderRef">
+/// The provider's identifier for the <em>payment</em>, not for the page. A hosted session creates a
+/// payment intent of its own, and it is that reference which is stored, so the webhook, the
+/// reconciler, refunds and the settlement comparison all go on working without knowing which
+/// surface collected the money.
+/// </param>
+/// <param name="RedirectUrl">
+/// Where to send the shopper. It is the only thing that reaches the browser, and it is the
+/// provider's own page: no card field exists on any origin of ours (invariant 6).
+/// </param>
+/// <param name="Status">The payment's status as created.</param>
+public sealed record CheckoutSessionResult(
+    string ProviderRef,
+    string RedirectUrl,
+    PaymentStatus Status);
+
+/// <summary>Where the provider sends a shopper back to (ADR 0032 decision 4).</summary>
+/// <param name="SuccessUrl">Where the shopper lands once they have paid.</param>
+/// <param name="CancelUrl">Where the shopper lands if they abandon the provider's page.</param>
+/// <remarks>
+/// Both are refused by the application unless their origin is configured, because an unchecked
+/// return URL is an open redirect on a payment flow.
+/// </remarks>
+public sealed record CheckoutReturnUrls(string SuccessUrl, string CancelUrl);
+
 /// <summary>A refund executed at the provider.</summary>
 /// <param name="ProviderRefundRef">The provider's identifier for the refund.</param>
 /// <param name="Amount">How much was refunded.</param>
@@ -89,6 +115,29 @@ public interface IPaymentGateway
     /// <returns>The intent, or <see cref="PaymentErrors.ProviderUnavailable"/>.</returns>
     Task<Result<PaymentIntentResult>> CreateIntentAsync(
         Order order,
+        string idempotencyKey,
+        CancellationToken cancellationToken);
+
+    /// <summary>Creates a hosted payment page for an order (ADR 0032).</summary>
+    /// <param name="order">The order being paid for, with its frozen total.</param>
+    /// <param name="returnUrls">Where the provider sends the shopper afterwards.</param>
+    /// <param name="idempotencyKey">
+    /// The provider's idempotency key. The order id, as <see cref="CreateIntentAsync"/> uses, so a
+    /// retried checkout sends the buyer back to the same page rather than opening a second one they
+    /// could also pay.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The session, or <see cref="PaymentErrors.ProviderUnavailable"/>.</returns>
+    /// <remarks>
+    /// Beside <see cref="CreateIntentAsync"/> rather than replacing it: a client that wants to
+    /// embed the provider's fields in its own page still needs a client secret, and that is a real
+    /// case for a partner's own application. Which surface a caller gets is its choice per
+    /// checkout, not a property of the channel — <c>ChannelPaymentMode</c> says who collects the
+    /// money, not where the card is typed.
+    /// </remarks>
+    Task<Result<CheckoutSessionResult>> CreateCheckoutSessionAsync(
+        Order order,
+        CheckoutReturnUrls returnUrls,
         string idempotencyKey,
         CancellationToken cancellationToken);
 

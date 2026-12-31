@@ -515,6 +515,25 @@ public static class DependencyInjection
                 + "dotnet user-secrets, or unset Payments:Provider to use the in-memory fake.")
             .ValidateOnStart();
 
+        // Which origins a hosted checkout may send a shopper back to (ADR 0032). Validated at
+        // startup, because a misspelled origin otherwise surfaces as every shopper's checkout being
+        // refused -- which looks like a bug in checkout rather than a typo in configuration. An
+        // empty list is valid and refuses every hosted checkout, which is the safe default.
+        services
+            .AddOptions<CheckoutOptions>()
+            .BindConfiguration(CheckoutOptions.SectionName)
+            .Validate(
+                checkout => checkout.MalformedOrigins().Count == 0,
+                $"{CheckoutOptions.SectionName}:AllowedReturnOrigins contains an entry that is not "
+                + "an absolute http or https origin, e.g. https://tickets.example.com.")
+            .ValidateOnStart();
+
+        // Resolved as the plain class, not as IOptions<>, because Ticketing.Application carries no
+        // packages at all -- the options pattern is configured here, where configuration lives, and
+        // the use case is handed the settled value. Validation still happens at startup above.
+        services.AddSingleton(provider =>
+            provider.GetRequiredService<IOptions<CheckoutOptions>>().Value);
+
         services.AddSingleton<IPaymentGateway>(serviceProvider =>
         {
             var provider = serviceProvider.GetRequiredService<IConfiguration>()["Payments:Provider"];

@@ -1,0 +1,259 @@
+@*
+    The basket, and the one button that starts a payment (ADR 0032).
+
+    Nothing here collects a card. Paying hands the shopper to the provider's own page, and this
+    storefront never renders a card field and never sees what is typed into one (invariant 6).
+*@
+@page "/cart"
+@inject StoreBasket Basket
+@inject StoreCatalog Catalog
+@inject BasketCookie Cookie
+@inject NavigationManager Navigation
+
+<PageTitle>Your basket</PageTitle>
+
+<p><a href="">&larr; What's on</a></p>
+
+<h1>Your basket</h1>
+
+@if (problem is not null)
+{
+    <p class="error" role="alert">@problem</p>
+}
+
+@if (cart is null)
+{
+    @*
+        An empty basket and a basket whose holds have lapsed are the same thing to a shopper: there
+        is nothing to pay for, and the way out is to choose again.
+    *@
+    <p>There is nothing in your basket.</p>
+    <p><a href="">See what's on</a></p>
+}
+else
+{
+    <table class="basket">
+        <thead>
+            <tr>
+                <th>Event</th>
+                <th>Ticket</th>
+                <th class="number">How many</th>
+                <th class="number">Each</th>
+                <th class="number">Total</th>
+                <th></th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var line in cart.Items)
+            {
+                <tr>
+                    <td>
+                        @if (names.Slots.TryGetValue(line.SlotId, out var slot))
+                        {
+                            <span class="event-name">@slot.ProductName</span>
+                            <span class="when">@Local(slot)</span>
+                            <span class="venue">@slot.VenueName</span>
+                        }
+                        else
+                        {
+                            @* Named from the catalog, which may have moved on. The line is still
+                               real and still payable, so it is shown either way. *@
+                            <span class="event-name">Tickets</span>
+                        }
+                    </td>
+                    <td>
+                        @(names.TicketTypes.TryGetValue(line.TicketTypeId, out var kind)
+                            ? kind
+                            : "Ticket")
+                    </td>
+                    <td class="number">@line.Quantity</td>
+                    <td class="number">@Amount(line.QuotedUnitPrice)</td>
+                    <td class="number">@LineTotal(line)</td>
+                    <td>
+                        <form method="post" @formname="@($"remove-{line.Id}")" @onsubmit="() => RemoveAsync(line.Id)">
+                            <AntiforgeryToken />
+                            <button type="submit" class="quiet">Remove</button>
+                        </form>
+                    </td>
+                </tr>
+            }
+        </tbody>
+        <tfoot>
+            <tr>
+                <td colspan="4">Total</td>
+                <td class="number">@Amount(cart.QuotedTotal)</td>
+                <td></td>
+            </tr>
+        </tfoot>
+    </table>
+
+    @*
+        Said before the shopper leaves rather than after they come back. The figure on the
+        provider's page is the one in this table; what can still move it is a pricing rule
+        expiring, and checkout refuses rather than charging a new total (spec section 9).
+    *@
+    <p class="note">
+        Your tickets are held while you pay. If you take too long the hold is released and the
+        tickets go back on sale.
+    </p>
+
+    <form method="post" @formname="pay" @onsubmit="PayAsync">
+        <AntiforgeryToken />
+        <button type="submit" class="pay">Pay @Amount(cart.QuotedTotal)</button>
+    </form>
+
+    <p class="note">You will be taken to our payment provider's own secure page.</p>
+}
+
+@code
+{
+    [CascadingParameter]
+    private HttpContext? HttpContext { get; set; }
+
+    private CartResponse? cart;
+    private BasketNames names = new(new Dictionary<Guid, BasketSlotName>(), new Dictionary<Guid, string>());
+    private string? problem;
+
+    protected override async Task OnInitializedAsync() => await LoadAsync().ConfigureAwait(false);
+
+    private async Task LoadAsync()
+    {
+        var cancellationToken = HttpContext?.RequestAborted ?? CancellationToken.None;
+
+        if (Cookie.Read() is not { } cartId)
+        {
+            cart = null;
+
+            return;
+        }
+
+        var found = await Basket.GetCartAsync(cartId, cancellationToken).ConfigureAwait(false);
+
+        // A basket that has become an order, expired, or that this channel cannot see is not shown
+        // as a basket. The cookie goes with it, so the next thing the shopper adds opens a new one.
+        if (!found.IsOk || found.Value!.Status != CartStatus.Open || found.Value.Items.Count == 0)
+        {
+            cart = null;
+            Cookie.Clear();
+
+            return;
+        }
+
+        cart = found.Value;
+
+        names = await Catalog
+            .DescribeAsync([.. cart.Items.Select(item => item.SlotId).Distinct()], cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async Task RemoveAsync(Guid itemId)
+    {
+        var cancellationToken = HttpContext?.RequestAborted ?? CancellationToken.None;
+
+        if (Cookie.Read() is { } cartId)
+        {
+            // The hold is released by the API. Whether this succeeded or not, the basket is read
+            // again below, so the page shows what is actually there rather than what was asked for.
+            await Basket.RemoveAsync(cartId, itemId, cancellationToken).ConfigureAwait(false);
+        }
+
+        await LoadAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>Checks out and hands the shopper to the provider's page.</summary>
+    /// <remarks>
+    /// The cart cookie is deliberately <em>not</em> cleared here. The shopper may come back by the
+    /// cancel URL without having paid, and their basket -- whose holds are still live -- has to be
+    /// waiting for them. It is cleared when the order is confirmed, on the way back.
+    /// </remarks>
+    private async Task PayAsync()
+    {
+        var cancellationToken = HttpContext?.RequestAborted ?? CancellationToken.None;
+
+        if (Cookie.Read() is not { } cartId)
+        {
+            await LoadAsync().ConfigureAwait(false);
+
+            return;
+        }
+
+        var checkedOut = await Basket
+            .CheckoutAsync(
+                cartId,
+                successUrl: Navigation.ToAbsoluteUri("/order").ToString(),
+                cancelUrl: Navigation.ToAbsoluteUri("/cart").ToString(),
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        if (checkedOut is { IsOk: true, Value: { RedirectUrl: { Length: > 0 } page } order })
+        {
+            // Remembered before leaving, because the shopper comes back from another site and the
+            // provider is told a fixed URL -- so the return cannot carry the order id itself.
+            Cookie.RememberOrder(order.Order.Id);
+
+            Navigation.NavigateTo(page);
+
+            return;
+        }
+
+        // A free order never goes to a provider: it comes back confirmed, with no page to send
+        // anybody to (spec section 9).
+        if (checkedOut is { IsOk: true, Value.Order: { } free })
+        {
+            Cookie.Clear();
+            Navigation.NavigateTo($"/order/{free.Id}");
+
+            return;
+        }
+
+        problem = checkedOut switch
+        {
+            { IsPriceChanged: true } => "The price has changed since you added these tickets. "
+                                        + "Please check your basket and try again.",
+            { IsSoldOut: true } => "Some of these tickets have just gone. Please check your basket.",
+            { IsExpired: true } => "Your basket has expired and the tickets have gone back on "
+                                   + "sale. Please choose again.",
+            _ => "Payment could not be started. Please try again.",
+        };
+
+        if (checkedOut.IsExpired)
+        {
+            Cookie.Clear();
+        }
+
+        await LoadAsync().ConfigureAwait(false);
+    }
+
+    private static string Amount(MoneyDto money) => $"{money.Amount} {money.Currency}";
+
+    private static string LineTotal(CartItemResponse line) =>
+        decimal.TryParse(
+            line.QuotedUnitPrice.Amount,
+            System.Globalization.NumberStyles.Number,
+            System.Globalization.CultureInfo.InvariantCulture,
+            out var each)
+            ? $"{(each * line.Quantity).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)} {line.QuotedUnitPrice.Currency}"
+            : Amount(line.QuotedUnitPrice);
+
+    // The venue's own clock, as everywhere else in this storefront.
+    private static string Local(BasketSlotName slot)
+    {
+        TimeZoneInfo zone;
+
+        try
+        {
+            zone = TimeZoneInfo.FindSystemTimeZoneById(slot.VenueTimeZoneId);
+        }
+        catch (TimeZoneNotFoundException)
+        {
+            zone = TimeZoneInfo.Utc;
+        }
+        catch (InvalidTimeZoneException)
+        {
+            zone = TimeZoneInfo.Utc;
+        }
+
+        return TimeZoneInfo.ConvertTime(slot.StartsAt, zone).ToString("ddd d MMM yyyy, HH:mm")
+               + (ReferenceEquals(zone, TimeZoneInfo.Utc) ? " UTC" : string.Empty);
+    }
+}

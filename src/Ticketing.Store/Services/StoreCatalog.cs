@@ -54,6 +54,74 @@ public sealed partial class StoreCatalog(
         GetAsync<Page<CatalogTicketTypeResponse>>(
             $"{Version}/catalog/products/{id}/ticket-types", cancellationToken);
 
+    /// <summary>Works out what a basket's lines are called.</summary>
+    /// <param name="slotIds">The dates in the basket.</param>
+    /// <param name="cancellationToken">Cancels the requests.</param>
+    /// <returns>What to call each date and each kind of ticket, by id.</returns>
+    /// <remarks>
+    /// <para>
+    /// A cart's lines carry a slot id and a ticket type id and no names, because the API has no
+    /// reason to repeat the catalog back to a caller that just read it. A shopper, though, cannot
+    /// be shown a basket of identifiers, so the names are looked up here.
+    /// </para>
+    /// <para>
+    /// <strong>This costs one request for the published list and two per product in the basket</strong>,
+    /// because nothing resolves a slot id to its product in one call. That is fine for a basket of
+    /// one or two events and is the wrong shape at a larger scale; the fix when it matters is a
+    /// catalog read that takes slot ids, not a cache here that would go stale against a sales
+    /// window.
+    /// </para>
+    /// </remarks>
+    public async Task<BasketNames> DescribeAsync(
+        IReadOnlyCollection<Guid> slotIds,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(slotIds);
+
+        var slots = new Dictionary<Guid, BasketSlotName>();
+        var ticketTypes = new Dictionary<Guid, string>();
+
+        if (slotIds.Count == 0)
+        {
+            return new BasketNames(slots, ticketTypes);
+        }
+
+        var products = await GetProductsAsync(cancellationToken).ConfigureAwait(false);
+
+        foreach (var product in products?.Items ?? [])
+        {
+            // Stop as soon as every line is accounted for, so a basket for the first event on the
+            // list does not read the whole catalog.
+            if (slotIds.All(slots.ContainsKey))
+            {
+                break;
+            }
+
+            var dates = await GetSlotsAsync(product.Id, cancellationToken).ConfigureAwait(false);
+            var matching = (dates?.Items ?? []).Where(slot => slotIds.Contains(slot.Id)).ToList();
+
+            if (matching.Count == 0)
+            {
+                continue;
+            }
+
+            foreach (var slot in matching)
+            {
+                slots[slot.Id] = new BasketSlotName(
+                    product.Name, product.VenueName, product.VenueTimeZoneId, slot.StartsAt);
+            }
+
+            var kinds = await GetTicketTypesAsync(product.Id, cancellationToken).ConfigureAwait(false);
+
+            foreach (var kind in kinds?.Items ?? [])
+            {
+                ticketTypes[kind.Id] = kind.Name;
+            }
+        }
+
+        return new BasketNames(slots, ticketTypes);
+    }
+
     private async Task<T?> GetAsync<T>(string path, CancellationToken cancellationToken)
         where T : class
     {

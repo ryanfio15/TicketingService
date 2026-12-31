@@ -12,6 +12,7 @@ using Microsoft.Extensions.Time.Testing;
 using Ticketing.Application.Orders;
 using Ticketing.Application.Sharding;
 using Ticketing.Application.Tickets;
+using Ticketing.Contracts;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Inventory;
 using Ticketing.Domain.Orders;

@@ -34,12 +34,6 @@ public sealed record QuoteRequest(
     string? PromoCode = null,
     string? CustomerReference = null);
 
-/// <summary>One component of a quoted line's breakdown.</summary>
-/// <param name="Stage">Which pricing stage produced it.</param>
-/// <param name="Label">What the buyer sees.</param>
-/// <param name="Amount">Its per-unit contribution. Negative for a discount.</param>
-public sealed record PriceComponentResponse(PricingStage Stage, string Label, MoneyDto Amount);
-
 /// <summary>One quoted basket line.</summary>
 /// <param name="SlotId">The slot.</param>
 /// <param name="TicketTypeId">The admission category.</param>
