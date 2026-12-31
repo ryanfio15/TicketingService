@@ -7,6 +7,9 @@
 *@
 @page "/events/{Id:guid}"
 @inject StoreCatalog Catalog
+@inject StoreBasket Basket
+@inject BasketCookie Cart
+@inject NavigationManager Navigation
 
 <PageTitle>@(product?.Name ?? "Event")</PageTitle>
 
@@ -91,6 +94,65 @@ else
         *@
         <p class="note">Fees and any discounts are worked out at checkout.</p>
     }
+
+    @*
+        Buying (ADR 0032). One form for the whole page rather than a button per date: a shopper
+        picks a date, a ticket and a number, which is three choices and one decision.
+
+        A plain form post, with no JavaScript anywhere. Adding to the basket places a real hold on
+        real inventory, so it is a POST and it carries the antiforgery token this app already
+        configures.
+    *@
+    @if (onSale.Count > 0 && ticketTypes is { Items.Count: > 0 })
+    {
+        <h2>Book</h2>
+
+        @if (problem is not null)
+        {
+            <p class="error" role="alert">@problem</p>
+        }
+
+        <form method="post" @formname="add-to-basket" @onsubmit="AddAsync" class="book">
+            <AntiforgeryToken />
+
+            <label>
+                Date
+                <select name="SlotId" value="@SlotId">
+                    @foreach (var slot in onSale)
+                    {
+                        <option value="@slot.Id">@Local(slot.StartsAt)</option>
+                    }
+                </select>
+            </label>
+
+            <label>
+                Ticket
+                <select name="TicketTypeId" value="@TicketTypeId">
+                    @foreach (var type in ticketTypes.Items)
+                    {
+                        <option value="@type.Id">@type.Name</option>
+                    }
+                </select>
+            </label>
+
+            <label>
+                How many
+                <select name="Quantity" value="@(Quantity < 1 ? 1 : Quantity)">
+                    @for (var many = 1; many <= 10; many++)
+                    {
+                        <option value="@many">@many</option>
+                    }
+                </select>
+            </label>
+
+            <button type="submit">Add to basket</button>
+        </form>
+    }
+    else if (slots is { Items.Count: > 0 })
+    {
+        @* There are dates, but none of them is selling. Said rather than shown as an empty form. *@
+        <p class="note">Nothing is on sale for this event at the moment.</p>
+    }
 }
 
 @code
@@ -102,10 +164,29 @@ else
     [CascadingParameter]
     private HttpContext? HttpContext { get; set; }
 
+    /// <summary>The date chosen in the booking form.</summary>
+    [SupplyParameterFromForm]
+    public Guid SlotId { get; set; }
+
+    /// <summary>The kind of ticket chosen.</summary>
+    [SupplyParameterFromForm]
+    public Guid TicketTypeId { get; set; }
+
+    /// <summary>How many were asked for.</summary>
+    /// <remarks>
+    /// No initializer, because Blazor forbids one on a form-supplied property (BL0008): the value
+    /// would be overwritten on a post and silently kept on a GET, which is worse than starting at
+    /// zero. The form always sends one, and zero is refused below.
+    /// </remarks>
+    [SupplyParameterFromForm]
+    public int Quantity { get; set; }
+
     private CatalogProductResponse? product;
     private Page<CatalogSlotResponse>? slots;
     private Page<CatalogTicketTypeResponse>? ticketTypes;
     private TimeZoneInfo venueZone = TimeZoneInfo.Utc;
+    private List<CatalogSlotResponse> onSale = [];
+    private string? problem;
 
     protected override async Task OnParametersSetAsync()
     {
@@ -121,6 +202,86 @@ else
 
         slots = await Catalog.GetSlotsAsync(Id, cancellationToken).ConfigureAwait(false);
         ticketTypes = await Catalog.GetTicketTypesAsync(Id, cancellationToken).ConfigureAwait(false);
+
+        // Only dates the server says are selling now. A date that is not on sale is shown above,
+        // with when it opens, but it is not offered for sale here -- the API would refuse the hold
+        // anyway (spec section 6), and offering it would be a promise this page cannot keep.
+        onSale = [.. (slots?.Items ?? []).Where(slot => slot.IsOnSaleNow)];
+    }
+
+    /// <summary>Holds the chosen units and sends the shopper to their basket.</summary>
+    /// <remarks>
+    /// The hold is placed by the API's own conditional statement (invariant 1), so this cannot
+    /// oversell however many shoppers press the button at once; what it can get back is a refusal,
+    /// and each kind of refusal is told to the shopper in its own words.
+    /// </remarks>
+    private async Task AddAsync()
+    {
+        var cancellationToken = HttpContext?.RequestAborted ?? CancellationToken.None;
+
+        if (SlotId == Guid.Empty || TicketTypeId == Guid.Empty || Quantity < 1)
+        {
+            problem = "Choose a date, a ticket and how many.";
+
+            return;
+        }
+
+        var cartId = Cart.Read();
+
+        // A cart the API no longer has -- expired, or checked out on a previous visit -- is
+        // replaced rather than reported. The shopper asked for tickets, not for an explanation of
+        // a cookie, and the units are held either way.
+        if (cartId is { } existing)
+        {
+            var found = await Basket
+                .GetCartAsync(existing, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (!found.IsOk || found.Value!.Status != CartStatus.Open)
+            {
+                cartId = null;
+            }
+        }
+
+        if (cartId is null)
+        {
+            var created = await Basket.CreateCartAsync(SlotId, cancellationToken).ConfigureAwait(false);
+
+            if (!created.IsOk)
+            {
+                problem = "The basket could not be opened. Please try again.";
+
+                return;
+            }
+
+            cartId = created.Value!.Id;
+            Cart.Write(cartId.Value);
+        }
+
+        var added = await Basket
+            .AddAsync(cartId.Value, SlotId, TicketTypeId, Quantity, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (added.IsOk)
+        {
+            Navigation.NavigateTo("/cart");
+
+            return;
+        }
+
+        problem = added switch
+        {
+            { IsSoldOut: true } => "There are not that many left for that date. Try fewer, or "
+                                   + "another date.",
+            { IsExpired: true } => "That basket has expired. It has been started again -- please "
+                                   + "add your tickets once more.",
+            _ => "Those tickets could not be added. Please try again.",
+        };
+
+        if (added.IsExpired)
+        {
+            Cart.Clear();
+        }
     }
 
     // IANA ids work on Windows and Linux alike because InvariantGlobalization is off

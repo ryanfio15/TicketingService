@@ -113,8 +113,11 @@ In a second window:
 dotnet run --project src/Ticketing.Worker
 ```
 
-The interfaces, each in a window of its own. Neither can take money yet: the storefront shows what
-is on sale and at what price, and stops before the basket.
+The interfaces, each in a window of its own. The storefront sells: a shopper fills a basket and pays
+on the payment provider's own hosted page, so no card field exists on any origin of ours
+([ADR 0032](docs/design/adr/0032-the-storefront-collects-money-on-the-providers-own-page.md)). It
+needs `Checkout__AllowedReturnOrigins` to name the storefront, or checkout is refused — see
+configuration below.
 
 ```powershell
 # Organization interface. Port 5000 because the Keycloak realm already allows ticketing-web to
@@ -132,7 +135,7 @@ webhooks go out.
 | Local URL | What |
 | --- | --- |
 | `http://localhost:5000` | Organization interface — sign in with `admin@ticketing.local` / `admin` |
-| `http://localhost:5002` | Storefront — what is on sale |
+| `http://localhost:5002` | Storefront — what is on sale, and buying it |
 | `http://localhost:5070/docs` | Interactive API docs (Scalar) |
 | `http://localhost:5070/openapi/v1.json` | OpenAPI document |
 | `http://localhost:5070/health/ready` | Readiness, including dependencies |
@@ -678,6 +681,7 @@ Use `__` in place of `:` in environment variables. Never commit real secrets: us
 | `Api__BaseAddress`, `Oidc__Authority`, `Oidc__ClientId` | Organization interface | In `wwwroot/appsettings.json`, because a WebAssembly client's configuration is downloaded with it. Nothing secret belongs there — a public client holds no secret, which is why it uses PKCE. |
 | `Store__ApiBaseAddress`, `Store__Authority`, `Store__ClientId` | Storefront | Where the API is, and the channel it sells as |
 | `Store__ClientSecret` | Storefront | **Required**, and never in a file. The storefront sells on a channel's behalf, so this is a selling credential; the host refuses to start without it. |
+| `Checkout__AllowedReturnOrigins__0` | API | Each storefront's origin, in full, so a hosted payment may return a shopper to it ([ADR 0032](docs/design/adr/0032-the-storefront-collects-money-on-the-providers-own-page.md)). **Empty refuses every hosted checkout**, which is the safe default: a return URL taken on trust is an open redirect on a payment flow. Separate from `BrowserClients` above, because the storefront calls the API from its own server rather than from a browser. |
 
 Worker intervals and batch sizes are configurable per job, for example
 `HoldExpiry__IntervalSeconds` or `OutboxDispatch__BatchSize`.

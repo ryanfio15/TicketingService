@@ -6,6 +6,7 @@ using Ticketing.Api.Authentication;
 using Ticketing.Application.Inventory;
 using Ticketing.Application.Orders;
 using Ticketing.Application.Payments;
+using Ticketing.Contracts;
 using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Inventory;
@@ -639,6 +640,13 @@ public sealed class OrderReconcilerTests : IAsyncLifetime
             string idempotencyKey,
             CancellationToken cancellationToken) =>
             inner.CreateIntentAsync(order, idempotencyKey, cancellationToken);
+
+        public Task<Result<CheckoutSessionResult>> CreateCheckoutSessionAsync(
+            Order order,
+            CheckoutReturnUrls returnUrls,
+            string idempotencyKey,
+            CancellationToken cancellationToken) =>
+            inner.CreateCheckoutSessionAsync(order, returnUrls, idempotencyKey, cancellationToken);
 
         public Task<Result<PaymentIntentResult>> CreateTopUpIntentAsync(
             Guid organizationId,

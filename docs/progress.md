@@ -18,6 +18,11 @@ could work without; `Ticketing.Contracts` holds the records every side exchanges
 configuration at all, now has one. **Neither interface can take money yet, and neither is deployed** — see
 "The interfaces" below for what was deliberately left out.
 
+**Also since then, on branch `feat/storefront-buying`:** the storefront can take money
+([ADR 0032](design/adr/0032-the-storefront-collects-money-on-the-providers-own-page.md)) — a basket,
+a hosted payment page at the provider, and a confirmation page. See "Buying in the storefront" below
+for what it costs and what is still untested.
+
 How organizations are sold to and onboarded is decided but unbuilt:
 [ADR 0030](design/adr/0030-organizations-are-provisioned-by-the-platform-and-their-people-come-from-their-own-provider.md)
 supersedes ADR 0002's decision 2.
@@ -101,11 +106,10 @@ lifted. Decisions, and the reasoning for each, are in
 
 **Not done, and deliberately:**
 
-- **Buying.** Both interfaces stop short of a basket: the storefront lists what is on sale and what
-  it costs, and cannot place a hold or take payment. Carts, checkout and the Stripe adapter all
-  exist behind the API and are tested; what is missing is the shopper-facing flow on top of them,
-  which needs its own ADR for the payment surface — a public page that collects card details is a
-  compliance question before it is a UI one (invariant 6: no card data ever reaches this system).
+- ~~**Buying.**~~ **Built 2026-12-31 on branch `feat/storefront-buying`** — see "Buying in the
+  storefront" below. The payment surface got the ADR it needed
+  ([ADR 0032](design/adr/0032-the-storefront-collects-money-on-the-providers-own-page.md)): the card
+  is typed on the provider's own page, so no card field exists on any origin of ours.
 - **The rendered pages of `Ticketing.Admin` have never been opened in a browser.** There is no
   component-testing package in this repo and adding bUnit is the maintainer's decision, so the
   interface is covered by the API tests beneath it, by `CrossOriginTests`, and by the token handler's
@@ -121,6 +125,71 @@ description, because those were the only response types declared inside `Ticketi
 project's XML comments reach the generator's cache but not the schema. CLAUDE.md requires the OpenAPI
 document to be complete, so for schemas that has been quietly untrue since M2. Moving
 `WhoAmIResponse` took it from two to one. Fixing it for all 119 is its own change.
+
+## Buying in the storefront
+
+Built 2026-12-31 on branch `feat/storefront-buying`. A shopper can now put tickets in a basket and
+pay for them. Every decision is in
+[ADR 0032](design/adr/0032-the-storefront-collects-money-on-the-providers-own-page.md).
+
+**Built:**
+
+- **The card is typed on the provider's page.** Checkout asks for a Stripe-hosted Checkout page and
+  the shopper is redirected to it, so no card field exists on any origin of ours, in any form, at
+  any point. It needs no JavaScript either, so the storefront stays static server-rendered with
+  plain form posts — embedded fields would have forced Stripe.js and interactivity into a storefront
+  that ships neither.
+- `IPaymentGateway.CreateCheckoutSessionAsync`, **beside** `CreateIntentAsync` rather than replacing
+  it: a partner's own app may still want to embed the provider's fields. **The `Payment` row keeps
+  storing the payment intent's reference, never the session's**, which is what makes the webhook,
+  the reconciler, refunds, cancellation and the settlement comparison all work unchanged — one code
+  path instead of two.
+- `POST /carts/{id}/checkout` takes an optional body. No body answers `clientSecret` as before;
+  `successUrl` and `cancelUrl` answer `redirectUrl` instead. Additive within v1.
+- **Return URLs are refused unless their origin is configured** (`Checkout:AllowedReturnOrigins`,
+  validated at startup). An unchecked return URL is an open redirect on a payment flow: whoever
+  holds a channel's credentials could point a Stripe return at a page they control. An empty list
+  refuses every hosted checkout, which is the safe default.
+- The storefront: a basket cookie, `Cart.razor`, an `Order.razor` return page, a booking form on the
+  event page, and `StoreBasket` beside `StoreCatalog`.
+
+**Tested:** 13 unit tests on the origin allowlist — another origin, a prefix of a configured host,
+the same host on another scheme or port, relative and `javascript:` URLs — and six integration
+tests: a hosted checkout answers a URL and no client secret, paying confirms the order and issues
+the tickets, a foreign return URL is 422 **and leaves the basket and its holds untouched**, one URL
+without the other is 422, no body still answers a client secret, and pressing pay twice reaches one
+order with one payment.
+
+**The decision with a cost, taken deliberately:** a Stripe session cannot expire in less than 30
+minutes and a checkout hold lasts 15 (spec section 6), so the two cannot agree. The session is
+created at Stripe's minimum and section 6 is left alone, which means a shopper who pays at minute 20
+is refunded automatically by the late-payment path spec section 9 already defines. Hosted checkout
+can therefore take money and give it straight back. The alternative — holding scarce inventory for
+30 minutes — doubles how long a popular on-sale is unavailable to everybody else, which is what the
+15 minutes was protecting.
+
+**Also done here, because nothing could work without it:** `CreateCartRequest`, `CartResponse`,
+`OrderResponse`, `CheckoutResponse` and `PriceComponentResponse` **moved from
+`Ticketing.Application` to `Ticketing.Contracts`.** Only the catalog and admin records were moved
+when `Ticketing.Contracts` was created, and ADR 0029 forbids the storefront to reference
+`Ticketing.Application` — so the storefront could not have typed a single buying call. No wire
+format changed; the suite passed unchanged on the move alone, before anything else was built.
+
+**Known, and recorded rather than smoothed over:**
+
+- **The Stripe half still has no automated test**, exactly as `CreateIntentAsync` has none and for
+  the same reason that adapter's own remarks give. The fake covers the API's side of the contract;
+  what Stripe does with a session has only ever been proved by a manual test-mode run, and that run
+  has **not** been done for this.
+- **Naming a basket's lines costs requests.** A cart's lines carry ids and no names, and nothing
+  resolves a slot id to its product in one call, so `StoreCatalog.DescribeAsync` reads the published
+  list and then up to two more per product in the basket. Fine for one or two events; the fix when
+  it matters is a catalog read that takes slot ids, not a cache that would go stale against a sales
+  window.
+- **None of these pages has been opened in a browser.** Same reason as the rest of the interfaces:
+  no component-testing package, and adding bUnit is the maintainer's decision. What is covered is
+  the API beneath them and the services that call it.
+- **Still no deployment.** Neither interface has a Dockerfile or a Kubernetes manifest.
 
 ## Current milestone
 

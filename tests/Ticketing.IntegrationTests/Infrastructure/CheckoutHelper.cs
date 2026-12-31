@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using Ticketing.Application.Orders;
+using Ticketing.Contracts;
 using Ticketing.Domain.Catalog;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Inventory;

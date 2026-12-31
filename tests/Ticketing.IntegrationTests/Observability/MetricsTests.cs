@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using Microsoft.Extensions.DependencyInjection;
 using Ticketing.Api.Authentication;
 using Ticketing.Application.Abstractions;
+using Ticketing.Contracts;
 using Ticketing.IntegrationTests.Infrastructure;
 
 namespace Ticketing.IntegrationTests.Observability;
@@ -78,7 +79,7 @@ public sealed class MetricsTests : IAsyncLifetime
             $"/api/v1/carts/{secondCart}/items")
         {
             Content = System.Net.Http.Json.JsonContent.Create(
-                new Application.Orders.AddCartItemRequest(_slotId, _ticketTypeId, 1)),
+                new AddCartItemRequest(_slotId, _ticketTypeId, 1)),
         };
 
         request.Headers.Add("Idempotency-Key", Guid.CreateVersion7().ToString());

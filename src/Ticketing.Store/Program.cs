@@ -34,6 +34,17 @@ builder.Services
     .AddHttpClient<StoreCatalog>(client => client.BaseAddress = new Uri(store.ApiBaseAddress))
     .AddHttpMessageHandler<ChannelTokenHandler>();
 
+// The selling half (ADR 0032). The same channel credentials as the catalog: a basket's holds and
+// its order belong to the web channel, which is what the token says.
+builder.Services
+    .AddHttpClient<StoreBasket>(client => client.BaseAddress = new Uri(store.ApiBaseAddress))
+    .AddHttpMessageHandler<ChannelTokenHandler>();
+
+// So a page can read and write the cart cookie. The only state this storefront keeps about a
+// visitor is which cart is theirs.
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddScoped<BasketCookie>();
+
 var app = builder.Build();
 
 if (!app.Environment.IsDevelopment())

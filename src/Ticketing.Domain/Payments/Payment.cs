@@ -302,4 +302,15 @@ public static class PaymentErrors
     public static readonly Error WebhookSignatureInvalid = new(
         "PAYMENT_WEBHOOK_SIGNATURE_INVALID",
         "The webhook signature did not verify.");
+
+    /// <summary>A hosted checkout asked to return to an origin nobody configured (ADR 0032).</summary>
+    /// <remarks>
+    /// The message names no origin, neither the one asked for nor the ones allowed. A caller that
+    /// could read the allowlist back out of refusals would learn where every storefront on this
+    /// deployment lives, and the caller's correct response is the same either way: send a return
+    /// URL this deployment knows about.
+    /// </remarks>
+    public static readonly Error ReturnUrlNotAllowed = new(
+        "PAYMENT_RETURN_URL_NOT_ALLOWED",
+        "That return URL is not configured for this deployment.");
 }

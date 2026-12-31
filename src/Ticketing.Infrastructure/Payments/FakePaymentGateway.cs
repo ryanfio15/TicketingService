@@ -96,6 +96,51 @@ internal sealed class FakePaymentGateway : IPaymentGateway
             intent.Status)));
     }
 
+    /// <summary>Where this fake pretends its hosted payment page lives.</summary>
+    /// <remarks>
+    /// A reserved name that resolves nowhere, so a test or a stray browser following it fails
+    /// obviously rather than reaching something real.
+    /// </remarks>
+    public const string HostedPageOrigin = "https://pay.invalid";
+
+    /// <inheritdoc />
+    public Task<Result<CheckoutSessionResult>> CreateCheckoutSessionAsync(
+        Order order,
+        CheckoutReturnUrls returnUrls,
+        string idempotencyKey,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(order);
+        ArgumentNullException.ThrowIfNull(returnUrls);
+
+        // The same key map as CreateIntentAsync, deliberately: a client that checked out, lost the
+        // response and retried must reach the same payment whichever surface each attempt asked
+        // for. Keeping a separate map would have let one order carry two payable intents.
+        var providerRef = KeyToRef.GetOrAdd(
+            idempotencyKey, _ => "pi_fake_" + Guid.CreateVersion7().ToString("N"));
+
+        var intent = Intents.GetOrAdd(providerRef, _ => new Intent(
+            order.Total,
+            order.Currency,
+            PaymentStatus.Pending,
+            0m,
+            order.Id));
+
+        // The reference travels in the URL, and both return URLs are echoed, so a test can read
+        // which payment to confirm and prove the ones it sent were passed on. A real provider's
+        // page would collect the card here; this one is a string.
+        var page = new UriBuilder($"{HostedPageOrigin}/checkout/{providerRef}")
+        {
+            Query = $"success={Uri.EscapeDataString(returnUrls.SuccessUrl)}"
+                    + $"&cancel={Uri.EscapeDataString(returnUrls.CancelUrl)}",
+        };
+
+        return Task.FromResult(Result<CheckoutSessionResult>.Success(new CheckoutSessionResult(
+            providerRef,
+            page.Uri.ToString(),
+            intent.Status)));
+    }
+
     /// <inheritdoc />
     public Task<Result<PaymentStatus>> GetStatusAsync(
         string providerRef,

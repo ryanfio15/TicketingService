@@ -9,6 +9,7 @@ using Ticketing.Application.Payments;
 using Ticketing.Application.Pricing;
 using Ticketing.Application.Sharding;
 using Ticketing.Application.Tickets;
+using Ticketing.Contracts;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Inventory;
 using Ticketing.Domain.Messaging;
@@ -69,16 +70,34 @@ public sealed class CheckoutService(
     IAuditLog auditLog,
     TicketIssuer ticketIssuer,
     ITenantContext tenantContext,
-    TimeProvider timeProvider)
+    TimeProvider timeProvider,
+    CheckoutOptions checkoutOptions)
 {
     /// <summary>Turns a cart into an order and starts its payment.</summary>
     /// <param name="cartId">The cart to check out.</param>
+    /// <param name="request">
+    /// Which payment surface the caller wants. Null, or empty, asks for a client secret; return
+    /// URLs ask for the provider's hosted page instead (ADR 0032).
+    /// </param>
     /// <param name="cancellationToken">Cancels the operation.</param>
-    /// <returns>The order and the provider's client secret, or a conflict.</returns>
+    /// <returns>
+    /// The order with either the provider's client secret or a URL to send the shopper to, or a
+    /// conflict.
+    /// </returns>
     public async Task<Result<CheckoutResponse>> CheckoutAsync(
         Guid cartId,
+        CheckoutRequest? request,
         CancellationToken cancellationToken)
     {
+        // Checked before the cart is even read, so a misconfigured storefront is told what is wrong
+        // without an order being created, holds being extended or a provider being called. The
+        // check is cheap and the failure is permanent: retrying with the same URL cannot succeed.
+        var returnUrls = ReturnUrlsFor(request);
+        if (returnUrls.IsFailure)
+        {
+            return Result<CheckoutResponse>.Failure(returnUrls.Error);
+        }
+
         var cart = await carts.GetAsync(cartId, cancellationToken).ConfigureAwait(false);
         if (cart is null)
         {
@@ -94,7 +113,7 @@ public sealed class CheckoutService(
 
             return existing is null
                 ? Result<CheckoutResponse>.Failure(CartErrors.NotOpen)
-                : Result<CheckoutResponse>.Success(await DescribeAsync(existing, null, cancellationToken)
+                : Result<CheckoutResponse>.Success(await DescribeAsync(existing, null, null, cancellationToken)
                     .ConfigureAwait(false));
         }
 
@@ -289,7 +308,7 @@ public sealed class CheckoutService(
             await splitOrders.ContinueAsync(order.Value, cancellationToken).ConfigureAwait(false);
 
             return Result<CheckoutResponse>.Success(
-                await DescribeAsync(order.Value, null, cancellationToken).ConfigureAwait(false));
+                await DescribeAsync(order.Value, null, null, cancellationToken).ConfigureAwait(false));
         }
 
         if (isFree)
@@ -301,29 +320,33 @@ public sealed class CheckoutService(
             await ConvertHoldsAsync(order.Value, cancellationToken).ConfigureAwait(false);
 
             return Result<CheckoutResponse>.Success(
-                await DescribeAsync(order.Value, null, cancellationToken).ConfigureAwait(false));
+                await DescribeAsync(order.Value, null, null, cancellationToken).ConfigureAwait(false));
         }
 
-        // Step 5: ask the provider for an intent, keyed by the order id so a retry returns the
-        // same intent rather than a second one the buyer could also pay (spec section 9).
-        var intent = await gateway
-            .CreateIntentAsync(order.Value, order.Value.Id.ToString(), cancellationToken)
-            .ConfigureAwait(false);
+        // Step 5: ask the provider to start the payment, keyed by the order id so a retry returns
+        // the same one rather than a second the buyer could also pay (spec section 9).
+        //
+        // Which surface collects the card is the caller's choice and changes nothing after this
+        // point: both branches store the payment intent's reference, so the webhook, the
+        // reconciler, refunds and the settlement comparison never learn which was used (ADR 0032).
+        var started = returnUrls.Value is { } urls
+            ? await StartHostedAsync(order.Value, urls, cancellationToken).ConfigureAwait(false)
+            : await StartEmbeddedAsync(order.Value, cancellationToken).ConfigureAwait(false);
 
-        if (intent.IsFailure)
+        if (started.IsFailure)
         {
             // The order stands, in PendingPayment, with its holds live. The client can retry
             // checkout and get the same order, and the expiry sweep tidies up if they do not.
             // Failing the request without unwinding the order is the right trade: unwinding would
             // mean releasing inventory the buyer may be about to pay for.
-            return Result<CheckoutResponse>.Failure(intent.Error);
+            return Result<CheckoutResponse>.Failure(started.Error);
         }
 
         var payment = Payment.Start(
             tenantContext.OrganizationId,
             order.Value.Id,
             gateway.Provider,
-            intent.Value.ProviderRef,
+            started.Value.ProviderRef,
             order.Value.Total,
             order.Value.Currency,
             now);
@@ -337,8 +360,74 @@ public sealed class CheckoutService(
         await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
         return Result<CheckoutResponse>.Success(
-            await DescribeAsync(order.Value, intent.Value.ClientSecret, cancellationToken)
+            await DescribeAsync(
+                    order.Value,
+                    started.Value.ClientSecret,
+                    started.Value.RedirectUrl,
+                    cancellationToken)
                 .ConfigureAwait(false));
+    }
+
+    /// <summary>What a started payment gives back, whichever surface started it.</summary>
+    /// <param name="ProviderRef">The payment intent's reference, stored either way.</param>
+    /// <param name="ClientSecret">Set when the caller collects the card itself.</param>
+    /// <param name="RedirectUrl">Set when the provider hosts the page.</param>
+    private readonly record struct StartedPayment(
+        string ProviderRef,
+        string? ClientSecret,
+        string? RedirectUrl);
+
+    private async Task<Result<StartedPayment>> StartEmbeddedAsync(
+        Order order,
+        CancellationToken cancellationToken)
+    {
+        var intent = await gateway
+            .CreateIntentAsync(order, order.Id.ToString(), cancellationToken)
+            .ConfigureAwait(false);
+
+        return intent.IsFailure
+            ? Result<StartedPayment>.Failure(intent.Error)
+            : Result<StartedPayment>.Success(
+                new StartedPayment(intent.Value.ProviderRef, intent.Value.ClientSecret, null));
+    }
+
+    private async Task<Result<StartedPayment>> StartHostedAsync(
+        Order order,
+        CheckoutReturnUrls urls,
+        CancellationToken cancellationToken)
+    {
+        var session = await gateway
+            .CreateCheckoutSessionAsync(order, urls, order.Id.ToString(), cancellationToken)
+            .ConfigureAwait(false);
+
+        return session.IsFailure
+            ? Result<StartedPayment>.Failure(session.Error)
+            : Result<StartedPayment>.Success(
+                new StartedPayment(session.Value.ProviderRef, null, session.Value.RedirectUrl));
+    }
+
+    /// <summary>Reads the caller's return URLs, refusing any origin nobody configured.</summary>
+    /// <returns>
+    /// The URLs when a hosted page was asked for, null when it was not, or
+    /// <see cref="PaymentErrors.ReturnUrlNotAllowed"/>.
+    /// </returns>
+    /// <remarks>
+    /// Both URLs are required together. A hosted page with no cancel URL strands a shopper who
+    /// changes their mind at the provider, with an order and live holds this storefront never
+    /// mentions again.
+    /// </remarks>
+    private Result<CheckoutReturnUrls?> ReturnUrlsFor(CheckoutRequest? request)
+    {
+        if (request is null || !request.WantsHostedPage)
+        {
+            return Result<CheckoutReturnUrls?>.Success(null);
+        }
+
+        return checkoutOptions.Allows(request.SuccessUrl)
+               && checkoutOptions.Allows(request.CancelUrl)
+            ? Result<CheckoutReturnUrls?>.Success(
+                new CheckoutReturnUrls(request.SuccessUrl!, request.CancelUrl!))
+            : Result<CheckoutReturnUrls?>.Failure(PaymentErrors.ReturnUrlNotAllowed);
     }
 
     /// <summary>Takes one use of whichever limited promo codes the order's events have, if any.</summary>
@@ -428,12 +517,14 @@ public sealed class CheckoutService(
     private async Task<CheckoutResponse> DescribeAsync(
         Order order,
         string? clientSecret,
+        string? redirectUrl,
         CancellationToken cancellationToken)
     {
         var payment = await payments.GetByOrderAsync(order.Id, cancellationToken)
             .ConfigureAwait(false);
 
-        return new CheckoutResponse(OrderMapping.ToResponse(order, payment), clientSecret);
+        return new CheckoutResponse(
+            OrderMapping.ToResponse(order, payment), clientSecret, redirectUrl);
     }
 
     private static string OrderSnapshot(Order order) =>

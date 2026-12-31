@@ -1,6 +1,7 @@
 using System.Globalization;
 using Microsoft.Extensions.Configuration;
 using Stripe;
+using Stripe.Checkout;
 using Ticketing.Application.Payments;
 using Ticketing.Domain.Common;
 using Ticketing.Domain.Orders;
@@ -36,6 +37,7 @@ internal sealed class StripePaymentGateway : IPaymentGateway
 {
     private readonly string _webhookSecret;
     private readonly PaymentIntentService _intents;
+    private readonly SessionService _sessions;
     private readonly RefundService _refunds;
     private readonly BalanceTransactionService _balanceTransactions;
     private readonly TimeProvider _timeProvider;
@@ -56,6 +58,7 @@ internal sealed class StripePaymentGateway : IPaymentGateway
 
         var client = new StripeClient(secretKey);
         _intents = new PaymentIntentService(client);
+        _sessions = new SessionService(client);
         _refunds = new RefundService(client);
         _balanceTransactions = new BalanceTransactionService(client);
         _timeProvider = timeProvider;
@@ -155,6 +158,108 @@ internal sealed class StripePaymentGateway : IPaymentGateway
             // caller's correct response is the same whatever it said -- the order stands, the
             // holds are live, and they may retry.
             return Result<PaymentIntentResult>.Failure(PaymentErrors.ProviderUnavailable);
+        }
+    }
+
+    /// <summary>
+    /// Stripe's shortest permitted session life, in minutes.
+    /// </summary>
+    /// <remarks>
+    /// Stripe refuses an <c>expires_at</c> less than 30 minutes away, and a checkout hold lasts 15
+    /// (spec section 6). The two cannot be made to agree, so the session is created at Stripe's
+    /// minimum and the gap is accepted: a shopper who pays after their hold has lapsed is refunded
+    /// by the late-payment path spec section 9 already defines, because invariant 1 forbids
+    /// overselling to keep a payment (ADR 0032 decision 5).
+    /// </remarks>
+    private const int SessionMinutes = 30;
+
+    /// <inheritdoc />
+    public async Task<Result<CheckoutSessionResult>> CreateCheckoutSessionAsync(
+        Order order,
+        CheckoutReturnUrls returnUrls,
+        string idempotencyKey,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(order);
+        ArgumentNullException.ThrowIfNull(returnUrls);
+
+        var currency = Currency.FromCode(order.Currency);
+        if (currency.IsFailure)
+        {
+            return Result<CheckoutSessionResult>.Failure(PaymentErrors.Incomplete);
+        }
+
+        try
+        {
+            var session = await _sessions.CreateAsync(
+                new SessionCreateOptions
+                {
+                    Mode = "payment",
+                    SuccessUrl = returnUrls.SuccessUrl,
+                    CancelUrl = returnUrls.CancelUrl,
+                    ExpiresAt = _timeProvider.GetUtcNow().AddMinutes(SessionMinutes).UtcDateTime,
+
+                    // One line item for the frozen total, not one per order line. The storefront
+                    // itemises the basket before the shopper leaves it, and re-deriving a
+                    // breakdown here -- unit prices, quantities, fees, tax, each rounded to minor
+                    // units -- is how the figure on Stripe's page comes to disagree with the frozen
+                    // one in this database by a penny (invariant 4, ADR 0032 decision 3).
+                    LineItems =
+                    [
+                        new SessionLineItemOptions
+                        {
+                            Quantity = 1,
+                            PriceData = new SessionLineItemPriceDataOptions
+                            {
+                                Currency = order.Currency.ToLowerInvariant(),
+                                UnitAmount = ToMinorUnits(order.Total, currency.Value),
+                                ProductData = new SessionLineItemPriceDataProductDataOptions
+                                {
+                                    Name = "Tickets",
+                                    Description = $"Order {order.Id}",
+                                },
+                            },
+                        },
+                    ],
+
+                    // On the payment intent, not only on the session. The webhook reads order_id
+                    // from the intent's metadata, and a session that carried it alone would
+                    // produce payment_intent.succeeded events this API could not attribute to an
+                    // order -- which is the one thing that must never happen to a payment.
+                    PaymentIntentData = new SessionPaymentIntentDataOptions
+                    {
+                        Metadata = new Dictionary<string, string>(StringComparer.Ordinal)
+                        {
+                            ["order_id"] = order.Id.ToString(),
+                            ["organization_id"] = order.OrganizationId.ToString(),
+                        },
+                    },
+                    Metadata = new Dictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        ["order_id"] = order.Id.ToString(),
+                        ["organization_id"] = order.OrganizationId.ToString(),
+                    },
+                    ClientReferenceId = order.Id.ToString(),
+                },
+                new RequestOptions { IdempotencyKey = idempotencyKey },
+                cancellationToken).ConfigureAwait(false);
+
+            // The intent's reference is what is stored, never the session's, so everything
+            // downstream -- the webhook, the reconciler, refunds, the settlement comparison -- goes
+            // on working without knowing which surface collected the money (ADR 0032 decision 2).
+            if (string.IsNullOrEmpty(session.PaymentIntentId))
+            {
+                return Result<CheckoutSessionResult>.Failure(PaymentErrors.ProviderUnavailable);
+            }
+
+            return Result<CheckoutSessionResult>.Success(new CheckoutSessionResult(
+                session.PaymentIntentId,
+                session.Url,
+                DomainPaymentStatus.Pending));
+        }
+        catch (StripeException)
+        {
+            return Result<CheckoutSessionResult>.Failure(PaymentErrors.ProviderUnavailable);
         }
     }
 
