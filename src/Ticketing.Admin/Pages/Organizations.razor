@@ -1,0 +1,310 @@
+@*
+    The platform plane: every organization on this deployment, and what each one has configured
+    (ADR 0031).
+
+    This is not an organization's own administration. Everything else in this application is scoped
+    to the signed-in person's organization and cannot see past it; this screen deliberately sees
+    past it, which is why it is behind a role that no organization's administrator can grant, and
+    why the API refuses it to an OrgAdmin.
+*@
+@page "/organizations"
+@attribute [Authorize(Roles = "PlatformAdmin")]
+@inject TicketingApi Api
+
+<PageTitle>Organizations</PageTitle>
+
+<h1>Organizations</h1>
+<p class="quiet">
+    Every organization on this deployment. Choose one to see its venues, events and occurrences.
+</p>
+
+@if (error is not null)
+{
+    <p class="error" role="alert">@error</p>
+}
+
+@if (organizations is null)
+{
+    <p>Loading&hellip;</p>
+}
+else if (organizations.Count == 0)
+{
+    @*
+        An empty list is a real state and worth explaining: organizations are provisioned out of
+        band, never through this interface (ADR 0002 decision 1, ADR 0030).
+    *@
+    <p>
+        No organizations are provisioned. They are created by the platform's own command, not from
+        here &mdash; see ADR 0030.
+    </p>
+}
+else
+{
+    <div class="orgs">
+        @foreach (var organization in organizations)
+        {
+            <button type="button"
+                    class="@(organization.Id == selected?.Id ? "org chosen" : "org")"
+                    @onclick="() => ChooseAsync(organization)">
+                <span class="org-name">@organization.Name</span>
+                <span class="org-counts">
+                    @organization.VenueCount venue@(organization.VenueCount == 1 ? "" : "s") ·
+                    @organization.ProductCount event@(organization.ProductCount == 1 ? "" : "s")
+                </span>
+                @if (organization.Status != "Active")
+                {
+                    <span class="org-status">@organization.Status</span>
+                }
+            </button>
+        }
+    </div>
+}
+
+@if (selected is not null)
+{
+    <h2>@selected.Name</h2>
+    <dl>
+        <dt>Identity</dt>
+        @*
+            Shown because this is the value a member's org_id claim has to carry, and a mismatch
+            between the two produces empty screens rather than an error (ADR 0002).
+        *@
+        <dd><code>@selected.Id</code></dd>
+        <dt>State</dt>
+        <dd>@selected.Status</dd>
+    </dl>
+
+    <h3>Venues</h3>
+
+    @if (venues is null)
+    {
+        <p>Loading&hellip;</p>
+    }
+    else if (venues.Count == 0)
+    {
+        <p>No venues.</p>
+    }
+    else
+    {
+        <table>
+            <thead>
+                <tr>
+                    <th>Venue</th>
+                    <th>Time zone</th>
+                    <th class="number">Largest capacity</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var venue in venues)
+                {
+                    <tr>
+                        <td>@venue.Name</td>
+                        <td>@venue.TimeZoneId</td>
+                        <td class="number">@venue.MaxCapacity</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+
+    <h3>Events</h3>
+
+    @if (products is null)
+    {
+        <p>Loading&hellip;</p>
+    }
+    else if (products.Count == 0)
+    {
+        <p>No events.</p>
+    }
+    else
+    {
+        <table>
+            <thead>
+                <tr>
+                    <th>Event</th>
+                    <th>Kind</th>
+                    <th>State</th>
+                    <th>Database</th>
+                    <th class="number">Occurrences</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var product in products)
+                {
+                    <tr>
+                        <td>@product.Name</td>
+                        <td>@product.Kind</td>
+                        <td>@product.Status</td>
+                        @* Which database holds it: only this plane can answer that. *@
+                        <td><code>@product.Shard</code></td>
+                        <td class="number">@product.SlotCount</td>
+                        <td>
+                            <button type="button" @onclick="() => ShowSlotsAsync(product)">
+                                @(chosenProduct?.Id == product.Id ? "Hide occurrences" : "Occurrences")
+                            </button>
+                        </td>
+                    </tr>
+
+                    @if (chosenProduct?.Id == product.Id)
+                    {
+                        <tr>
+                            <td colspan="6">
+                                @if (slots is null)
+                                {
+                                    <p>Loading&hellip;</p>
+                                }
+                                else if (slots.Count == 0)
+                                {
+                                    <p>No occurrences.</p>
+                                }
+                                else
+                                {
+                                    <table>
+                                        <thead>
+                                            <tr>
+                                                <th>Starts (UTC)</th>
+                                                <th>Ends (UTC)</th>
+                                                <th>State</th>
+                                                <th class="number">Capacity</th>
+                                                <th class="number">Held</th>
+                                                <th class="number">Sold</th>
+                                                <th class="number">Left</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            @foreach (var slot in slots)
+                                            {
+                                                <tr>
+                                                    @*
+                                                        UTC, labelled as UTC. A platform operator
+                                                        looks at many organizations in many zones,
+                                                        so one unambiguous clock beats each row
+                                                        silently meaning a different one.
+                                                    *@
+                                                    <td>@slot.StartsAt.UtcDateTime.ToString("g")</td>
+                                                    <td>@slot.EndsAt.UtcDateTime.ToString("t")</td>
+                                                    <td>@slot.Status</td>
+                                                    <td class="number">@slot.Capacity</td>
+                                                    <td class="number">@slot.Held</td>
+                                                    <td class="number">@slot.Sold</td>
+                                                    <td class="number">
+                                                        @(slot.Capacity - slot.Held - slot.Sold)
+                                                    </td>
+                                                </tr>
+                                            }
+                                        </tbody>
+                                    </table>
+                                }
+                            </td>
+                        </tr>
+                    }
+                }
+            </tbody>
+        </table>
+    }
+}
+
+@code
+{
+    private IReadOnlyList<PlatformOrganizationResponse>? organizations;
+    private PlatformOrganizationResponse? selected;
+    private IReadOnlyList<PlatformVenueResponse>? venues;
+    private IReadOnlyList<PlatformProductResponse>? products;
+    private PlatformProductResponse? chosenProduct;
+    private IReadOnlyList<PlatformSlotResponse>? slots;
+    private string? error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var result = await Api.GetOrganizationsAsync(CancellationToken.None).ConfigureAwait(true);
+
+        if (result.IsOk)
+        {
+            organizations = result.Value;
+            error = null;
+
+            return;
+        }
+
+        error = result.IsRefused
+            ? "This screen is for platform administrators. Your organization's own administration "
+              + "is on the other screens."
+            : result.Error;
+    }
+
+    private async Task ChooseAsync(PlatformOrganizationResponse organization)
+    {
+        // Clicking the chosen one again closes it, so the list stays the way back.
+        if (selected?.Id == organization.Id)
+        {
+            selected = null;
+            venues = null;
+            products = null;
+            chosenProduct = null;
+            slots = null;
+
+            return;
+        }
+
+        selected = organization;
+        venues = null;
+        products = null;
+        chosenProduct = null;
+        slots = null;
+
+        var venueResult = await Api
+            .GetOrganizationVenuesAsync(organization.Id, CancellationToken.None)
+            .ConfigureAwait(true);
+
+        if (venueResult.IsOk)
+        {
+            venues = venueResult.Value;
+        }
+        else
+        {
+            error = venueResult.Error;
+        }
+
+        var productResult = await Api
+            .GetOrganizationProductsAsync(organization.Id, CancellationToken.None)
+            .ConfigureAwait(true);
+
+        if (productResult.IsOk)
+        {
+            products = productResult.Value;
+        }
+        else
+        {
+            error = productResult.Error;
+        }
+    }
+
+    private async Task ShowSlotsAsync(PlatformProductResponse product)
+    {
+        if (chosenProduct?.Id == product.Id)
+        {
+            chosenProduct = null;
+            slots = null;
+
+            return;
+        }
+
+        chosenProduct = product;
+        slots = null;
+
+        var result = await Api
+            .GetOrganizationSlotsAsync(selected!.Id, product.Id, CancellationToken.None)
+            .ConfigureAwait(true);
+
+        if (result.IsOk)
+        {
+            slots = result.Value;
+
+            return;
+        }
+
+        error = result.Error;
+    }
+}

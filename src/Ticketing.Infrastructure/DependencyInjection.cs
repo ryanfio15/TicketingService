@@ -24,6 +24,7 @@ using Ticketing.Application.Messaging;
 using Ticketing.Application.Orders;
 using Ticketing.Application.Partners;
 using Ticketing.Application.Payments;
+using Ticketing.Application.Platform;
 using Ticketing.Application.Pricing;
 using Ticketing.Application.Reconciliation;
 using Ticketing.Application.Reporting;
@@ -43,6 +44,7 @@ using Ticketing.Infrastructure.Partners;
 using Ticketing.Infrastructure.Payments;
 using Ticketing.Infrastructure.Persistence;
 using Ticketing.Infrastructure.Persistence.Seeding;
+using Ticketing.Infrastructure.Platform;
 using Ticketing.Infrastructure.Pricing;
 using Ticketing.Infrastructure.RateLimiting;
 using Ticketing.Infrastructure.Reconciliation;
@@ -418,6 +420,12 @@ public static class DependencyInjection
         // The shopper-facing half of the catalog (ADR 0029). Reads through the same repositories
         // as the three above, so the tenant filter and shard routing are the same ones.
         services.AddScoped<CatalogService>();
+
+        // The platform plane (ADR 0031). PlatformScope is the only implementation of the only
+        // interface that bypasses the tenant filter, so this registration is the whole list of
+        // places cross-tenant reads can come from.
+        services.AddScoped<IPlatformScope, PlatformScope>();
+        services.AddScoped<PlatformService>();
         services.AddScoped<AuditService>();
         services.AddScoped<AppUserService>();
         services.AddScoped<InventoryService>();

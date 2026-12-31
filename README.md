@@ -132,6 +132,7 @@ webhooks go out.
 | Local URL | What |
 | --- | --- |
 | `http://localhost:5000` | Organization interface — sign in with `admin@ticketing.local` / `admin` |
+| `http://localhost:5000/organizations` | Platform plane — every organization on the deployment, with `platform@ticketing.local` / `platform` |
 | `http://localhost:5002` | Storefront — what is on sale |
 | `http://localhost:5070/docs` | Interactive API docs (Scalar) |
 | `http://localhost:5070/openapi/v1.json` | OpenAPI document |
@@ -293,6 +294,15 @@ fails if the code drifts from it.
 
 **Roles:** `OrgAdmin`, `ProductManager`, `BoxOffice`, `Support`, `Finance`, `GateStaff`. Partners
 use OAuth client credentials.
+
+`PlatformAdmin` is deliberately none of those. It belongs to whoever runs the deployment, not to any
+organization in it, so it cannot be granted through the users endpoint and `OrgAdmin` does not imply
+it. It gates `/api/v1/platform/*`, which reads every organization and writes nothing
+([ADR 0031](docs/design/adr/0031-the-platform-plane-reads-every-organization-and-writes-none.md)).
+Creating an organization is not an endpoint at all and is not going to be: it belongs to a
+privileged command
+([ADR 0030](docs/design/adr/0030-organizations-are-provisioned-by-the-platform-and-their-people-come-from-their-own-provider.md)),
+which is not built yet.
 
 ## Background worker
 

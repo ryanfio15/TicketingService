@@ -32,6 +32,10 @@
       {
         "name": "GateStaff",
         "description": "Redeem tickets and read manifests at assigned venues"
+      },
+      {
+        "name": "PlatformAdmin",
+        "description": "Runs this deployment: may see every organization on it (ADR 0031). Not an organization role and never granted through the users endpoint"
       }
     ]
   },
@@ -253,6 +257,29 @@
       ],
       "realmRoles": [
         "GateStaff"
+      ]
+    },
+    {
+      "username": "platform@ticketing.local",
+      "email": "platform@ticketing.local",
+      "firstName": "Platform",
+      "lastName": "Operator",
+      "enabled": true,
+      "emailVerified": true,
+      "attributes": {
+        "org_id": [
+          "0194a1b2-c3d4-7000-8000-000000000001"
+        ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "platform",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "PlatformAdmin"
       ]
     }
   ]
