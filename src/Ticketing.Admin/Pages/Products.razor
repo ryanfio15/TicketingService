@@ -1,0 +1,222 @@
+@*
+    Products: what is on sale, what is still a draft, and what has been retired.
+
+    The roles are the ones the API itself requires for /api/v1/products (spec section 5), so a
+    person who can open this screen can use it. Hiding it from anyone else is a courtesy; the API
+    refuses them regardless.
+*@
+@page "/products"
+@attribute [Authorize(Roles = "OrgAdmin,ProductManager")]
+@inject TicketingApi Api
+@inject NavigationManager Navigation
+@using Ticketing.Domain.Catalog
+
+<PageTitle>Products</PageTitle>
+
+<h1>Products</h1>
+
+<div class="filters">
+    <label>
+        Show
+        <select value="@filter" @onchange="FilterChanged">
+            <option value="">all</option>
+            @foreach (var status in Enum.GetValues<ProductStatus>())
+            {
+                <option value="@status">@status</option>
+            }
+        </select>
+    </label>
+</div>
+
+@if (error is not null)
+{
+    <p class="error" role="alert">@error</p>
+}
+
+@if (products is null)
+{
+    <p>Loading&hellip;</p>
+}
+else if (products.Items.Count == 0)
+{
+    <p>No products@(filter is "" ? "" : $" in {filter}") yet.</p>
+}
+else
+{
+    <table>
+        <thead>
+            <tr>
+                <th>Name</th>
+                <th>Kind</th>
+                <th>State</th>
+                <th class="number">Capacity per slot</th>
+                <th class="number">Hold</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var product in products.Items)
+            {
+                <tr>
+                    <td><a href="products/@product.Id">@product.Name</a></td>
+                    <td>@product.Kind</td>
+                    <td>@product.Status</td>
+                    <td class="number">@product.DefaultSlotCapacity</td>
+                    <td class="number">@product.HoldMinutes min</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+
+    @if (products.NextCursor is { Length: > 0 } next)
+    {
+        <button type="button" @onclick="() => LoadAsync(next)">Show more</button>
+    }
+}
+
+<h2>Add a product</h2>
+
+@if (venues is null)
+{
+    <p>Loading venues&hellip;</p>
+}
+else if (venues.Items.Count == 0)
+{
+    @* A product belongs to a venue, so there is nothing useful to show until one exists. *@
+    <p>
+        This organization has no venues yet. A product runs in a venue's slots, so a venue has to
+        exist first.
+    </p>
+}
+else
+{
+    <form @onsubmit="CreateAsync" @onsubmit:preventDefault>
+        <label>
+            Venue
+            <select @bind="newVenueId">
+                @foreach (var venue in venues.Items)
+                {
+                    <option value="@venue.Id">@venue.Name</option>
+                }
+            </select>
+        </label>
+        <label>
+            Name
+            <input @bind="newName" maxlength="200" />
+        </label>
+        <label>
+            Kind
+            <select @bind="newKind">
+                @foreach (var kind in Enum.GetValues<ProductKind>())
+                {
+                    <option value="@kind">@kind</option>
+                }
+            </select>
+        </label>
+        <label>
+            Capacity per slot
+            <input type="number" min="1" @bind="newCapacity" />
+        </label>
+        <button type="submit" disabled="@saving">Create as draft</button>
+    </form>
+
+    @if (createError is not null)
+    {
+        <p class="error" role="alert">@createError</p>
+    }
+}
+
+@code
+{
+    private Page<ProductResponse>? products;
+    private Page<VenueResponse>? venues;
+    private string filter = string.Empty;
+    private string? error;
+    private string? createError;
+    private bool saving;
+
+    private Guid newVenueId;
+    private string newName = string.Empty;
+    private ProductKind newKind = ProductKind.Event;
+    private int newCapacity = 100;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync(null).ConfigureAwait(true);
+
+        var result = await Api.GetVenuesAsync(CancellationToken.None).ConfigureAwait(true);
+        if (result.IsOk)
+        {
+            venues = result.Value;
+            newVenueId = venues!.Items.Count > 0 ? venues.Items[0].Id : Guid.Empty;
+        }
+        else if (!result.IsRefused)
+        {
+            error ??= result.Error;
+        }
+    }
+
+    private async Task FilterChanged(ChangeEventArgs args)
+    {
+        filter = args.Value?.ToString() ?? string.Empty;
+        products = null;
+
+        await LoadAsync(null).ConfigureAwait(true);
+    }
+
+    private async Task LoadAsync(string? cursor)
+    {
+        var status = Enum.TryParse<ProductStatus>(filter, out var parsed) ? parsed : (ProductStatus?)null;
+        var result = await Api
+            .GetProductsAsync(status, cursor, CancellationToken.None)
+            .ConfigureAwait(true);
+
+        if (!result.IsOk)
+        {
+            error = result.IsRefused
+                ? "You do not have access to this organization's products."
+                : result.Error;
+
+            return;
+        }
+
+        error = null;
+
+        // A further page is appended rather than replacing what is shown, so "show more" reads
+        // as more rather than as navigation.
+        products = products is null || cursor is null
+            ? result.Value
+            : new Page<ProductResponse>([.. products.Items, .. result.Value!.Items], result.Value.NextCursor);
+    }
+
+    private async Task CreateAsync()
+    {
+        saving = true;
+        createError = null;
+
+        try
+        {
+            var result = await Api
+                .CreateProductAsync(
+                    new CreateProductRequest(newVenueId, newName, newKind, null, newCapacity),
+                    CancellationToken.None)
+                .ConfigureAwait(true);
+
+            if (result.IsOk)
+            {
+                // Straight to the new product: a draft is of no use until it has slots and
+                // ticket types, which is where its own screen leads.
+                Navigation.NavigateTo($"products/{result.Value!.Id}");
+
+                return;
+            }
+
+            createError = result.IsRefused
+                ? "You do not have access to create products."
+                : result.Error;
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+}

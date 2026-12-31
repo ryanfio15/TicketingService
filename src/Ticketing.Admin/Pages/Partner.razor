@@ -1,0 +1,273 @@
+@*
+    One partner: where its webhooks go, and what has happened to them. The dead-letter list is the
+    reason this screen exists -- "this partner says they never got the order" is the question it
+    answers, and replaying is the answer.
+*@
+@page "/partners/{Id:guid}"
+@attribute [Authorize(Roles = "OrgAdmin")]
+@inject TicketingApi Api
+@using Ticketing.Domain.Webhooks
+
+<PageTitle>@(partner?.LegalName ?? "Partner")</PageTitle>
+
+<p><a href="partners">&larr; Partners</a></p>
+
+@if (error is not null)
+{
+    <p class="error" role="alert">@error</p>
+}
+
+@if (partner is null)
+{
+    <p>Loading&hellip;</p>
+}
+else
+{
+    <h1>@partner.LegalName</h1>
+    <p class="quiet">
+        @partner.Status · @partner.PaymentMode · @partner.RatePercent.ToString("0.##")% commission
+    </p>
+
+    <h2>Webhook</h2>
+
+    @if (partner.WebhookUrl is { Length: > 0 } url)
+    {
+        <p>
+            Delivering to <code>@url</code>@(partner.WebhookRegisteredAt is { } at
+                ? $", registered {at.LocalDateTime.ToString("g")}."
+                : ".")
+        </p>
+    }
+    else
+    {
+        <p>No webhook registered, so this partner is told nothing about the orders they sell.</p>
+    }
+
+    <form @onsubmit="RegisterAsync" @onsubmit:preventDefault>
+        <label>
+            URL
+            <input type="url" @bind="webhookUrl" placeholder="https://partner.example.com/hooks" />
+        </label>
+        <label>
+            Signing secret
+            <input @bind="webhookSecret" placeholder="leave empty to have one generated" />
+        </label>
+        <button type="submit" disabled="@busy">Register</button>
+    </form>
+
+    @if (registered is not null)
+    {
+        @*
+            Registering answers with the signing secret, generated or supplied. Same rule as the
+            client secret: shown once, sent to the partner, never kept here.
+        *@
+        <div class="confirm">
+            <p>
+                <strong>This signing secret is shown once.</strong> The partner needs it to verify
+                that a delivery really came from here. Send it over a channel you trust.
+            </p>
+            <dl>
+                <dt>URL</dt>
+                <dd><code>@registered.Url</code></dd>
+                <dt>Signing secret</dt>
+                <dd><code>@registered.Secret</code></dd>
+            </dl>
+            <button type="button" @onclick="() => registered = null">I have sent it</button>
+        </div>
+    }
+
+    <h2>Deliveries</h2>
+
+    <div class="filters">
+        <label>
+            Show
+            <select value="@deliveryFilter" @onchange="DeliveryFilterChanged">
+                <option value="">all</option>
+                @foreach (var status in Enum.GetValues<WebhookDeliveryStatus>())
+                {
+                    <option value="@status">@status</option>
+                }
+            </select>
+        </label>
+    </div>
+
+    @if (deliveries is null)
+    {
+        <p>Loading&hellip;</p>
+    }
+    else if (deliveries.Items.Count == 0)
+    {
+        <p>Nothing to show.</p>
+    }
+    else
+    {
+        <table>
+            <thead>
+                <tr>
+                    <th>Event</th>
+                    <th>State</th>
+                    <th class="number">Attempts</th>
+                    <th>Created</th>
+                    <th>Delivered</th>
+                    <th>Last error</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var delivery in deliveries.Items)
+                {
+                    <tr>
+                        <td>@delivery.EventType</td>
+                        <td>@delivery.Status</td>
+                        <td class="number">@delivery.AttemptCount</td>
+                        <td>@delivery.CreatedAt.LocalDateTime.ToString("g")</td>
+                        <td>
+                            @(delivery.DeliveredAt is { } delivered
+                                ? delivered.LocalDateTime.ToString("g")
+                                : "—")
+                        </td>
+                        <td class="quiet">@delivery.LastError</td>
+                        <td>
+                            @if (delivery.Status != WebhookDeliveryStatus.Delivered)
+                            {
+                                <button type="button" disabled="@busy"
+                                        @onclick="() => ReplayAsync(delivery.Id)">
+                                    Replay
+                                </button>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+}
+
+@code
+{
+    /// <summary>The partner being shown.</summary>
+    [Parameter]
+    public Guid Id { get; set; }
+
+    private PartnerResponse? partner;
+    private Page<WebhookDeliveryResponse>? deliveries;
+    private RegisteredWebhookResponse? registered;
+    private string deliveryFilter = string.Empty;
+    private string? error;
+    private bool busy;
+
+    private string webhookUrl = string.Empty;
+    private string webhookSecret = string.Empty;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var result = await Api.GetPartnerAsync(Id, CancellationToken.None).ConfigureAwait(true);
+
+        if (!result.IsOk)
+        {
+            // A partner in another organization answers 404, not 403, by design (CLAUDE.md status
+            // codes), so this message covers both "no such partner" and "not yours".
+            error = result.IsRefused
+                ? "Only an organization administrator may see partners."
+                : result.Error;
+
+            return;
+        }
+
+        partner = result.Value;
+        webhookUrl = partner!.WebhookUrl ?? string.Empty;
+
+        await LoadDeliveriesAsync().ConfigureAwait(true);
+    }
+
+    private async Task DeliveryFilterChanged(ChangeEventArgs args)
+    {
+        deliveryFilter = args.Value?.ToString() ?? string.Empty;
+        deliveries = null;
+
+        await LoadDeliveriesAsync().ConfigureAwait(true);
+    }
+
+    private async Task LoadDeliveriesAsync()
+    {
+        var status = Enum.TryParse<WebhookDeliveryStatus>(deliveryFilter, out var parsed)
+            ? parsed
+            : (WebhookDeliveryStatus?)null;
+
+        var result = await Api
+            .GetDeliveriesAsync(Id, status, CancellationToken.None)
+            .ConfigureAwait(true);
+
+        if (result.IsOk)
+        {
+            deliveries = result.Value;
+            error = null;
+
+            return;
+        }
+
+        error = result.IsRefused
+            ? "Only an organization administrator may read deliveries."
+            : result.Error;
+    }
+
+    private async Task RegisterAsync()
+    {
+        busy = true;
+
+        try
+        {
+            var secret = string.IsNullOrWhiteSpace(webhookSecret) ? null : webhookSecret.Trim();
+            var result = await Api
+                .RegisterWebhookAsync(
+                    Id, new RegisterWebhookRequest(webhookUrl, secret), CancellationToken.None)
+                .ConfigureAwait(true);
+
+            if (result.IsOk)
+            {
+                registered = result.Value;
+                webhookSecret = string.Empty;
+                error = null;
+
+                await OnParametersSetAsync().ConfigureAwait(true);
+
+                return;
+            }
+
+            error = result.IsRefused
+                ? "Only an organization administrator may register a webhook."
+                : result.Error;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task ReplayAsync(Guid deliveryId)
+    {
+        busy = true;
+
+        try
+        {
+            var result = await Api
+                .ReplayDeliveryAsync(Id, deliveryId, CancellationToken.None)
+                .ConfigureAwait(true);
+
+            if (result.IsOk)
+            {
+                await LoadDeliveriesAsync().ConfigureAwait(true);
+
+                return;
+            }
+
+            error = result.IsRefused
+                ? "Only an organization administrator may replay a delivery."
+                : result.Error;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

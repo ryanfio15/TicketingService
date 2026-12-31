@@ -4,9 +4,22 @@
     <a class="brand" href="">Ticketing</a>
 
     @*
-        No navigation yet. The links belong here once the screens behind them exist; a header
-        full of links to pages that answer "not found" is worse than no header.
+        A link appears here when the screen behind it exists, and not before. Each is wrapped in
+        the role the API requires for the endpoints underneath (spec section 5); hiding a link is
+        a courtesy, never a control, because this assembly runs on the visitor's machine.
     *@
+    <nav>
+        <AuthorizeView Roles="OrgAdmin,ProductManager" Context="catalog">
+            <NavLink href="products">Products</NavLink>
+        </AuthorizeView>
+        <AuthorizeView Roles="OrgAdmin" Context="administration">
+            <NavLink href="partners">Partners</NavLink>
+            <NavLink href="users">People</NavLink>
+        </AuthorizeView>
+        <AuthorizeView Roles="OrgAdmin,Finance" Context="finance">
+            <NavLink href="reports">Sales</NavLink>
+        </AuthorizeView>
+    </nav>
 
     <AuthorizeView>
         <Authorized>
