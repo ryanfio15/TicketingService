@@ -26,9 +26,17 @@ public sealed class SliceMoverOptions
     [Range(1, 100)]
     public int MaxAttempts { get; set; } = 5;
 
-    /// <summary>How long to wait after a failed attempt, in seconds.</summary>
+    /// <summary>How long to wait after the first failed attempt, in seconds. It doubles after each one.</summary>
+    /// <remarks>
+    /// Every attempt that gets as far as the pause makes buyers wait for it, so attempt after attempt at the
+    /// same interval costs them more than it is likely to gain.
+    /// </remarks>
     [Range(0, 86_400)]
     public int RetryAfterSeconds { get; set; } = 60;
+
+    /// <summary>The longest that wait grows to, in seconds.</summary>
+    [Range(0, 86_400)]
+    public int LongestRetrySeconds { get; set; } = 900;
 
     /// <summary>Days for which the old copy is kept after a move.</summary>
     [Range(1, 365)]

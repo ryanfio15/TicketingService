@@ -27,7 +27,6 @@ using Ticketing.Application.Pricing;
 using Ticketing.Application.Reconciliation;
 using Ticketing.Application.Reporting;
 using Ticketing.Application.Sharding;
-using Ticketing.Application.Sharding.Planning;
 using Ticketing.Application.Tickets;
 using Ticketing.Application.Webhooks;
 using Ticketing.Domain.Pricing;
@@ -290,13 +289,14 @@ public static class DependencyInjection
                 ? provider.GetRequiredService<SharedSqlServer>()
                 : provider.GetRequiredService<KubernetesSqlServers>());
         services.AddScoped<ShardLifecycle>();
-        services.AddOptions<PlannerOptions>()
-            .Configure<IConfiguration>((planner, config) =>
-                config.GetSection(PlannerOptions.SectionName).Bind(planner))
+
+        // Only to report how busy each shard is; a person decides what to do about it (ADR 0028).
+        services.AddOptions<ShardLoadOptions>()
+            .Configure<IConfiguration>((load, config) =>
+                config.GetSection(ShardLoadOptions.SectionName).Bind(load))
             .ValidateDataAnnotations()
             .ValidateOnStart();
         services.AddSingleton<ShardLoadReader>();
-        services.AddScoped<ShardController>();
         services.AddScoped<ReportService>();
 
         // Daily reconciliation (spec section 12.7), including the stuck-refund sweep M5 deferred.

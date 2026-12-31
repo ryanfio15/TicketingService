@@ -2,9 +2,9 @@
   <Folder Name="/src/">
     <Project Path="src/Ticketing.Api/Ticketing.Api.csproj" />
     <Project Path="src/Ticketing.Application/Ticketing.Application.csproj" />
-    <Project Path="src/Ticketing.Controller/Ticketing.Controller.csproj" />
     <Project Path="src/Ticketing.Domain/Ticketing.Domain.csproj" />
     <Project Path="src/Ticketing.Infrastructure/Ticketing.Infrastructure.csproj" />
+    <Project Path="src/Ticketing.ShardOps/Ticketing.ShardOps.csproj" />
     <Project Path="src/Ticketing.Worker/Ticketing.Worker.csproj" />
   </Folder>
   <Folder Name="/tests/">

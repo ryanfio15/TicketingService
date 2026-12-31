@@ -24,7 +24,7 @@ namespace Ticketing.Infrastructure.Sharding;
 /// <param name="logger">Diagnostics.</param>
 /// <remarks>
 /// Each method takes a shard one state further, if it can, and can be repeated after it was stopped anywhere. It
-/// never decides whether that is a good idea: the controller does.
+/// never decides whether that is a good idea: a person does (ADR 0028).
 /// </remarks>
 public sealed partial class ShardLifecycle(
     ShardCatalog catalog,

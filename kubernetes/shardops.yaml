@@ -1,12 +1,16 @@
-# The shard controller. Replace TAG with the image version. It starts and deletes SQL Servers, and nothing else.
-# The secret "ticketing-controller" holds its connection strings, with the administrator's login.
+# Shard operations. Replace TAG with the image version. It starts and deletes SQL Servers and moves events, and
+# nothing else. It decides none of it: a person asks, through its CLI (ADR 0028).
+#
+# A program of its own because of these rights. The API and the worker must not be able to drop a database or
+# ALTER its tables (ADR 0024), so they do not get this ServiceAccount or this secret.
+# The secret "ticketing-shardops" holds its connection strings, with the administrator's login.
 apiVersion: v1
 kind: ServiceAccount
-metadata: { name: ticketing-controller, namespace: ticketing }
+metadata: { name: ticketing-shardops, namespace: ticketing }
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
-metadata: { name: ticketing-controller, namespace: ticketing }
+metadata: { name: ticketing-shardops, namespace: ticketing }
 rules:
   - { apiGroups: [apps], resources: [statefulsets], verbs: [get, create, patch, delete] }
   - { apiGroups: [""], resources: [services], verbs: [get, create, patch, delete] }
@@ -14,45 +18,43 @@ rules:
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
-metadata: { name: ticketing-controller, namespace: ticketing }
-roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: ticketing-controller }
-subjects: [{ kind: ServiceAccount, name: ticketing-controller, namespace: ticketing }]
+metadata: { name: ticketing-shardops, namespace: ticketing }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: ticketing-shardops }
+subjects: [{ kind: ServiceAccount, name: ticketing-shardops, namespace: ticketing }]
 ---
 # One database of this size sells 400 orders/s, but moving an event away takes room too, so the rating is lower
-# (tests/load/README.md, "Moving events while they sell"). A new rating counts for new databases only. MaxShards counts
-# the first database too, and should be the number of servers with the label ticketing/role=sql.
+# (tests/load/README.md, "Moving events while they sell"). A new rating counts for new databases only.
 apiVersion: v1
 kind: ConfigMap
-metadata: { name: ticketing-controller, namespace: ticketing }
+metadata: { name: ticketing-shardops, namespace: ticketing }
 data:
   ShardPool__RatedOrdersPerSecond: "250"
   ShardPool__LogMegabytes: "4096"
-  Controller__MaxShards: "4"
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: controller, namespace: ticketing }
+metadata: { name: shardops, namespace: ticketing }
 spec:
   replicas: 1
-  selector: { matchLabels: { app: controller } }
+  selector: { matchLabels: { app: shardops } }
   template:
-    metadata: { labels: { app: controller } }
+    metadata: { labels: { app: shardops } }
     spec:
-      serviceAccountName: ticketing-controller
+      serviceAccountName: ticketing-shardops
       nodeSelector: { ticketing/role: services }
       enableServiceLinks: false
       # A move that is running is undone or finished first.
       terminationGracePeriodSeconds: 60
       containers:
-        - name: controller
-          image: ticketing-controller:TAG
+        - name: shardops
+          image: ticketing-shardops:TAG
           env:
             - { name: DOTNET_ENVIRONMENT, value: Production }
             - { name: ShardPool__Kubernetes__Manifests, value: /etc/ticketing/shard }
           envFrom:
             - secretRef: { name: ticketing }
-            - secretRef: { name: ticketing-controller }
-            - configMapRef: { name: ticketing-controller }
+            - secretRef: { name: ticketing-shardops }
+            - configMapRef: { name: ticketing-shardops }
           resources: { requests: { cpu: 250m, memory: 256Mi } }
           volumeMounts: [{ name: shard, mountPath: /etc/ticketing/shard, readOnly: true }]
       volumes: [{ name: shard, configMap: { name: ticketing-shard-manifests } }]

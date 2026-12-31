@@ -12,6 +12,9 @@ internal enum SliceMoveStep
     /// <summary>Every row was copied once.</summary>
     Copied,
 
+    /// <summary>The copies were compared once while the slice was still selling.</summary>
+    Verified,
+
     /// <summary>New requests wait.</summary>
     Closed,
 

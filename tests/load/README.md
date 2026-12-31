@@ -295,6 +295,12 @@ was 9 to 52 s, and moves failed or did not finish until the load stopped.
   The next event failed 11 times in 80 minutes, and then the controller was stopped. Every time, the comparison
   of the two copies ran out of time. The source did its half in 0.9 s from memory. The first database had only 1 GB of
   its 2.9 GB of data in memory, although it may use 6.5. That is probably why it is slow, but it is not proven.
+
+  **Changed since, not yet measured on a server** (2026-12-30): the copies are now compared once before the pause,
+  where it may take as long as it likes, and the pause compares only what was copied after that (ADR 0024). A move
+  that fails also waits twice as long before each further attempt. **The next run has to show that a move back into a
+  database of this size now finishes** — and the memory question is still open, because it may also be what makes
+  orders slow in a database with 370,000 of them.
 - **Not measured:** how fast four databases are once the events are spread and nothing moves any more.
 
 What the test found, none of it visible in small tests:

@@ -221,8 +221,18 @@ public sealed class SliceMoverTests(DatabaseFixture fixture) : SplitOrderTestBas
 
             (await SellersAsync()).ShouldBeLessThanOrEqualTo(1, step.ToString());
 
-            // Finishes it, or starts again.
-            (await CreateMover().RunAsync(id, Token)).ShouldBe(SliceMoveState.Done, step.ToString());
+            // Finishes it, or starts again -- and "starts again" is a real answer, not a failure: a run
+            // whose pause overruns undoes the move and asks for another attempt (ADR 0024), which is
+            // what a loaded machine produces and what the operator's loop then does. So this retries
+            // rather than demanding that the very next run succeed; what is being asserted below is
+            // the invariant, that the slice is never half-moved and never has two sellers.
+            var outcome = SliceMoveState.Requested;
+            for (var attempt = 1; attempt <= 5 && outcome != SliceMoveState.Done; attempt++)
+            {
+                outcome = await CreateMover().RunAsync(id, Token);
+            }
+
+            outcome.ShouldBe(SliceMoveState.Done, $"{step}: {await LastErrorAsync()}");
             (await SellersAsync()).ShouldBe(1, step.ToString());
             (await FingerprintAsync(to)).ShouldBe(before, step.ToString());
 
@@ -360,9 +370,11 @@ public sealed class SliceMoverTests(DatabaseFixture fixture) : SplitOrderTestBas
         await BuyAsync(Sold, quantity: 1);
         var id = await RequestAsync(to: 1);
 
+        // Before the comparison that runs while the slice still sells, which is what finds it. Damage done
+        // after that comparison, to a row that then never changes, is no longer noticed (ADR 0024).
         var state = await CreateMover(step =>
         {
-            if (step == SliceMoveStep.Frozen)
+            if (step == SliceMoveStep.Copied)
             {
                 using var there = new SqlConnection(Shards[1]);
                 there.Execute(
@@ -384,6 +396,41 @@ public sealed class SliceMoverTests(DatabaseFixture fixture) : SplitOrderTestBas
         (await OwnershipAsync(1)).ShouldBe((null, 0), "what was copied is deleted");
         await BuyAsync(Sold, quantity: 1);
         (await PoolAsync(2)).ShouldBe((0, 2));
+    }
+
+    [Fact]
+    public async Task Move_WhenARowChangesAfterTheCopiesWereCompared_CopiesItAndComparesItAgain()
+    {
+        await BuyAsync(Sold, quantity: 1);
+        var id = await RequestAsync(to: 1);
+        var changed = false;
+
+        await using (var source = new SqlConnection(Shards[2]))
+        {
+            await source.OpenAsync(Token);
+
+            (await CreateMover(step =>
+            {
+                // Between the comparison that narrows the pause and the freeze. The pause compares only what
+                // was copied after that comparison, so this change has to be on that list on both shards: if
+                // it were copied and not listed, or listed and not copied, the counts would not match.
+                if (step == SliceMoveStep.Verified && !changed)
+                {
+                    changed = true;
+                    source.Execute(
+                        $"""
+                        {SliceGuard.Require}
+                        UPDATE InventoryPools SET Held = Held + 5 WHERE SlotId = @SlotId;
+                        """,
+                        new { Slice, Sold.SlotId });
+                }
+
+                return false;
+            }).RunAsync(id, Token)).ShouldBe(SliceMoveState.Done, await LastErrorAsync());
+        }
+
+        changed.ShouldBeTrue();
+        (await PoolAsync(1)).ShouldBe((5, 1));
     }
 
     [Fact]

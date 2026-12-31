@@ -7,7 +7,7 @@ using Ticketing.IntegrationTests.Infrastructure;
 
 namespace Ticketing.IntegrationTests.Sharding;
 
-/// <summary>What the controller asks of Kubernetes (ADR 0027). The real thing is tried on a cluster.</summary>
+/// <summary>What Ticketing.ShardOps asks of Kubernetes (ADR 0027). The real thing is tried on a cluster.</summary>
 [Collection(DatabaseCollection.Name)]
 [Trait("Category", "Integration")]
 public sealed class KubernetesSqlServersTests(DatabaseFixture fixture) : IDisposable
@@ -33,8 +33,8 @@ public sealed class KubernetesSqlServersTests(DatabaseFixture fixture) : IDispos
 
         _cluster.Requests.ShouldBe(
         [
-            "PATCH /api/v1/namespaces/tickets/services/sql-kube1?fieldManager=ticketing-controller&force=true",
-            "PATCH /apis/apps/v1/namespaces/tickets/statefulsets/sql-kube1?fieldManager=ticketing-controller&force=true",
+            "PATCH /api/v1/namespaces/tickets/services/sql-kube1?fieldManager=ticketing-shardops&force=true",
+            "PATCH /apis/apps/v1/namespaces/tickets/statefulsets/sql-kube1?fieldManager=ticketing-shardops&force=true",
         ]);
         _cluster.Bodies.ShouldBe(["name: sql-kube1", "set: sql-kube1"]);
         _cluster.Tokens.ShouldAllBe(token => token == "Bearer the-token");

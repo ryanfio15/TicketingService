@@ -344,6 +344,12 @@ public sealed partial class SliceMover(
 
         await RequireNothingMissingAsync(from, slice, cancellationToken).ConfigureAwait(false);
 
+        // Compared once here, where it may take as long as it likes. On a target that holds hundreds of
+        // thousands of orders, reading every row of the slice takes longer than buyers may wait, and the
+        // comparison is what used to make the move give up over and over (ADR 0024).
+        var isVerified = await VerifyAsync(from, to, slice, cancellationToken).ConfigureAwait(false);
+        Reach(SliceMoveStep.Verified);
+
         // The reporting copy of either shard would otherwise put rows of the old copy over newer ones.
         await using var reporting = await LockReportingAsync(source, target, cancellationToken)
             .ConfigureAwait(false);
@@ -366,7 +372,11 @@ public sealed partial class SliceMover(
             // Goes back one round further than the others, as nothing comes after it. That costs hardly
             // anything: a round takes about as long for a few changes as for none.
             await CatchUpAsync(from, to, slice, before, current, pause.Token).ConfigureAwait(false);
-            await CompareAsync(from, to, slice, pause.Token).ConfigureAwait(false);
+
+            // Only what has been copied since the comparison above, which went back no further than this
+            // catch-up does, so every row it did not prove equal is on that list.
+            await CompareAsync(from, to, slice, isVerified ? "Since" : "All", pause.Token)
+                .ConfigureAwait(false);
             Reach(SliceMoveStep.Compared);
 
             // Without the lock another process may be undoing this move right now.
@@ -470,9 +480,15 @@ public sealed partial class SliceMover(
         await StopTrackingAsync(source).ConfigureAwait(false);
 
         var now = timeProvider.GetUtcNow();
-        var isLast = move.AttemptCount + 1 >= options.Value.MaxAttempts;
+        var attempts = move.AttemptCount + 1;
+        var isLast = attempts >= options.Value.MaxAttempts;
         var state = isLast ? SliceMoveState.Cancelled : SliceMoveState.Requested;
         var error = failure?.ToString() ?? "Unknown.";
+
+        // Doubling, because an attempt that reaches the pause costs buyers a wait whether it succeeds or not.
+        var wait = Math.Min(
+            (long)options.Value.RetryAfterSeconds << Math.Min(move.AttemptCount, 30),
+            options.Value.LongestRetrySeconds);
 
         await control.ExecuteAsync(
             """
@@ -485,7 +501,7 @@ public sealed partial class SliceMover(
             {
                 State = state.ToString(),
                 Error = error.Length > SliceMove.MaxErrorLength ? error[..SliceMove.MaxErrorLength] : error,
-                Next = now.AddSeconds(options.Value.RetryAfterSeconds),
+                Next = now.AddSeconds(wait),
                 Completed = isLast ? now : (DateTimeOffset?)null,
                 move.Id,
             }).ConfigureAwait(false);
@@ -594,6 +610,8 @@ public sealed partial class SliceMover(
                 return $"""
                     SELECT TOP (0) {key} INTO #All{i} FROM [{name}];
                     CREATE UNIQUE CLUSTERED INDEX IX ON #All{i} ({key});
+                    SELECT TOP (0) {key} INTO #Since{i} FROM [{name}];
+                    CREATE UNIQUE CLUSTERED INDEX IX ON #Since{i} ({key});
                     SELECT TOP (0) {key} INTO #Missing{i} FROM [{name}];
                     SELECT TOP (0) {key}, CAST(0 AS bit) AS IsDeleted INTO #Changes{i} FROM [{name}];
                     SELECT TOP (0) {key} INTO #Open{i} FROM [{name}];
@@ -660,7 +678,7 @@ public sealed partial class SliceMover(
                     },
                     unique,
                     $"#Incoming{i}",
-                    (ShowHidden, $"{HideAgain}\n{AddToList(table, i, $"#Incoming{i}")}"),
+                    (ShowHidden, $"{HideAgain}\n{AddToList(table, i, $"#Incoming{i}", since is null)}"),
                     cancellationToken).ConfigureAwait(false);
 
                 Reach(SliceMoveStep.PartlyCopied);
@@ -715,7 +733,7 @@ public sealed partial class SliceMover(
             {rows}
             {FewProcessors}
 
-            {AddToList(table, index, $"#Keys{index}", "s.IsDeleted = 0 AND")}
+            {AddToList(table, index, $"#Keys{index}", since is null, "s.IsDeleted = 0 AND")}
             """;
     }
 
@@ -754,7 +772,7 @@ public sealed partial class SliceMover(
             {rows}
             {FewProcessors}
 
-            {AddToList(_tables[index].Table, index, $"#Keys{index}", "s.IsDeleted = 0 AND")}
+            {AddToList(_tables[index].Table, index, $"#Keys{index}", isFirst, "s.IsDeleted = 0 AND")}
 
             TRUNCATE TABLE #Open{index};
 
@@ -836,15 +854,32 @@ public sealed partial class SliceMover(
             cancellationToken).ConfigureAwait(false);
 
     /// <summary>
-    /// Adds rows to the list of everything that was copied. Comparing goes by these lists, because looking
-    /// through whole tables would take too long while buyers wait.
+    /// Adds rows to the lists of what was copied. Comparing goes by these lists, because looking through whole
+    /// tables would take too long while buyers wait. <c>#All</c> holds every row of the slice; <c>#Since</c>
+    /// only those copied since the two copies were last compared, which is all the pause has to look at.
     /// </summary>
-    private static string AddToList(CopiedTable table, int index, string from, string condition = "") => $"""
-        INSERT INTO #All{index} ({CopiedTable.List(table.Key)})
-        SELECT DISTINCT {CopiedTable.List(table.Key, "s")} FROM {from} s
-        WHERE  {condition} NOT EXISTS (SELECT 1 FROM #All{index} t WHERE {RowCopier.Same(table.Key)})
-        {FewProcessors}
-        """;
+    /// <param name="table">The table the rows belong to.</param>
+    /// <param name="index">Its number, which names the temporary tables.</param>
+    /// <param name="from">The temporary table to read the keys from.</param>
+    /// <param name="isFirst">
+    /// Whether this is the pass that copies the whole slice. Its rows are left off <c>#Since</c>: the
+    /// comparison before the pause empties it again, so filling it would only make that pass slower.
+    /// </param>
+    /// <param name="condition">A condition on the rows of <paramref name="from"/>, ending in <c>AND</c>.</param>
+    /// <returns>The statements.</returns>
+    private static string AddToList(
+        CopiedTable table,
+        int index,
+        string from,
+        bool isFirst,
+        string condition = "") =>
+        string.Join('\n', (isFirst ? [$"#All{index}"] : new[] { $"#All{index}", $"#Since{index}" })
+            .Select(list => $"""
+                INSERT INTO {list} ({CopiedTable.List(table.Key)})
+                SELECT DISTINCT {CopiedTable.List(table.Key, "s")} FROM {from} s
+                WHERE  {condition} NOT EXISTS (SELECT 1 FROM {list} t WHERE {RowCopier.Same(table.Key)})
+                {FewProcessors}
+                """));
 
     /// <summary>Looks through the whole tables once for rows that are not on the lists.</summary>
     private async Task ListMissingAsync(SqlConnection from, int slice, CancellationToken cancellationToken)
@@ -892,10 +927,95 @@ public sealed partial class SliceMover(
         }
     }
 
+    /// <summary>
+    /// Compares the two copies before the pause, while there is time, and empties the list of what has been
+    /// copied since.
+    /// </summary>
+    /// <param name="from">The source.</param>
+    /// <param name="to">The target.</param>
+    /// <param name="slice">The slice.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>
+    /// Whether the copies matched, and so whether the comparison in the pause may look only at what has
+    /// changed since.
+    /// </returns>
+    /// <remarks>
+    /// <para>
+    /// This runs while the slice is still selling, so it reads the whole of both copies without holding
+    /// anybody up, and leaves the target's pages in memory for the comparison that follows.
+    /// </para>
+    /// <para>
+    /// A difference here means nothing on its own: a row changed on the source after it was copied is
+    /// different until the next pass copies it again, which is the normal course of a move. So it is only
+    /// reported, never thrown. What it costs is the narrow comparison: the pause then reads everything, as it
+    /// did before, which is slow but never wrong.
+    /// </para>
+    /// </remarks>
+    private async Task<bool> VerifyAsync(
+        SqlConnection from,
+        SqlConnection to,
+        int slice,
+        CancellationToken cancellationToken)
+    {
+        // Emptied first: whatever is copied from now on, including anything that changes while this runs, has
+        // to be compared again in the pause.
+        var empty = string.Join(
+            '\n',
+            Enumerable.Range(0, _tables.Count).Select(i => $"TRUNCATE TABLE #Since{i};"));
+
+        foreach (var connection in new[] { from, to })
+        {
+            await connection.ExecuteAsync(new CommandDefinition(empty, cancellationToken: cancellationToken))
+                .ConfigureAwait(false);
+        }
+
+        var different = await FindDifferencesAsync(from, to, slice, "All", cancellationToken)
+            .ConfigureAwait(false);
+
+        if (different.Count == 0)
+        {
+            return true;
+        }
+
+        var tables = string.Join(", ", different);
+        CopiesDifferYet(logger, slice, tables);
+
+        return false;
+    }
+
+    /// <summary>Checks that the two copies are the same, and refuses to go on when they are not.</summary>
+    /// <param name="from">The source.</param>
+    /// <param name="to">The target.</param>
+    /// <param name="slice">The slice.</param>
+    /// <param name="list">
+    /// <c>Since</c> to compare only what was copied since <see cref="VerifyAsync"/> proved the rest equal,
+    /// or <c>All</c> to compare every row of the slice.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>A task that completes when they are the same.</returns>
     private async Task CompareAsync(
         SqlConnection from,
         SqlConnection to,
         int slice,
+        string list,
+        CancellationToken cancellationToken)
+    {
+        var different = await FindDifferencesAsync(from, to, slice, list, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (different.Count > 0)
+        {
+            throw new InvalidOperationException(
+                $"The copies of slice {slice} differ in {string.Join(", ", different)}.");
+        }
+    }
+
+    /// <summary>Names the tables whose two copies do not hold the same rows.</summary>
+    private async Task<IReadOnlyList<string>> FindDifferencesAsync(
+        SqlConnection from,
+        SqlConnection to,
+        int slice,
+        string list,
         CancellationToken cancellationToken)
     {
         var counts = string.Join(
@@ -909,7 +1029,7 @@ public sealed partial class SliceMover(
                        {(table.Check == SliceCheck.Everything
                             ? $"CHECKSUM_AGG(BINARY_CHECKSUM({CopiedTable.List(table.Table.Columns, "t")}))"
                             : "0")} AS Total
-                FROM   #All{i} s
+                FROM   #{list}{i} s
                        INNER LOOP JOIN [{table.Table.Name}] t WITH (FORCESEEK)
                        ON {RowCopier.Same(table.Table.Key)}
                 """;
@@ -933,16 +1053,12 @@ public sealed partial class SliceMover(
 
         await Task.WhenAll(here, there).ConfigureAwait(false);
 
-        var different = (await here.ConfigureAwait(false))
-            .Except(await there.ConfigureAwait(false))
-            .Select(row => row.Item1)
-            .ToList();
-
-        if (different.Count > 0)
-        {
-            throw new InvalidOperationException(
-                $"The copies of slice {slice} differ in {string.Join(", ", different)}.");
-        }
+        return
+        [
+            .. (await here.ConfigureAwait(false))
+                .Except(await there.ConfigureAwait(false))
+                .Select(row => row.Item1),
+        ];
     }
 
     private async Task DeleteRowsAsync(
@@ -1234,6 +1350,11 @@ public sealed partial class SliceMover(
     [LoggerMessage(EventId = 1945, Level = LogLevel.Warning,
         Message = "Shard {Shard} still records changes that only a move needs.")]
     private static partial void TrackingLeftOn(ILogger logger, string shard, Exception exception);
+
+    [LoggerMessage(EventId = 1946, Level = LogLevel.Information,
+        Message = "The copies of slice {Slice} do not match yet in {Tables}. Sales are still coming in, so the "
+            + "pause will compare every row instead of only the latest ones.")]
+    private static partial void CopiesDifferYet(ILogger logger, int slice, string tables);
 
     private sealed class Work
     {

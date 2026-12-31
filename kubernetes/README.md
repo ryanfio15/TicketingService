@@ -52,19 +52,28 @@ too, and `api-pods.sh 4 4` fixes the number of API pods.
 
 ## Adding a shard
 
-**By itself:** use `pool` instead of the number of databases, for `apply_secrets.py` and for `7-deploy.sh`, and add the
-image `ticketing-controller:TAG` (`src/Ticketing.Controller/Dockerfile`). Copy the folder too:
-`scp -r -F fabric\.local\servers.cfg kubernetes\shard lb:/opt/ticketing/k8s/`. The shard controller then starts a SQL Server
-on a free `sql` machine when one is needed, and empties it when it is not
+**On request:** use `pool` instead of the number of databases, for `apply_secrets.py` and for `7-deploy.sh`. Copy the
+folder too: `scp -r -F fabric\.local\servers.cfg kubernetes\shard lb:/opt/ticketing/k8s/`. A SQL Server is then started
+on a free `sql` machine when somebody asks for a database, and deleted when somebody approves it
 ([ADR 0027](../docs/design/adr/0027-one-sql-server-per-shard-on-kubernetes.md)). Change from one way
-to the other only with empty databases. To see the shards, and to allow one to be deleted:
+to the other only with empty databases.
+
+Nothing decides this by itself; a person does
+([ADR 0028](../docs/design/adr/0028-shards-are-controlled-by-a-person.md)). The `shardops` deployment carries out
+what was asked and nothing more. It is a deployment of its own because it holds the administrator's login and may
+delete databases, which the API and the worker must not
+([ADR 0024](../docs/design/adr/0024-moving-an-event-between-databases.md)).
 
 ```powershell
-ssh -F fabric\.local\servers.cfg lb "sudo k3s kubectl -n ticketing exec deploy/controller -- dotnet Ticketing.Controller.dll list"
-ssh -F fabric\.local\servers.cfg lb "sudo k3s kubectl -n ticketing exec deploy/controller -- dotnet Ticketing.Controller.dll approve-removal pool1 --by '<your name>'"
+$ops = "sudo k3s kubectl -n ticketing exec deploy/shardops -- dotnet Ticketing.ShardOps.dll"
+ssh -F fabric\.local\servers.cfg lb "$ops list"
+ssh -F fabric\.local\servers.cfg lb "$ops add"
+ssh -F fabric\.local\servers.cfg lb "$ops move 7 pool2 --why 'sold out, needs room'"
+ssh -F fabric\.local\servers.cfg lb "$ops drain pool1"
+ssh -F fabric\.local\servers.cfg lb "$ops approve-removal pool1 --by '<your name>'"
 ```
 
-**By hand:** raise `replicas` of the `sql` StatefulSet, run `migrate.yaml` for the new number, add its connection string
+**By hand, without asking the API:** raise `replicas` of the `sql` StatefulSet, run `migrate.yaml` for the new number, add its connection string
 to the `ticketing-shards` secret as `Shards__shard2` and so on, and restart the API and the worker. That secret
 also needs `ConnectionStrings__Reporting`, for the reporting database that several shards share
 ([ADR 0021](../docs/design/adr/0021-lists-and-reports-read-a-copy-of-every-shard.md)). New

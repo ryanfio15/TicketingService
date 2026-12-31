@@ -76,7 +76,9 @@ src/
   Ticketing.Infrastructure  EF Core, Dapper, Redis, RabbitMQ, Stripe, outbox; implements ports
   Ticketing.Api             controllers, auth, versioning, rate limiting, OpenAPI, middleware
   Ticketing.Worker          hold expiry, outbox dispatch, webhooks, reconciler, rollups
-  Ticketing.Controller      adds, fills and empties databases (ADR 0026); runs with administrator rights
+  Ticketing.ShardOps        carries out what an operator asks of the databases: adds, fills, empties and
+                            deletes them, and moves events (ADR 0028). Decides nothing. Runs with
+                            administrator rights, which is why it is not the API or the worker.
 tests/
   Ticketing.UnitTests        Domain + Application, no I/O
   Ticketing.IntegrationTests Testcontainers (real SQL Server, Redis, RabbitMQ) + WebApplicationFactory
@@ -84,7 +86,7 @@ tests/
 docs/design/                 design spec, ADRs (docs/design/adr/NNNN-title.md)
 ```
 
-- Dependencies point inward: Api/Worker/Controller → Application → Domain. Infrastructure → Application.
+- Dependencies point inward: Api/Worker/ShardOps → Application → Domain. Infrastructure → Application.
 - Domain never references EF Core, ASP.NET, or any NuGet package.
 - Modules (Catalog, Inventory, Pricing, Channels, Orders, Payments, Tickets, Admin, Reporting)
   are folders inside each project. A module calls another module only through its

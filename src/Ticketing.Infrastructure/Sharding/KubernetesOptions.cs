@@ -1,6 +1,6 @@
 namespace Ticketing.Infrastructure.Sharding;
 
-/// <summary>How the controller starts a SQL Server on Kubernetes for each shard (ADR 0027).</summary>
+/// <summary>How a SQL Server is started on Kubernetes for each shard (ADR 0027).</summary>
 public sealed class KubernetesOptions
 {
     /// <summary>Configuration section name.</summary>
