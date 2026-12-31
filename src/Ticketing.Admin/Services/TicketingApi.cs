@@ -394,6 +394,47 @@ public sealed class TicketingApi(HttpClient http, JsonSerializerOptions json)
             $"{Version}/reports/sales?from={from:yyyy-MM-dd}&to={to:yyyy-MM-dd}&groupBy={groupBy}",
             cancellationToken);
 
+    /// <summary>Lists every organization on this deployment.</summary>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The organizations, with how many venues and events each has.</returns>
+    /// <remarks>
+    /// The platform plane (ADR 0031), not an organization's own administration. A caller without
+    /// the platform role is refused by the API, whatever this application shows.
+    /// </remarks>
+    public Task<ApiResult<IReadOnlyList<PlatformOrganizationResponse>>> GetOrganizationsAsync(
+        CancellationToken cancellationToken) =>
+        GetAsync<IReadOnlyList<PlatformOrganizationResponse>>(
+            $"{Version}/platform/organizations", cancellationToken);
+
+    /// <summary>Lists one organization's venues.</summary>
+    /// <param name="organizationId">The organization.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>Its venues.</returns>
+    public Task<ApiResult<IReadOnlyList<PlatformVenueResponse>>> GetOrganizationVenuesAsync(
+        Guid organizationId, CancellationToken cancellationToken) =>
+        GetAsync<IReadOnlyList<PlatformVenueResponse>>(
+            $"{Version}/platform/organizations/{organizationId}/venues", cancellationToken);
+
+    /// <summary>Lists one organization's events, across every database.</summary>
+    /// <param name="organizationId">The organization.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>Its events, each saying which database holds it.</returns>
+    public Task<ApiResult<IReadOnlyList<PlatformProductResponse>>> GetOrganizationProductsAsync(
+        Guid organizationId, CancellationToken cancellationToken) =>
+        GetAsync<IReadOnlyList<PlatformProductResponse>>(
+            $"{Version}/platform/organizations/{organizationId}/products", cancellationToken);
+
+    /// <summary>Lists one event's occurrences.</summary>
+    /// <param name="organizationId">The organization that owns the event.</param>
+    /// <param name="productId">The event.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>Its occurrences, with capacity, held and sold.</returns>
+    public Task<ApiResult<IReadOnlyList<PlatformSlotResponse>>> GetOrganizationSlotsAsync(
+        Guid organizationId, Guid productId, CancellationToken cancellationToken) =>
+        GetAsync<IReadOnlyList<PlatformSlotResponse>>(
+            $"{Version}/platform/organizations/{organizationId}/products/{productId}/slots",
+            cancellationToken);
+
     private async Task<ApiResult<T>> GetAsync<T>(string path, CancellationToken cancellationToken)
     {
         try

@@ -64,7 +64,14 @@ public static class AuthenticationExtensions
             // "Support up to a limit, Finance without one" (spec section 11).
             .AddPolicy(Policies.AfterSale, policy =>
                 policy.RequireRole(
-                    Roles.OrgAdmin, Roles.Finance, Roles.Support, Roles.BoxOffice));
+                    Roles.OrgAdmin, Roles.Finance, Roles.Support, Roles.BoxOffice))
+
+            // The platform plane (ADR 0031). Deliberately not one of the Roles above: those are
+            // roles an organization's own administrator may grant, and this one must never be
+            // grantable by the tenants it can see past. OrgAdmin is not accepted here either --
+            // the most privileged role inside an organization still stops at its boundary.
+            .AddPolicy(Policies.PlatformAdmin, policy =>
+                policy.RequireRole(PlatformRoles.Administrator));
 
         return services;
     }
@@ -95,6 +102,25 @@ public static class Roles
 
     /// <summary>Redeem tickets and read manifests at assigned venues.</summary>
     public const string GateStaff = "GateStaff";
+}
+
+/// <summary>
+/// Roles that belong to whoever runs this deployment, not to any organization in it.
+/// </summary>
+/// <remarks>
+/// Separate from <see cref="Roles"/> on purpose, and <c>RoleNameConsistencyTests</c> depends on
+/// that separation: every name in <see cref="Roles"/> must be an <c>AppUserRole</c> the domain
+/// defines, because those are granted to people through the users endpoint. This one must not be,
+/// because nothing in a tenant's own administration may hand it out.
+///
+/// In the single development realm it is granted beside the organization roles, which is a
+/// development convenience and not the intended shape: ADR 0030 decision 4 requires it to come
+/// from a realm the tenants do not administer.
+/// </remarks>
+public static class PlatformRoles
+{
+    /// <summary>May see every organization on this deployment, and what each has configured.</summary>
+    public const string Administrator = "PlatformAdmin";
 }
 
 /// <summary>Scope names gating machine clients.</summary>
@@ -130,6 +156,9 @@ public static class Policies
 
     /// <summary>Gate staff, or a machine client holding tickets:redeem.</summary>
     public const string RedeemTickets = nameof(RedeemTickets);
+
+    /// <summary>The platform plane: every organization, for whoever runs the deployment (ADR 0031).</summary>
+    public const string PlatformAdmin = nameof(PlatformAdmin);
 
     /// <summary>Starting a refund, void or exchange (spec section 11).</summary>
     /// <remarks>

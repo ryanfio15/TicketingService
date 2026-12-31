@@ -3054,6 +3054,226 @@
         }
       }
     },
+    "/api/v1/platform/organizations": {
+      "get": {
+        "tags": [
+          "Platform"
+        ],
+        "summary": "Lists every organization on this deployment.",
+        "description": "Not paginated, deliberately. A deployment has tens of organizations, not thousands, and a\ncursor here would add a contract to maintain for a list that fits on one screen. If that\never stops being true it becomes a paginated endpoint and a new version of this one.",
+        "responses": {
+          "200": {
+            "description": "Every organization.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PlatformOrganizationResponse"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token was supplied, or it failed validation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not a platform administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/platform/organizations/{id}/venues": {
+      "get": {
+        "tags": [
+          "Platform"
+        ],
+        "summary": "Lists one organization's venues.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The organization.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The venues. Empty when the organization has none, or does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PlatformVenueResponse"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token was supplied, or it failed validation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not a platform administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/platform/organizations/{id}/products": {
+      "get": {
+        "tags": [
+          "Platform"
+        ],
+        "summary": "Lists one organization's events, across every database.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The organization.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The events.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PlatformProductResponse"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token was supplied, or it failed validation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not a platform administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/platform/organizations/{id}/products/{productId}/slots": {
+      "get": {
+        "tags": [
+          "Platform"
+        ],
+        "summary": "Lists one event's occurrences, with their inventory.",
+        "description": "The organization is part of the route rather than inferred from the event, so a caller\ncannot read an event by guessing its id: the query matches on both.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The organization that owns the event.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "productId",
+            "in": "path",
+            "description": "The event.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The occurrences.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PlatformSlotResponse"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token was supplied, or it failed validation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not a platform administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/products/{productId}/price-rules": {
       "post": {
         "tags": [
@@ -9212,6 +9432,168 @@
       "PaymentStatus": {
         "type": "integer"
       },
+      "PlatformOrganizationResponse": {
+        "required": [
+          "id",
+          "name",
+          "status",
+          "venueCount",
+          "productCount"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "venueCount": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "productCount": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "PlatformProductResponse": {
+        "required": [
+          "id",
+          "venueId",
+          "name",
+          "kind",
+          "status",
+          "shard",
+          "slotCount"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "venueId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "shard": {
+            "type": "string"
+          },
+          "slotCount": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "PlatformSlotResponse": {
+        "required": [
+          "id",
+          "startsAt",
+          "endsAt",
+          "status",
+          "capacity",
+          "held",
+          "sold"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "startsAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "endsAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string"
+          },
+          "capacity": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "held": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "sold": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "PlatformVenueResponse": {
+        "required": [
+          "id",
+          "name",
+          "timeZoneId",
+          "maxCapacity"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "timeZoneId": {
+            "type": "string"
+          },
+          "maxCapacity": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          }
+        }
+      },
       "PriceComponentResponse": {
         "required": [
           "stage",
@@ -11390,6 +11772,9 @@
     },
     {
       "name": "PaymentWebhooks"
+    },
+    {
+      "name": "Platform"
     },
     {
       "name": "PriceRules"

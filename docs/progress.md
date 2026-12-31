@@ -18,9 +18,15 @@ could work without; `Ticketing.Contracts` holds the records every side exchanges
 configuration at all, now has one. **Neither interface can take money yet, and neither is deployed** — see
 "The interfaces" below for what was deliberately left out.
 
-How organizations are sold to and onboarded is decided but unbuilt:
+How organizations are sold to and onboarded is decided but mostly unbuilt:
 [ADR 0030](design/adr/0030-organizations-are-provisioned-by-the-platform-and-their-people-come-from-their-own-provider.md)
 supersedes ADR 0002's decision 2.
+
+**Also since then, on branch `feat/platform-plane`:** the first piece of ADR 0030 is built — the
+**platform plane**, which reads every organization on the deployment and writes nothing
+([ADR 0031](design/adr/0031-the-platform-plane-reads-every-organization-and-writes-none.md)). See
+"The platform plane" below. **Provisioning itself is still unbuilt**, and the rest of ADR 0030 —
+the `org` command, SSO federation, SCIM, impersonation, offboarding — with it.
 
 **Next, in this order:**
 
@@ -54,6 +60,61 @@ host key changed, do not accept it; `fabric/README.md` explains `FABRIC_BASTION_
 **Only on the maintainer's computer,** in `fabric/.local` (ignored by git): `step5-evidence` has the controller's log and
 the database's figures from the stuck move, and `step5-tools` the helper scripts of the load test. Their paths point to
 a temporary folder and have to be changed.
+
+## The platform plane
+
+Started 2026-12-30 and finished 2026-12-31, on branch `feat/platform-plane`. The first piece of
+[ADR 0030](design/adr/0030-organizations-are-provisioned-by-the-platform-and-their-people-come-from-their-own-provider.md)
+to be built, and the one it called for first: decision 4 said `IPlatformScope` "has to exist now".
+Every decision taken while building it is in
+[ADR 0031](design/adr/0031-the-platform-plane-reads-every-organization-and-writes-none.md).
+
+**Built:**
+
+- `GET /api/v1/platform/organizations`, and its `/venues`, `/products` and `/products/{id}/slots`.
+  Four reads, no writes, and no write is coming: provisioning belongs to ADR 0030's privileged
+  command, and a platform operator changing a tenant's data would be doing it outside that tenant's
+  audit trail.
+- `IPlatformScope`, the sanctioned cross-tenant reader ADR 0002 decision 3 deferred. One interface,
+  one implementation, one registration — the whole cross-tenant surface is reviewable as a set.
+  Products and slots are read from **every** database, because an event that moved shard still
+  belongs to its organization (ADR 0017), and each row carries the shard's name: "which database is
+  this customer's event on?" is a question only this plane can answer.
+- `PlatformAdmin`, in a `PlatformRoles` class of its own rather than in `Roles`, so it is not an
+  `AppUserRole` and nothing in a tenant's own administration can hand it out. `OrgAdmin` is refused.
+- The console: one page in `Ticketing.Admin`, listed last and shown to nobody else. Not a third
+  application, for the reasons in ADR 0031 decision 6 — and to be reconsidered if this plane ever
+  writes.
+- `platform@ticketing.local` / `platform` in the development realm.
+
+**Tested:** `PlatformEndpointTests`. The feature — a platform caller sees organizations it is not a
+member of — plus the three things this endpoint is capable of breaking: an `OrgAdmin` gets 403, no
+token gets 401, and a guessed product id under the wrong organization returns empty rather than the
+row. One of those tests is a grep: it fails the build if any file in `Ticketing.Api` calls
+`IgnoreQueryFilters` itself.
+
+**Fixed while finishing it on 2026-12-31:** the slot figures read one of the slot's inventory pools
+instead of all of them, so a slot with a channel allotment was reported as smaller than it is — and
+with no ordering to say which pool came back first, it could have shown the allotment's numbers as
+the whole slot's. They are summed now, which is the slot's real capacity because an allotment is
+carved out of the shared pool and never added to it. `ListSlots_WhenASlotHasAChannelAllotment_
+ReportsTheWholeSlot` pins it.
+
+**Known, and recorded rather than smoothed over:**
+
+- **The development realm grants the platform role beside the organization roles**, in the one realm
+  there is. ADR 0030 decision 4 wants it in a realm the tenants do not administer, which needs
+  Keycloak Organizations (decision 2) and is not built. Nothing in the tenant API can grant the
+  role; a realm administrator for the tenant realm could.
+- **The twenty-odd other `IgnoreQueryFilters` calls are untouched.** They serve the outbox, the
+  reconciler and the cross-shard tasks — work with no request and so no tenant. ADR 0002 decision 3
+  hoped one reader would gather them; gathering them is its own change. What is true today is about
+  reachability: a cross-tenant read *on a request path* goes through `IPlatformScope`.
+- **The plane shows no money.** Orders and payments read the reporting database (ADR 0021), which is
+  deliberately not wired in: a cross-tenant revenue view is a bigger decision than a catalog view.
+- **The page has never been opened in a browser**, for the same reason as the rest of
+  `Ticketing.Admin` — there is no component-testing package and adding bUnit is the maintainer's
+  decision.
 
 ## The interfaces
 
@@ -114,7 +175,8 @@ lifted. Decisions, and the reasoning for each, are in
   `kubernetes/` still describes the API, the worker and `shardops` only.
 - Organization provisioning itself: [ADR 0030](design/adr/0030-organizations-are-provisioned-by-the-platform-and-their-people-come-from-their-own-provider.md)
   records the decisions — one privileged command that provisions both halves and verifies them,
-  then SSO federation through Keycloak Organizations, then SCIM — and none of it is built.
+  then SSO federation through Keycloak Organizations, then SCIM. **Its decision 4 is now partly
+  built** (see "The platform plane" above); the command, federation and SCIM are not.
 
 **Found while doing this, unresolved:** of 119 schemas in `openapi/v1.json`, only two carried any
 description, because those were the only response types declared inside `Ticketing.Api`; a referenced

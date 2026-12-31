@@ -90,6 +90,15 @@ else if (caller is not null)
                 <li class="denied">Sales reports — needs Finance</li>
             </NotAuthorized>
         </AuthorizeView>
+
+        @*
+            Shown only to whoever runs the deployment, and not listed as "needs a role" to anybody
+            else: an organization's administrator cannot be granted it, so naming it to them would
+            only describe a door they can never open.
+        *@
+        <AuthorizeView Roles="PlatformAdmin" Context="platform">
+            <li><a href="organizations">Every organization on this deployment</a></li>
+        </AuthorizeView>
     </ul>
 }
 

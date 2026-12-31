@@ -19,6 +19,13 @@
         <AuthorizeView Roles="OrgAdmin,Finance" Context="finance">
             <NavLink href="reports">Sales</NavLink>
         </AuthorizeView>
+        @*
+            Last, and separated, because it is a different plane: this one sees every organization
+            on the deployment, and only whoever runs it holds the role (ADR 0031).
+        *@
+        <AuthorizeView Roles="PlatformAdmin" Context="platform">
+            <NavLink class="platform" href="organizations">Organizations</NavLink>
+        </AuthorizeView>
     </nav>
 
     <AuthorizeView>
