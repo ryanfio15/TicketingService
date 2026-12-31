@@ -221,8 +221,18 @@ public sealed class SliceMoverTests(DatabaseFixture fixture) : SplitOrderTestBas
 
             (await SellersAsync()).ShouldBeLessThanOrEqualTo(1, step.ToString());
 
-            // Finishes it, or starts again.
-            (await CreateMover().RunAsync(id, Token)).ShouldBe(SliceMoveState.Done, step.ToString());
+            // Finishes it, or starts again -- and "starts again" is a real answer, not a failure: a run
+            // whose pause overruns undoes the move and asks for another attempt (ADR 0024), which is
+            // what a loaded machine produces and what the operator's loop then does. So this retries
+            // rather than demanding that the very next run succeed; what is being asserted below is
+            // the invariant, that the slice is never half-moved and never has two sellers.
+            var outcome = SliceMoveState.Requested;
+            for (var attempt = 1; attempt <= 5 && outcome != SliceMoveState.Done; attempt++)
+            {
+                outcome = await CreateMover().RunAsync(id, Token);
+            }
+
+            outcome.ShouldBe(SliceMoveState.Done, $"{step}: {await LastErrorAsync()}");
             (await SellersAsync()).ShouldBe(1, step.ToString());
             (await FingerprintAsync(to)).ShouldBe(before, step.ToString());
 
