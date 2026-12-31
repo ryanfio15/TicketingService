@@ -1,0 +1,32 @@
+@inherits LayoutComponentBase
+
+<header>
+    <a class="brand" href="">Ticketing</a>
+
+    @*
+        No navigation yet. The links belong here once the screens behind them exist; a header
+        full of links to pages that answer "not found" is worse than no header.
+    *@
+
+    <AuthorizeView>
+        <Authorized>
+            <span class="who">@context.User.Identity?.Name</span>
+            <button type="button" @onclick="SignOut">Sign out</button>
+        </Authorized>
+    </AuthorizeView>
+</header>
+
+<main>
+    @Body
+</main>
+
+@code
+{
+    [Inject]
+    private NavigationManager Navigation { get; set; } = default!;
+
+    // Signs out of Keycloak as well as of this application. Clearing only the local token would
+    // leave the realm session alive, so the next "sign in" would silently return the same user --
+    // which looks like a broken sign-out on a shared machine.
+    private void SignOut() => Navigation.NavigateToLogout("authentication/logout");
+}

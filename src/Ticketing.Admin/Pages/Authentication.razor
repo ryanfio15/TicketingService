@@ -1,0 +1,31 @@
+@*
+    The redirect endpoints the OIDC flow needs: login, login-callback, logout and the rest. The
+    realm's ticketing-web client already allows redirects under localhost:5000 and 5001, so the
+    callback at /authentication/login-callback is covered without a realm change.
+
+    [AllowAnonymous] because the callback is, by definition, reached before there is an
+    identity -- App.razor authorizes every other route.
+*@
+@page "/authentication/{action}"
+@attribute [AllowAnonymous]
+
+<RemoteAuthenticatorView Action="@Action">
+    <LoggingIn>
+        <p>Taking you to the sign-in page&hellip;</p>
+    </LoggingIn>
+    <LogOut>
+        <p>Signing you out&hellip;</p>
+    </LogOut>
+    <LogOutSucceeded>
+        <h1>Signed out</h1>
+        <p>You have been signed out of the organization interface.</p>
+        <a href="authentication/login">Sign in again</a>
+    </LogOutSucceeded>
+</RemoteAuthenticatorView>
+
+@code
+{
+    /// <summary>Which step of the flow this request is: login, login-callback, logout, and so on.</summary>
+    [Parameter]
+    public string? Action { get; set; }
+}

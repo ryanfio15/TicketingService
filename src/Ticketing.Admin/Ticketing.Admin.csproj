@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk.BlazorWebAssembly">
+
+  <!--
+    The organization interface: what an OrgAdmin, ProductManager, Support, Finance or BoxOffice
+    user does with their own organization (ADR 0029). It is a client of the versioned API and
+    nothing more. Spec section 544: "any future admin UI is just another client". It holds no
+    connection string, talks to no database, and enforces nothing; every rule it appears to
+    apply is applied again by the API, because a WebAssembly assembly is downloaded to the
+    visitor's machine and can be read and altered there.
+
+    Target framework, nullability and warnings-as-errors come from Directory.Build.props.
+  -->
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" PrivateAssets="all" />
+    <!--
+      Authorization code flow with PKCE against Keycloak. The realm already declares the
+      ticketing-web client as a public client with pkce.code.challenge.method S256, so no realm
+      change is needed to sign in here.
+    -->
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly.Authentication" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!--
+      Contracts only. Referencing Ticketing.Application would put the use-case services, and
+      through them the domain entities, in the browser download.
+    -->
+    <ProjectReference Include="..\Ticketing.Contracts\Ticketing.Contracts.csproj" />
+  </ItemGroup>
+
+</Project>

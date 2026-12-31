@@ -11,6 +11,13 @@ Stopped on 2026-12-30. Phase 2 step 5 is built and merged (PRs #30 to #34). Noth
 removed** on the maintainer's decision — a person controls the databases now, through `Ticketing.ShardOps`
 ([ADR 0028](design/adr/0028-shards-are-controlled-by-a-person.md)). Step 4 below says what was kept and why.
 
+**Also since then, on branch `feat/organization-interface`:** the first user interfaces were started, on the
+maintainer's decision ([ADR 0029](design/adr/0029-the-interfaces-are-blazor-clients-of-the-api.md)). `Ticketing.Admin`
+signs in through Keycloak and shows the organization dashboard; `Ticketing.Contracts` now holds the records both sides
+exchange; the API had no CORS configuration at all and now has one. **Slice 1 of 4** — products, partners and reports
+are next, then the shopper storefront, which first needs published-catalog endpoints that do not exist yet. See
+"The interfaces" below.
+
 **Next, in this order:**
 
 1. **Fix: emptying a database can get stuck.** With about 300,000 orders in the target database, moves to it ran out of
@@ -43,6 +50,49 @@ host key changed, do not accept it; `fabric/README.md` explains `FABRIC_BASTION_
 **Only on the maintainer's computer,** in `fabric/.local` (ignored by git): `step5-evidence` has the controller's log and
 the database's figures from the stuck move, and `step5-tools` the helper scripts of the load test. Their paths point to
 a temporary folder and have to be changed.
+
+## The interfaces
+
+Started 2026-12-30 on branch `feat/organization-interface`, against spec section 2's non-goal, which the maintainer
+lifted. Decisions, and the reasoning for each, are in
+[ADR 0029](design/adr/0029-the-interfaces-are-blazor-clients-of-the-api.md).
+
+**Built (slice 1):**
+
+- `Ticketing.Contracts` — the records the HTTP surface exchanges, referenced by the API and by the interfaces so neither
+  can drift from the other. `WhoAmIResponse` and `TicketingJson` have moved there.
+- Cross-origin access in the API: one policy, named origins only, validated at startup, `UseCors` placed before
+  authentication and before the rate limiter. There was none before this, so no browser could have called the API.
+- `Ticketing.Admin` — Blazor WebAssembly. Signs in through Keycloak with PKCE, then shows who the API thinks the caller
+  is, which organization they are in, and which areas their roles allow.
+
+**Verified by hand on 2026-12-30, not only by the suite:** a token from the real realm, for `admin@ticketing.local`
+through the `ticketing-web` client, returns `organizationId` `0194a1b2-…-000000000001` and the `OrgAdmin` role from
+`/api/v1/whoami`, with the cross-origin headers for `http://localhost:5000` present on the answer; Keycloak accepts the
+redirect to `http://localhost:5000/authentication/login-callback`; the application serves and its framework files load.
+**The rendered page itself has not been opened in a browser** — there is no component-testing package in the repo, and
+adding one is the maintainer's decision.
+
+**Next, in order:**
+
+1. Products, slots and ticket types. All of it already has endpoints.
+2. Partners: create, issue credentials, register webhooks, replay deliveries. The credential secret is shown once and
+   must never be logged or stored by the interface.
+3. Orders lookup and reports.
+4. The shopper storefront, as a Blazor Web App with static server rendering. **Blocked on new endpoints:**
+   `ProductsController` and `SlotsController` are gated whole on `ProductManager`, so a shopper cannot read the catalog
+   at all. The decision taken is an additive `/api/v1/catalog/*`, published rows only, channel-scoped.
+
+**Also decided (ADR 0029 decision 4):** creating an organization stays a privileged command line, because ADR 0002
+forbids an endpoint for it in any version and it needs Keycloak administrator rights the API must not hold. Linking a
+partner is the opposite case and belongs in the interface, which is where it is going. Not yet built: the command that
+creates both halves, the SQL row and the Keycloak attribute, and checks that they match.
+
+**Found while doing this, unresolved:** of 119 schemas in `openapi/v1.json`, only two carried any description, because
+those were the only response types declared inside `Ticketing.Api`; a referenced project's XML comments reach the
+generator's cache but not the schema. CLAUDE.md requires the OpenAPI document to be complete, so for schemas that has
+been quietly untrue since M2. Moving `WhoAmIResponse` took it from two to one, which is why the committed contract has
+changed. Fixing it for all 119 is its own change.
 
 ## Current milestone
 

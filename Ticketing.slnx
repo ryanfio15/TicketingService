@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/Ticketing.Admin/Ticketing.Admin.csproj" />
     <Project Path="src/Ticketing.Api/Ticketing.Api.csproj" />
     <Project Path="src/Ticketing.Application/Ticketing.Application.csproj" />
     <Project Path="src/Ticketing.Contracts/Ticketing.Contracts.csproj" />

@@ -104,6 +104,23 @@
     <PackageVersion Include="Stripe.net" Version="53.2.1" />
   </ItemGroup>
 
+  <ItemGroup Label="First-party interfaces (ADR 0029)">
+    <!--
+      Blazor, so the interfaces share this solution's language, toolchain and the contract
+      records themselves rather than a generated client. All three are Microsoft packages on
+      the same 10.x line as the rest of the stack, and none of them reaches the server.
+    -->
+    <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" Version="10.0.16" />
+    <!--
+      Authorization code flow with PKCE, token storage and the token-attaching message handler.
+      It is the only way a WebAssembly client signs in without the application ever handling a
+      password, which spec section 5 requires: "The API never stores passwords and never issues
+      tokens."
+    -->
+    <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly.Authentication" Version="10.0.16" />
+  </ItemGroup>
+
   <ItemGroup Label="Testing">
     <!--
       xUnit v3 runs on Microsoft.Testing.Platform. The .NET 10 SDK dropped VSTest support,

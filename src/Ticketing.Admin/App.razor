@@ -1,0 +1,44 @@
+@*
+    Every route is behind authentication. AuthorizeRouteView, rather than an [Authorize] on each
+    page, so that adding a page cannot accidentally add an unauthenticated one; a page that is
+    meant to be open has to say so explicitly.
+*@
+<CascadingAuthenticationState>
+    <Router AppAssembly="@typeof(App).Assembly">
+        <Found Context="routeData">
+            <AuthorizeRouteView RouteData="@routeData" DefaultLayout="@typeof(MainLayout)">
+                <NotAuthorized>
+                    @if (context.User.Identity?.IsAuthenticated != true)
+                    {
+                        <RedirectToLogin />
+                    }
+                    else
+                    {
+                        @*
+                            Signed in, but without the role this screen needs. Said plainly and
+                            with the role named: "access denied" with no reason is the message
+                            that generates a support ticket.
+                        *@
+                        <PageTitle>Not permitted</PageTitle>
+                        <h1>Not permitted</h1>
+                        <p role="alert">
+                            Your account does not have the role this screen needs. An
+                            administrator of your organization can grant it.
+                        </p>
+                    }
+                </NotAuthorized>
+                <Authorizing>
+                    <p>Checking your access&hellip;</p>
+                </Authorizing>
+            </AuthorizeRouteView>
+            <FocusOnNavigate RouteData="@routeData" Selector="h1" />
+        </Found>
+        <NotFound>
+            <PageTitle>Not found</PageTitle>
+            <LayoutView Layout="@typeof(MainLayout)">
+                <h1>Not found</h1>
+                <p role="alert">There is nothing at this address.</p>
+            </LayoutView>
+        </NotFound>
+    </Router>
+</CascadingAuthenticationState>

@@ -1,0 +1,118 @@
+@*
+    The dashboard. It answers one question first -- "who does the API think I am, and what may I
+    do?" -- because that is the question a misconfigured realm, a missing role mapping or an
+    unseeded organization all fail at, and each of those fails silently everywhere else.
+*@
+@page "/"
+@inject TicketingApi Api
+
+<PageTitle>Organization</PageTitle>
+
+<h1>Organization</h1>
+
+@if (caller is null && error is null)
+{
+    <p>Loading&hellip;</p>
+}
+else if (error is not null)
+{
+    <p class="error" role="alert">@error</p>
+}
+else if (caller is not null)
+{
+    <dl>
+        <dt>Signed in as</dt>
+        <dd>@(caller.Subject ?? caller.ClientId ?? "unknown")</dd>
+
+        <dt>Organization</dt>
+        <dd>
+            @if (caller.OrganizationId is { } organization)
+            {
+                @organization
+            }
+            else
+            {
+                @*
+                    The failure ADR 0002 was written about: the token carries no org_id, or it
+                    carries one with no matching row, and every tenant-scoped screen would then
+                    show an empty list with no error. Said here, once, rather than leaving the
+                    person to discover it as missing data.
+                *@
+                <span class="error">
+                    None. Your token carries no <code>org_id</code> claim, so every screen here
+                    will be empty. Provision the organization and check the realm's claim
+                    mapping.
+                </span>
+            }
+        </dd>
+
+        <dt>Roles</dt>
+        <dd>@(caller.Roles.Count == 0 ? "none" : string.Join(", ", caller.Roles))</dd>
+
+        @if (caller.Scopes.Count > 0)
+        {
+            <dt>Scopes</dt>
+            <dd>@string.Join(", ", caller.Scopes)</dd>
+        }
+    </dl>
+
+    <h2>Areas</h2>
+
+    @*
+        Each area names the role the API requires for it (spec section 5), so a person who
+        cannot see one can be told exactly what to ask for. The roles are read from the token
+        for display; the API checks them again on every call.
+    *@
+    <ul class="areas">
+        <AuthorizeView Roles="OrgAdmin,ProductManager" Context="products">
+            <Authorized>
+                <li>Products, slots and ticket types <span class="soon">next</span></li>
+            </Authorized>
+            <NotAuthorized>
+                <li class="denied">Products, slots and ticket types — needs ProductManager</li>
+            </NotAuthorized>
+        </AuthorizeView>
+
+        <AuthorizeView Roles="OrgAdmin" Context="partners">
+            <Authorized>
+                <li>Partners and their credentials <span class="soon">next</span></li>
+            </Authorized>
+            <NotAuthorized>
+                <li class="denied">Partners and their credentials — needs OrgAdmin</li>
+            </NotAuthorized>
+        </AuthorizeView>
+
+        <AuthorizeView Roles="OrgAdmin,Finance" Context="reports">
+            <Authorized>
+                <li>Reports and reconciliation <span class="soon">next</span></li>
+            </Authorized>
+            <NotAuthorized>
+                <li class="denied">Reports and reconciliation — needs Finance</li>
+            </NotAuthorized>
+        </AuthorizeView>
+    </ul>
+}
+
+@code
+{
+    private WhoAmIResponse? caller;
+    private string? error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var result = await Api.GetWhoAmIAsync(CancellationToken.None).ConfigureAwait(true);
+
+        if (result.IsOk)
+        {
+            caller = result.Value;
+
+            return;
+        }
+
+        // A refusal on whoami means the token was accepted but the caller may not even ask who
+        // they are, which is a configuration fault rather than a permissions decision.
+        error = result.IsRefused
+            ? "The API accepted your sign-in but refused the request. Check the token's audience."
+            : result.Error;
+    }
+}

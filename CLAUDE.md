@@ -24,6 +24,9 @@ dotnet test tests/Ticketing.UnitTests      # fast loop (every test there is Cate
 dotnet format --verify-no-changes          # CI enforces this
 dotnet run --project src/Ticketing.Api     # API at http://localhost:5070, docs at /docs
 dotnet run --project src/Ticketing.Worker
+# Organization interface on http://localhost:5000. That port, because the Keycloak realm already
+# allows ticketing-web to redirect there; another one needs a realm change (ADR 0029).
+dotnet run --project src/Ticketing.Admin --no-launch-profile --urls http://localhost:5000
 dotnet ef migrations add <Name> -p src/Ticketing.Infrastructure -s src/Ticketing.Api
 dotnet ef database update -p src/Ticketing.Infrastructure -s src/Ticketing.Api
 ```
@@ -78,6 +81,9 @@ src/
   Ticketing.Infrastructure  EF Core, Dapper, Redis, RabbitMQ, Stripe, outbox; implements ports
   Ticketing.Api             controllers, auth, versioning, rate limiting, OpenAPI, middleware
   Ticketing.Worker          hold expiry, outbox dispatch, webhooks, reconciler, rollups
+  Ticketing.Admin           the organization interface, Blazor WebAssembly. A client of the API
+                            and nothing more: no connection string, no database, no rule it is
+                            trusted to enforce (ADR 0029).
   Ticketing.ShardOps        carries out what an operator asks of the databases: adds, fills, empties and
                             deletes them, and moves events (ADR 0028). Decides nothing. Runs with
                             administrator rights, which is why it is not the API or the worker.
